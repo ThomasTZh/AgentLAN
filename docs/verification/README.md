@@ -12,10 +12,10 @@ raw captures, device logs and analysis dumps are not published.
   `LocalContentColor` fix; the icon check ran on the later build that carries
   the monochrome icon. Theme colours and other behaviour are unchanged between
   the two checks.
-- Device: ASUS_AI2302 phone, Android 15 (API 35), 1080 x 2400 at 440 dpi, ASUS
+- Device: an ASUS Android 15 (API 35) phone, 1080 x 2400 at 440 dpi, ASUS
   launcher 11.5.0.67_260710. The device serial is not recorded.
 - Screen data for the app screens: a deterministic fake DSH host with a test
-  PIN and fixture chats (`QA Theme Lab`, "Release checklist", "Welcome", "Run
+  PIN and fixture chats (for example "Release checklist", "Welcome" and "Run
   command"). No real harness, model, PIN, transcript or account is shown. The
   temporary connection was removed and the settings restored after the run.
 - Suites on the same source: 343 JVM tests in 32 classes (0 failures), lint 0
@@ -96,10 +96,17 @@ outside the theme. The theme now provides the mode's `onBackground` and the
 root surface was moved inside the theme; JVM and instrumented regression tests
 guard it. The theme screenshots here are from the re-verification after that
 fix. The icon screenshots are from the final verification of the monochrome
-lazy-robot icon, which found no defects.
+lazy-robot icon, which found no defects. In a follow-up sanitisation pass the
+connection display names in the ten app screenshots were replaced with neutral
+labels (`Work laptop`, `Home computer`, `Spare laptop`); image dimensions,
+colours outside those text areas and the recorded measurements are unchanged.
 
 ## Sanitisation
 
+- Connection display names in the chat list, chat headers and settings rows
+  have been replaced with neutral labels (`Work laptop`, `Home computer`,
+  `Spare laptop`). No local machine name, test-host name or user name is
+  readable in the published images.
 - Private LAN addresses in the settings screenshots are painted over with the
   surrounding background colour; no host address or port is readable.
 - The icon and App-info screenshots are cropped to the AgentLAN icon, its
