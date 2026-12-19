@@ -1,0 +1,1055 @@
+/**
+ * Cross-host conformance: the DSH host (production adapter) over the
+ * independent fake DshServices seam (tools/fixtures/fake-dsh-services.mjs).
+ *
+ * Every check goes through HTTP/WebSocket with tools/protocol-client.mjs, i.e.
+ * the same wire contract the Android app and the desktop page use. No real
+ * DSH, model or user configuration is involved.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { decodeDnsName, encodeDnsQuery } from '../../hosts/shared/src/index.js';
+import {
+  CAPABILITY_KEYS,
+  installFakeDgram,
+  loginOrThrow,
+  openClient,
+  parseDnsRecords,
+  startDsh,
+} from './support.mjs';
+import {
+  connectHello,
+  getInfo,
+  httpRequest,
+  login,
+  logout,
+  rawUpgrade,
+  sleep,
+  uploadFiles,
+  waitForEvent,
+} from '../../tools/protocol-client.mjs';
+
+function wrongPin(pin) {
+  return String((Number(pin) + 1) % 1_000_000).padStart(6, '0');
+}
+
+async function openSession(client, sessionId) {
+  return client.request('sessions.open', { sessionId });
+}
+
+function assertErrorReply(reply, code, messagePattern) {
+  assert.equal(reply.type, 'error', `expected error, got ${reply.type}`);
+  assert.equal(reply.code, code);
+  if (messagePattern) assert.match(reply.message, messagePattern);
+}
+
+// ------------------------------------------------------------------ auth ---
+
+test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+
+  const info = await getInfo(env.baseUrl);
+  assert.equal(info.status, 200);
+  assert.match(info.headers.get('content-type'), /^application\/json; charset=utf-8$/i);
+  assert.equal(info.headers.get('cache-control'), 'no-store');
+  assert.equal(Number(info.headers.get('content-length')), Buffer.byteLength(info.text));
+  assert.equal(info.body.protocol, 1);
+  assert.equal(info.body.harness, 'dsh');
+  assert.equal(info.body.name, 'Conformance DSH');
+  assert.equal(info.body.version, '0.1.0');
+  assert.deepEqual(Object.keys(info.body.capabilities).sort(), [...CAPABILITY_KEYS].sort());
+  for (const key of CAPABILITY_KEYS) assert.equal(typeof info.body.capabilities[key], 'boolean', `capability ${key}`);
+  assert.equal(info.body.capabilities.delete, false);
+  assert.equal(info.body.capabilities.pin, true);
+  assert.equal(info.body.capabilities.archive, true);
+  assert.equal(info.body.capabilities.search, true);
+  assert.equal(info.body.capabilities.modelPicker, true);
+  assert.equal(info.body.capabilities.thinkingPicker, true);
+  assert.equal(info.body.capabilities.editMessage, false);
+  assert.equal(info.body.capabilities.retryMessage, false);
+  assert.equal(info.body.capabilities.interactions, true);
+  assert.equal(info.body.capabilities.deliveryTicks, false);
+  assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
+  assert.deepEqual(info.body.endpoints, {
+    info: '/agentlan/v1/info',
+    login: '/agentlan/v1/login',
+    logout: '/agentlan/v1/logout',
+    upload: '/agentlan/v1/upload',
+    ws: '/agentlan/v1/ws',
+  });
+  assert.ok(info.body.upload.maxFileBytes > 0);
+  assert.ok(info.body.upload.maxFiles > 0);
+  assert.equal(info.text.includes(env.pin), false, '/info must never contain the PIN');
+
+  // Unknown path and wrong method use the frozen error shape.
+  const unknown = await httpRequest(env.baseUrl, '/agentlan/v1/nope');
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.type, 'error');
+  assert.equal(unknown.body.code, 'not-found');
+  const wrongMethod = await httpRequest(env.baseUrl, '/agentlan/v1/info', { method: 'POST' });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.body.code, 'bad-request');
+  assert.equal(wrongMethod.headers.get('allow'), 'GET');
+
+  // Wrong PIN: 401 + remainingAttempts; numeric PIN and malformed JSON: 400.
+  const bad = await login(env.baseUrl, wrongPin(env.pin));
+  assert.equal(bad.status, 401);
+  assert.equal(bad.body.type, 'error');
+  assert.equal(bad.body.code, 'unauthorized');
+  assert.equal(bad.body.message, 'Incorrect PIN.');
+  assert.equal(typeof bad.body.data.remainingAttempts, 'number');
+  assert.equal(bad.cookie, null);
+
+  const numericPin = await httpRequest(env.baseUrl, '/agentlan/v1/login', { method: 'POST', body: { pin: 123456 } });
+  assert.equal(numericPin.status, 400);
+  assert.equal(numericPin.body.code, 'bad-request');
+  const malformed = await httpRequest(env.baseUrl, '/agentlan/v1/login', {
+    method: 'POST',
+    body: '{',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.body.code, 'bad-request');
+
+  // Correct PIN: 200 body + HttpOnly SameSite=Strict session cookie.
+  const ok = await login(env.baseUrl, env.pin);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.ok, true);
+  assert.equal(ok.body.protocol, 1);
+  assert.equal(ok.body.harness, 'dsh');
+  assert.equal(ok.body.name, 'Conformance DSH');
+  assert.equal(ok.body.version, '0.1.0');
+  assert.equal(typeof ok.body.expiresAt, 'number');
+  const sessionCookie = ok.cookies.find((entry) => entry.name === 'agentlan_session');
+  assert.ok(sessionCookie, 'login must set agentlan_session');
+  assert.match(sessionCookie.header, /^agentlan_session=[^;]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+  assert.match(sessionCookie.value, /^[A-Za-z0-9_-]{40,}$/, 'opaque 32-byte base64url token');
+  assert.equal(ok.text.includes('Set-Cookie'), false);
+  const cookie = `agentlan_session=${sessionCookie.value}`;
+
+  // Protected endpoints reject a missing cookie before anything else.
+  const uploadNoCookie = await httpRequest(env.baseUrl, '/agentlan/v1/upload', {
+    method: 'POST',
+    body: 'x',
+    headers: { 'Content-Type': 'multipart/form-data; boundary=x' },
+  });
+  assert.equal(uploadNoCookie.status, 401);
+  assert.equal(uploadNoCookie.body.code, 'unauthorized');
+  const logoutNoCookie = await logout(env.baseUrl, null);
+  assert.equal(logoutNoCookie.status, 401);
+  assert.equal(logoutNoCookie.body.code, 'unauthorized');
+  const upgradeNoCookie = await rawUpgrade(env.wsUrl);
+  assert.equal(upgradeNoCookie.upgraded, false, 'WS without cookie must not complete a handshake');
+  assert.equal(upgradeNoCookie.status, 401);
+  assert.equal(upgradeNoCookie.body.code, 'unauthorized');
+
+  // Hello is the very first WebSocket message and matches /info.
+  const ws = await connectHello(env.wsUrl, cookie);
+  t.after(() => ws.close());
+  const hello = ws.hello;
+  assert.equal(hello.type, 'hello');
+  assert.equal(hello.protocol, 1);
+  assert.equal(hello.harness, 'dsh');
+  assert.equal(hello.name, 'Conformance DSH');
+  assert.equal(hello.version, '0.1.0');
+  assert.equal(typeof hello.serverTime, 'number');
+  assert.deepEqual(hello.capabilities, info.body.capabilities);
+  assert.ok(Array.isArray(hello.models) && hello.models.length >= 2);
+  for (const model of hello.models) {
+    assert.equal(typeof model.id, 'string');
+    assert.equal(typeof model.label, 'string');
+  }
+  assert.ok(Array.isArray(hello.thinking) && hello.thinking.length >= 2);
+  assert.equal(typeof hello.defaultModel, 'string');
+  assert.ok(hello.models.some((model) => model.id === hello.defaultModel));
+  assert.equal(typeof hello.defaultThinking, 'string');
+  assert.ok(hello.thinking.some((level) => level.id === hello.defaultThinking));
+  assert.equal(JSON.stringify(hello).includes(env.pin), false, 'hello must never contain the PIN');
+  assert.equal(ws.messages[0].type, 'hello', 'hello must precede every other message');
+
+  // Logout revokes the token and clears the cookie.
+  const loggedOut = await logout(env.baseUrl, cookie);
+  assert.equal(loggedOut.status, 200);
+  assert.deepEqual(loggedOut.body, { ok: true });
+  const cleared = loggedOut.cookies.find((entry) => entry.name === 'agentlan_session');
+  assert.ok(cleared);
+  assert.match(cleared.header, /Max-Age=0/);
+  const afterLogoutUpgrade = await rawUpgrade(env.wsUrl, { Cookie: cookie });
+  assert.equal(afterLogoutUpgrade.upgraded, false);
+  assert.equal(afterLogoutUpgrade.status, 401);
+  const afterLogoutUpload = await httpRequest(env.baseUrl, '/agentlan/v1/upload', {
+    method: 'POST',
+    body: 'x',
+    headers: { 'Content-Type': 'multipart/form-data; boundary=x', Cookie: cookie },
+  });
+  assert.equal(afterLogoutUpload.status, 401);
+  const secondLogout = await logout(env.baseUrl, cookie);
+  assert.equal(secondLogout.status, 401);
+
+  // PIN file: 0600 in a 0700 directory, six digits; PIN/token never logged.
+  const pinStat = await stat(env.pinFile);
+  assert.equal(pinStat.mode & 0o777, 0o600);
+  const pinDir = await stat(path.dirname(env.pinFile));
+  assert.equal(pinDir.mode & 0o777, 0o700);
+  const pinText = (await readFile(env.pinFile, 'utf8')).trim();
+  assert.match(pinText, /^\d{6}$/);
+  assert.equal(pinText, env.pin);
+  const logs = env.logs.join('\n');
+  assert.equal(logs.includes(env.pin), false, 'PIN must never be logged');
+  assert.equal(logs.includes(sessionCookie.value), false, 'session token must never be logged');
+});
+
+// -------------------------------------------------- guard + rate limiting ---
+
+test('DSH: peer guard rejects non-LAN peers and HTTP/login rate limits use 429 + Retry-After', async (t) => {
+  // 1. A host with loopback peers disabled rejects every HTTP/WS request with
+  //    the peer-guard error before auth runs (the guard also rejects public
+  //    and CGNAT peers; address classification is checked in the shared
+  //    contract and reproduced by the fake peer address path).
+  const blocked = await startDsh({ config: { allowLoopback: false } });
+  t.after(() => blocked.stop());
+  const blockedInfo = await getInfo(blocked.baseUrl);
+  assert.equal(blockedInfo.status, 403);
+  assert.equal(blockedInfo.body.type, 'error');
+  assert.equal(blockedInfo.body.code, 'unauthorized');
+  assert.equal(blockedInfo.body.message, 'AgentLAN hosts accept private LAN peers only.');
+  const blockedLogin = await login(blocked.baseUrl, blocked.pin);
+  assert.equal(blockedLogin.status, 403);
+  assert.equal(blockedLogin.body.code, 'unauthorized');
+  const blockedUpgrade = await rawUpgrade(blocked.wsUrl);
+  assert.equal(blockedUpgrade.upgraded, false);
+  assert.equal(blockedUpgrade.status, 403);
+  assert.equal(blockedUpgrade.body.code, 'unauthorized');
+
+  // 2. General HTTP rate limit: per-IP sliding window, 429 + Retry-After.
+  const limited = await startDsh({ config: { httpRateLimit: { limit: 2, windowMs: 60_000 } } });
+  t.after(() => limited.stop());
+  assert.equal((await getInfo(limited.baseUrl)).status, 200);
+  assert.equal((await getInfo(limited.baseUrl)).status, 200);
+  const throttled = await getInfo(limited.baseUrl);
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.body.type, 'error');
+  assert.equal(throttled.body.code, 'unauthorized');
+  assert.match(throttled.body.message, /Too many requests/);
+  assert.equal(typeof throttled.body.data.retryAfterMs, 'number');
+  assert.ok(throttled.body.data.retryAfterMs > 0 && throttled.body.data.retryAfterMs <= 60_000);
+  const retryAfter = throttled.headers.get('retry-after');
+  assert.ok(retryAfter && /^\d+$/.test(retryAfter));
+  assert.ok(Number(retryAfter) >= 1);
+
+  // 3. Login lockout (DSH defaults: 5 failures, 30 s): the 5th failure locks
+  //    the IP; the correct PIN is then refused with 429 until the lockout ends.
+  const locked = await startDsh();
+  t.after(() => locked.stop());
+  const wrong = wrongPin(locked.pin);
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const response = await login(locked.baseUrl, wrong);
+    assert.equal(response.status, 401, `attempt ${attempt}`);
+    assert.equal(response.body.code, 'unauthorized');
+    assert.equal(response.body.data.remainingAttempts, 5 - attempt);
+  }
+  const fifth = await login(locked.baseUrl, wrong);
+  assert.equal(fifth.status, 429);
+  assert.equal(fifth.body.type, 'error');
+  assert.equal(fifth.body.code, 'unauthorized');
+  assert.equal(fifth.body.data.remainingAttempts, 0);
+  assert.equal(typeof fifth.body.data.retryAfterMs, 'number');
+  assert.ok(fifth.body.data.retryAfterMs > 0);
+  const lockRetryAfter = fifth.headers.get('retry-after');
+  assert.ok(lockRetryAfter && Number(lockRetryAfter) >= 1);
+  const whileLocked = await login(locked.baseUrl, locked.pin);
+  assert.equal(whileLocked.status, 429);
+  assert.equal(whileLocked.body.code, 'unauthorized');
+  assert.equal(whileLocked.cookie, null);
+});
+
+// ------------------------------------------------------------------ mDNS ---
+
+test('DSH: mDNS advertises _agentlan._tcp with version/harness/name and answers queries with TTL-0 goodbye', async (t) => {
+  const fake = installFakeDgram();
+  let env = null;
+  t.after(async () => {
+    fake.restore();
+    if (env) await env.stop();
+  });
+  env = await startDsh({ config: { mdns: { addresses: ['192.168.0.15'], hostLabel: 'conformance-dsh' } } });
+  assert.equal(fake.sockets.length, 1, 'host must create one mDNS socket');
+  const socket = fake.sockets[0];
+  assert.equal(socket.boundPort, 5353);
+  assert.deepEqual(socket.memberships, ['224.0.0.251']);
+  assert.equal(socket.ttl, 255);
+  assert.ok(socket.sent.length >= 1, 'host must announce on startup');
+
+  const announcement = socket.sent[0];
+  assert.equal(announcement.address, '224.0.0.251');
+  assert.equal(announcement.port, 5353);
+  const records = parseDnsRecords(announcement.buffer, { decodeDnsName });
+  assert.equal(records.header.isResponse, true);
+  const ptr = records.answers.find((record) => record.type === 12);
+  assert.ok(ptr, 'PTR record');
+  assert.equal(ptr.name, '_agentlan._tcp.local');
+  assert.equal(ptr.data, 'Conformance DSH._agentlan._tcp.local');
+  assert.equal(ptr.ttl, 120);
+  const srv = records.answers.find((record) => record.type === 33);
+  assert.ok(srv, 'SRV record');
+  assert.equal(srv.name, 'Conformance DSH._agentlan._tcp.local');
+  assert.equal(srv.data.target, 'conformance-dsh.local');
+  assert.equal(srv.data.port, env.host.port);
+  assert.equal(srv.ttl, 120);
+  const txt = records.answers.find((record) => record.type === 16);
+  assert.ok(txt, 'TXT record');
+  assert.equal(txt.name, 'Conformance DSH._agentlan._tcp.local');
+  assert.ok(txt.data.includes('version=1'));
+  assert.ok(txt.data.includes('harness=dsh'));
+  assert.ok(txt.data.includes('name=Conformance DSH'));
+  const aRecords = records.answers.filter((record) => record.type === 1);
+  assert.ok(aRecords.some((record) => record.data === '192.168.0.15'), 'A record with the configured address');
+
+  // PTR query from a legacy (non-5353) source port is answered unicast to the querier.
+  const ptrQuery = encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 });
+  const beforeQuery = socket.sent.length;
+  socket.emit('message', ptrQuery, { port: 40000, address: '192.168.0.15' });
+  assert.ok(socket.sent.length > beforeQuery, 'PTR query must be answered');
+  const ptrReply = socket.sent[socket.sent.length - 1];
+  assert.equal(ptrReply.port, 40000);
+  assert.equal(ptrReply.address, '192.168.0.15');
+  const parsedReply = parseDnsRecords(ptrReply.buffer, { decodeDnsName });
+  assert.ok(parsedReply.answers.some((record) => record.type === 12 && record.data === 'Conformance DSH._agentlan._tcp.local'));
+  // PTR answers carry SRV/TXT/A in the additional section (mDNS).
+  assert.ok(parsedReply.additionals.some((record) => record.type === 33 && record.data.port === env.host.port));
+  assert.ok(parsedReply.additionals.some((record) => record.type === 16 && record.data.includes('harness=dsh')));
+  assert.ok(parsedReply.additionals.some((record) => record.type === 1 && record.data === '192.168.0.15'));
+
+  // SRV query for the instance name is answered with the SRV record (+ A additional).
+  const srvQuery = encodeDnsQuery({ name: 'Conformance DSH._agentlan._tcp.local', type: 33 });
+  const beforeSrv = socket.sent.length;
+  socket.emit('message', srvQuery, { port: 5353, address: '192.168.0.15' });
+  assert.ok(socket.sent.length > beforeSrv);
+  const srvReply = parseDnsRecords(socket.sent[socket.sent.length - 1].buffer, { decodeDnsName });
+  assert.equal(srvReply.answers.length, 1);
+  assert.equal(srvReply.answers[0].type, 33);
+  assert.equal(srvReply.answers[0].data.port, env.host.port);
+  assert.ok(srvReply.additionals.some((record) => record.type === 1));
+
+  // TXT query for the instance name returns the three required TXT keys.
+  const txtQuery = encodeDnsQuery({ name: 'Conformance DSH._agentlan._tcp.local', type: 16 });
+  const beforeTxt = socket.sent.length;
+  socket.emit('message', txtQuery, { port: 5353, address: '192.168.0.15' });
+  assert.ok(socket.sent.length > beforeTxt);
+  const txtReply = parseDnsRecords(socket.sent[socket.sent.length - 1].buffer, { decodeDnsName });
+  assert.equal(txtReply.answers.length, 1);
+  assert.equal(txtReply.answers[0].type, 16);
+  assert.ok(txtReply.answers[0].data.includes('version=1'));
+  assert.ok(txtReply.answers[0].data.includes('name=Conformance DSH'));
+
+  // Unrelated and malformed messages are ignored.
+  const afterKnown = socket.sent.length;
+  socket.emit('message', encodeDnsQuery({ name: 'other.local', type: 12 }), { port: 5353, address: '192.168.0.15' });
+  socket.emit('message', Buffer.from('nope'), { port: 40000, address: '192.168.0.15' });
+  assert.equal(socket.sent.length, afterKnown);
+
+  await env.stop();
+  env = null;
+  assert.equal(socket.closed, true, 'mDNS socket must be closed on shutdown');
+  const goodbye = parseDnsRecords(socket.sent[socket.sent.length - 1].buffer, { decodeDnsName });
+  assert.ok(goodbye.answers.length > 0);
+  assert.ok(goodbye.answers.every((record) => record.ttl === 0), 'goodbye records use TTL 0');
+});
+
+// --------------------------------------------------------------- uploads ---
+
+test('DSH: uploads are authenticated multipart with kind/size/count limits and feed session.prompt', async (t) => {
+  const env = await startDsh({ config: { upload: { maxFileBytes: 16, maxFiles: 2 } } });
+  t.after(() => env.stop());
+  const { client, cookie } = await openClient(env);
+  t.after(() => client.close());
+  await openSession(client, 's1');
+
+  // No session cookie.
+  const noCookie = await uploadFiles(env.baseUrl, null, {
+    sessionId: 's1',
+    files: [{ name: 'a.txt', mime: 'text/plain', data: 'hello' }],
+  });
+  assert.equal(noCookie.status, 401);
+  assert.equal(noCookie.body.code, 'unauthorized');
+
+  // Malformed multipart, missing sessionId, no files and unknown session.
+  const malformed = await httpRequest(env.baseUrl, '/agentlan/v1/upload', {
+    method: 'POST',
+    body: 'not-a-multipart-body',
+    headers: { 'Content-Type': 'multipart/form-data; boundary=missing', Cookie: cookie },
+  });
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.body.code, 'bad-request');
+  const noSession = await uploadFiles(env.baseUrl, cookie, {
+    files: [{ name: 'a.txt', mime: 'text/plain', data: 'hello' }],
+  });
+  assert.equal(noSession.status, 400);
+  assert.equal(noSession.body.code, 'bad-request');
+  assert.match(noSession.body.message, /sessionId/);
+  const noFiles = await uploadFiles(env.baseUrl, cookie, { sessionId: 's1', files: [] });
+  assert.equal(noFiles.status, 400);
+  assert.equal(noFiles.body.code, 'bad-request');
+  const unknownSession = await uploadFiles(env.baseUrl, cookie, {
+    sessionId: 'does-not-exist',
+    files: [{ name: 'a.txt', mime: 'text/plain', data: 'hello' }],
+  });
+  assert.equal(unknownSession.status, 404);
+  assert.equal(unknownSession.body.code, 'not-found');
+
+  // Valid image and file uploads.
+  const imageBytes = Buffer.from('PNGDATA');
+  const image = await uploadFiles(env.baseUrl, cookie, {
+    sessionId: 's1',
+    files: [{ name: 'dot.png', mime: 'image/png', data: imageBytes }],
+  });
+  assert.equal(image.status, 200);
+  assert.equal(image.body.attachments.length, 1);
+  const imageAttachment = image.body.attachments[0];
+  assert.equal(imageAttachment.kind, 'image');
+  assert.equal(imageAttachment.name, 'dot.png');
+  assert.equal(imageAttachment.mime, 'image/png');
+  assert.equal(imageAttachment.size, imageBytes.length);
+  assert.equal(typeof imageAttachment.id, 'string');
+  assert.equal(imageAttachment.sha256.length, 64);
+  assert.deepEqual(env.fixture.calls.saveUpload.at(-1), {
+    sessionId: 's1',
+    kind: 'image',
+    filename: 'dot.png',
+    mime: 'image/png',
+    size: imageBytes.length,
+  });
+
+  const file = await uploadFiles(env.baseUrl, cookie, {
+    sessionId: 's1',
+    files: [{ name: 'note.txt', mime: 'text/plain', data: 'notes' }],
+  });
+  assert.equal(file.status, 200);
+  const fileAttachment = file.body.attachments[0];
+  assert.equal(fileAttachment.kind, 'file');
+  assert.equal(fileAttachment.name, 'note.txt');
+  assert.notEqual(fileAttachment.id, imageAttachment.id);
+
+  // Count and size limits.
+  const tooMany = await uploadFiles(env.baseUrl, cookie, {
+    sessionId: 's1',
+    files: [
+      { name: 'a.txt', mime: 'text/plain', data: 'a' },
+      { name: 'b.txt', mime: 'text/plain', data: 'b' },
+      { name: 'c.txt', mime: 'text/plain', data: 'c' },
+    ],
+  });
+  assert.equal(tooMany.status, 413);
+  assert.equal(tooMany.body.code, 'upload-failed');
+  assert.match(tooMany.body.message, /Too many files/);
+  const tooLarge = await uploadFiles(env.baseUrl, cookie, {
+    sessionId: 's1',
+    files: [{ name: 'big.txt', mime: 'text/plain', data: Buffer.alloc(17, 'x') }],
+  });
+  assert.equal(tooLarge.status, 413);
+  assert.equal(tooLarge.body.code, 'upload-failed');
+  assert.match(tooLarge.body.message, /too large/i);
+
+  // Upload ids feed session.prompt; the adapter resolves each to a DSH prompt part.
+  const prompted = await client.request('session.prompt', {
+    sessionId: 's1',
+    text: 'see attached',
+    attachments: [{ uploadId: imageAttachment.id }, { uploadId: fileAttachment.id }],
+  });
+  assert.equal(typeof prompted.runId, 'string');
+  const buildCall = env.fixture.calls.buildPromptContent.at(-1);
+  assert.equal(buildCall.sessionId, 's1');
+  assert.equal(buildCall.text, 'see attached');
+  assert.equal(buildCall.refs.length, 2);
+  assert.equal(buildCall.refs[0].type, 'image');
+  assert.equal(buildCall.refs[0].data, imageBytes.toString('base64'));
+  assert.equal(buildCall.refs[1].type, 'file');
+  assert.match(buildCall.refs[1].receiptId, /^rcpt_/);
+  await waitForEvent(client, (message) => message.type === 'run' && message.status === 'finished');
+
+  const unknownUpload = await client.sendCommand('session.prompt', {
+    sessionId: 's1',
+    text: 'nope',
+    attachments: [{ uploadId: 'up_missing' }],
+  });
+  assertErrorReply(unknownUpload, 'bad-request', /Unknown attachment/);
+
+  // Kind gating follows capabilities.images/files.
+  const gated = await startDsh({ config: { capabilities: { images: false, files: false } } });
+  t.after(() => gated.stop());
+  const gatedClient = await openClient(gated);
+  t.after(() => gatedClient.client.close());
+  const gatedImage = await uploadFiles(gated.baseUrl, gatedClient.cookie, {
+    sessionId: 's1',
+    files: [{ name: 'dot.png', mime: 'image/png', data: 'x' }],
+  });
+  assert.equal(gatedImage.status, 403);
+  assert.equal(gatedImage.body.code, 'not-supported');
+  assert.equal(gatedImage.body.message, 'Not supported yet: image attachments.');
+  const gatedFile = await uploadFiles(gated.baseUrl, gatedClient.cookie, {
+    sessionId: 's1',
+    files: [{ name: 'note.txt', mime: 'text/plain', data: 'x' }],
+  });
+  assert.equal(gatedFile.status, 403);
+  assert.equal(gatedFile.body.code, 'not-supported');
+  assert.equal(gatedFile.body.message, 'Not supported yet: file attachments.');
+});
+
+// ------------------------------------------------------------- workspaces ---
+
+test('DSH: workspace list/browse and sessions.create stay inside allowed roots', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+
+  const listed = await client.request('workspace.list', {});
+  const ids = listed.workspaces.map((workspace) => workspace.id);
+  assert.ok(ids.includes(env.fixture.projectA));
+  assert.ok(ids.includes(env.fixture.projectB));
+  for (const workspace of listed.workspaces) {
+    assert.equal(workspace.id, workspace.path);
+    assert.equal(workspace.known, true);
+    assert.equal(workspace.exists, true);
+  }
+  const a = listed.workspaces.find((workspace) => workspace.id === env.fixture.projectA);
+  assert.equal(a.name, 'proj-a');
+
+  // Default browse starts at the first allowed root; hidden dot-folders and
+  // non-directories are omitted, entries are sorted, parent is null at the root.
+  const rootBrowse = await client.request('workspace.browse', {});
+  assert.equal(rootBrowse.path, env.fixture.home);
+  assert.equal(rootBrowse.parent, null);
+  assert.deepEqual(rootBrowse.entries.map((entry) => entry.name), ['proj-a', 'proj-b']);
+  for (const entry of rootBrowse.entries) {
+    assert.equal(entry.isDirectory, true);
+    assert.equal(entry.path, path.join(env.fixture.home, entry.name));
+  }
+
+  await mkdir(path.join(env.fixture.projectA, 'docs'), { recursive: true });
+  const nested = await client.request('workspace.browse', { path: env.fixture.projectA });
+  assert.equal(nested.path, env.fixture.projectA);
+  assert.equal(nested.parent, env.fixture.home);
+  assert.deepEqual(nested.entries.map((entry) => entry.name), ['docs', 'nested']);
+
+  // "~" is expanded to the host home.
+  const tilde = await client.request('workspace.browse', { path: '~/proj-b' });
+  assert.equal(tilde.path, env.fixture.projectB);
+
+  // Entries outside the allowed roots returned by the harness picker are filtered.
+  const originalBrowse = env.fixture.services.browseDirectories;
+  env.fixture.services.browseDirectories = async (requested) => {
+    const listing = await originalBrowse(requested);
+    listing.entries.push({ name: 'outside-entry', path: env.fixture.outside, hidden: false });
+    return listing;
+  };
+  try {
+    const filtered = await client.request('workspace.browse', { path: env.fixture.home });
+    assert.equal(filtered.entries.some((entry) => entry.name === 'outside-entry'), false);
+  } finally {
+    env.fixture.services.browseDirectories = originalBrowse;
+  }
+
+  // Path boundary errors.
+  const outside = await client.sendCommand('workspace.browse', { path: env.fixture.outside });
+  assertErrorReply(outside, 'workspace-invalid', /outside the allowed workspace roots/);
+  const missing = await client.sendCommand('workspace.browse', { path: path.join(env.fixture.home, 'missing-dir') });
+  assertErrorReply(missing, 'not-found');
+  await writeFile(path.join(env.fixture.projectA, 'file.txt'), 'x', 'utf8');
+  const filePath = await client.sendCommand('workspace.browse', { path: path.join(env.fixture.projectA, 'file.txt') });
+  assertErrorReply(filePath, 'workspace-invalid', /not a folder/);
+
+  // sessions.create requires an allowed, existing folder; then the chat opens empty.
+  const before = [...env.fixture.sessions.keys()].length;
+  const created = await client.request('sessions.create', { workspaceId: env.fixture.projectA, title: 'New conformance chat' });
+  assert.equal(env.fixture.sessions.size, before + 1);
+  assert.equal(created.session.title, 'New conformance chat');
+  assert.equal(created.session.workspaceId, env.fixture.projectA);
+  assert.equal(created.session.workspaceName, 'proj-a');
+  const opened = await openSession(client, created.session.id);
+  assert.deepEqual(opened.transcript.items, []);
+  assert.deepEqual(opened.pendingInteractions, []);
+  assert.equal(opened.activeRun, null);
+
+  const badCreate = await client.sendCommand('sessions.create', { workspaceId: env.fixture.outside });
+  assertErrorReply(badCreate, 'workspace-invalid', /outside the allowed workspace roots/);
+  const missingCreate = await client.sendCommand('sessions.create', { workspaceId: path.join(env.fixture.home, 'nope') });
+  assertErrorReply(missingCreate, 'not-found');
+  // Symlink escape: a symlink that stays lexically inside the allowed roots
+  // but resolves outside them must not be browsable. The DSH picker reports
+  // the resolved target folder; the adapter must reject that listing path.
+  const escape = path.join(env.fixture.home, 'escape-link');
+  const escapeBrowse = await client.sendCommand('workspace.browse', { path: escape });
+  assertErrorReply(escapeBrowse, 'workspace-invalid', /outside the allowed workspace roots/);
+});
+
+// ------------------------------------------------------- search and list ---
+
+test('DSH: sessions.search covers titles and message content; sessions.list filters and orders', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+
+  const content = await client.request('sessions.search', { query: 'banana' });
+  assert.equal(content.results.length, 1);
+  assert.equal(content.results[0].session.id, 's2');
+  assert.equal(content.results[0].session.title, 'Fix login bug');
+  assert.equal(content.results[0].match, 'content');
+  assert.match(content.results[0].snippet, /banana/);
+  assert.equal(env.fixture.calls.searchSessions.at(-1), 'banana');
+
+  const title = await client.request('sessions.search', { query: 'Release' });
+  assert.equal(title.results.length, 1);
+  assert.equal(title.results[0].session.id, 's1');
+  assert.equal(title.results[0].match, 'title');
+  assert.equal(title.results[0].snippet, 'Release checklist');
+
+  const none = await client.request('sessions.search', { query: 'zebra' });
+  assert.deepEqual(none.results, []);
+  const empty = await client.sendCommand('sessions.search', { query: '   ' });
+  assertErrorReply(empty, 'bad-request');
+  const tooLong = await client.sendCommand('sessions.search', { query: 'a'.repeat(513) });
+  assertErrorReply(tooLong, 'bad-request');
+  const one = await client.request('sessions.search', { query: 'chat', limit: 1 });
+  assert.ok(one.results.length <= 1);
+
+  const active = await client.request('sessions.list', {});
+  assert.deepEqual(active.sessions.map((session) => session.id), ['s2', 's1'], 'active excludes archived and sorts by updatedAt desc');
+  for (const session of active.sessions) {
+    assert.equal(session.title.length > 0, true);
+    assert.equal(typeof session.createdAt, 'number');
+    assert.equal(typeof session.updatedAt, 'number');
+    assert.equal(typeof session.pinned, 'boolean');
+    assert.equal(typeof session.archived, 'boolean');
+    assert.equal(typeof session.running, 'boolean');
+    assert.equal(typeof session.pendingInteractions, 'number');
+  }
+  const archived = await client.request('sessions.list', { filter: 'archived' });
+  assert.deepEqual(archived.sessions.map((session) => session.id), ['s3']);
+  const all = await client.request('sessions.list', { filter: 'all' });
+  assert.deepEqual(all.sessions.map((session) => session.id).sort(), ['s1', 's2', 's3']);
+
+  const pinned = await client.request('sessions.pin', { sessionId: 's2', pinned: true });
+  assert.equal(pinned.session.pinned, true);
+  const pinnedList = await client.request('sessions.list', { filter: 'pinned' });
+  assert.deepEqual(pinnedList.sessions.map((session) => session.id), ['s2']);
+  const badFilter = await client.sendCommand('sessions.list', { filter: 'recent' });
+  assertErrorReply(badFilter, 'bad-request');
+  const badCursor = await client.sendCommand('sessions.list', { cursor: 'abc' });
+  assertErrorReply(badCursor, 'bad-request');
+
+  // Rename and archive are supported on DSH; archive clears a pin.
+  const renamed = await client.request('sessions.rename', { sessionId: 's1', title: 'Renamed release chat' });
+  assert.equal(renamed.session.title, 'Renamed release chat');
+  assert.equal(env.fixture.calls.renameSession.at(-1).title, 'Renamed release chat');
+  const archivedPinned = await client.request('sessions.archive', { sessionId: 's2', archived: true });
+  assert.equal(archivedPinned.session.archived, true);
+  assert.equal(archivedPinned.session.pinned, false);
+  assert.deepEqual((await client.request('sessions.list', { filter: 'pinned' })).sessions, []);
+  assert.deepEqual((await client.request('sessions.list', { filter: 'archived' })).sessions.map((session) => session.id).sort(), ['s2', 's3']);
+
+  // Model and thinking selection use the hello catalogs.
+  const modelIds = client.hello.models.map((entry) => entry.id);
+  const otherModel = modelIds.find((id) => id !== client.hello.defaultModel) ?? modelIds[0];
+  const setModel = await client.request('session.setModel', { sessionId: 's1', model: otherModel });
+  assert.equal(setModel.session.model, otherModel);
+  assert.equal(env.fixture.calls.selectModel.at(-1).sessionId, 's1');
+  const thinkingId = client.hello.thinking.find((entry) => entry.id !== 'low')?.id ?? client.hello.thinking[0].id;
+  const setThinking = await client.request('session.setThinking', { sessionId: 's1', thinking: thinkingId });
+  assert.equal(setThinking.session.thinking, thinkingId);
+  assertErrorReply(await client.sendCommand('session.setModel', { sessionId: 's1', model: 'nope' }), 'bad-request');
+  assertErrorReply(await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'max' }), 'bad-request');
+});
+
+// ------------------------------------- open / live events / alert routing ---
+
+test('DSH: sessions.open + live events are normalized, ordered and routed only to opened and alert connections', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const a = await openClient(env);
+  const bystander = await openClient(env);
+  const watcher = await openClient(env, { alerts: true });
+  t.after(async () => {
+    await a.client.close();
+    await bystander.client.close();
+    await watcher.client.close();
+  });
+  assert.deepEqual(watcher.alertsSnapshot, { watching: true, pending: [], activeRuns: [] });
+
+  const opened = await openSession(a.client, 's1');
+  assert.equal(opened.session.id, 's1');
+  assert.equal(opened.session.title, 'Release checklist');
+  assert.deepEqual(opened.transcript.items.map((item) => [item.role, item.kind, item.text]), [
+    ['user', 'message', 'Please check the release checklist'],
+    ['assistant', 'message', 'The release checklist looks good.'],
+  ]);
+  assert.deepEqual(opened.pendingInteractions, []);
+  assert.equal(opened.activeRun, null);
+
+  const prompted = await a.client.request('session.prompt', { sessionId: 's1', text: 'Hello live' });
+  assert.equal(prompted.sessionId, 's1');
+  assert.match(prompted.runId, /^run_/);
+  assert.equal(typeof prompted.userItemId, 'string');
+
+  const runStarted = await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'started');
+  assert.equal(runStarted.runId, prompted.runId);
+  assert.equal(runStarted.sessionId, 's1');
+  assert.equal(typeof runStarted.startedAt, 'number');
+
+  // User item appears in a transcript snapshot with the predicted item id.
+  const transcriptEvent = await waitForEvent(
+    a.client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === prompted.userItemId),
+  );
+  const userItem = transcriptEvent.items.find((item) => item.id === prompted.userItemId);
+  assert.equal(userItem.role, 'user');
+  assert.equal(userItem.kind, 'message');
+  assert.equal(userItem.text, 'Hello live');
+  assert.equal(userItem.status, 'complete');
+
+  // Streaming assistant text: deltas grow monotonically to the committed text.
+  const streamed = [];
+  await waitForEvent(a.client, (message) => message.type === 'assistant' && message.done === true && message.item.text === 'Echo: Hello live');
+  for (const message of a.client.allMessages()) {
+    if (message.type === 'assistant' && message.sessionId === 's1' && message.item?.text?.startsWith('Echo:')) streamed.push(message);
+  }
+  assert.ok(streamed.length >= 2, 'expected streaming and committed assistant events');
+  let accumulated = '';
+  for (const message of streamed) {
+    assert.equal(typeof message.itemId, 'string');
+    assert.equal(message.sessionId, 's1');
+    assert.equal(typeof message.done, 'boolean');
+    accumulated += message.delta;
+    assert.equal(accumulated, message.item.text, 'delta must grow the item text monotonically');
+    assert.match(message.runId ?? '', /^run_/);
+  }
+  assert.equal(accumulated, 'Echo: Hello live');
+  const committed = streamed.find((message) => message.done === true);
+  assert.equal(committed.item.status, 'complete');
+
+  const thinking = await waitForEvent(a.client, (message) => message.type === 'thinking' && message.done === true);
+  assert.equal(thinking.item.role, 'assistant');
+  assert.equal(thinking.item.kind, 'thinking');
+  assert.equal(thinking.item.text, 'Considering the request.');
+  assert.equal(thinking.item.status, 'complete');
+  assert.equal(thinking.delta, 'Considering the request.');
+
+  const toolRunning = await waitForEvent(a.client, (message) => message.type === 'tool' && message.done === false);
+  assert.equal(toolRunning.item.kind, 'tool');
+  assert.equal(toolRunning.item.tool.name, 'bash');
+  assert.deepEqual(toolRunning.item.tool.input, { command: 'ls' });
+  assert.equal(toolRunning.item.tool.status, 'running');
+  assert.equal(toolRunning.done, false);
+  const toolDone = await waitForEvent(a.client, (message) => message.type === 'tool' && message.done === true);
+  assert.equal(toolDone.item.tool.status, 'completed');
+  assert.equal(toolDone.item.text, 'file.txt');
+  assert.equal(toolDone.delta, 'file.txt');
+  assert.equal(toolDone.item.status, 'complete');
+
+  const finished = await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'finished');
+  assert.equal(finished.runId, prompted.runId);
+  assert.equal(typeof finished.endedAt, 'number');
+
+  // Ordering: run started precedes every item event; terminal run follows the
+  // final done item event; every published event carries the sessionId.
+  const messages = a.client.allMessages();
+  const indexOf = (predicate) => messages.findIndex(predicate);
+  const startedIndex = indexOf((message) => message.type === 'run' && message.status === 'started' && message.runId === prompted.runId);
+  const finishedIndex = indexOf((message) => message.type === 'run' && message.status === 'finished' && message.runId === prompted.runId);
+  const lastDoneItem = Math.max(
+    ...messages.map((message, index) => (['assistant', 'thinking', 'tool'].includes(message.type) && message.done === true ? index : -1)),
+  );
+  assert.ok(startedIndex !== -1 && finishedIndex !== -1);
+  assert.ok(startedIndex < finishedIndex);
+  assert.ok(lastDoneItem < finishedIndex, 'terminal run must follow the last done item event');
+  for (const message of messages) {
+    if (['assistant', 'thinking', 'tool', 'transcript', 'run', 'delivery', 'interaction', 'session'].includes(message.type)) {
+      assert.equal(message.sessionId, 's1', `${message.type} event needs sessionId`);
+    }
+  }
+
+  // Alert watcher: only terminal run + interaction + errors, with a session summary.
+  const alertRun = await waitForEvent(
+    watcher.client,
+    (message) => message.type === 'run' && message.status === 'finished' && message.runId === prompted.runId,
+  );
+  await sleep(20);
+  const alertMessages = watcher.client.allMessages();
+  assert.equal(alertMessages.some((message) => ['assistant', 'thinking', 'tool', 'transcript'].includes(message.type)), false);
+  assert.equal(alertMessages.some((message) => message.type === 'run' && message.status === 'started'), false);
+  assert.equal(alertRun.session.id, 's1');
+  assert.equal(alertRun.session.title, 'Release checklist');
+  assert.equal(alertRun.sessionId, 's1');
+
+  // A connection that both opened the session and watches alerts gets the event once.
+  const both = await openClient(env);
+  t.after(() => both.client.close());
+  await openSession(both.client, 's1');
+  await both.client.request('alerts.watch', { enabled: true });
+  await both.client.request('session.prompt', { sessionId: 's1', text: 'Once only' });
+  const finish = await waitForEvent(both.client, (message) => message.type === 'run' && message.status === 'finished' && message.sessionId === 's1');
+  assert.equal(typeof finish.runId, 'string');
+  assert.equal(both.client.allMessages().filter((message) => message.type === 'run' && message.status === 'finished' && message.runId === finish.runId).length, 1);
+
+  // A connection that neither opened the session nor watches alerts gets nothing.
+  assert.equal(bystander.client.allMessages().length, 1, 'bystander only received hello');
+});
+
+// ------------------------------------------------------ busy/stop/errors ----
+
+test('DSH: busy rejection, stop idempotency, failed runs and not-supported gates', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const a = await openClient(env);
+  const watcher = await openClient(env, { alerts: true });
+  t.after(async () => {
+    await a.client.close();
+    await watcher.client.close();
+  });
+  await openSession(a.client, 's1');
+
+  // Hold a run open.
+  const held = await a.client.request('session.prompt', { sessionId: 's1', text: '[hold] Busy check' });
+  await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'started' && message.runId === held.runId);
+  await waitForEvent(a.client, (message) => message.type === 'transcript' && message.items.some((item) => item.id === held.userItemId));
+
+  const busy = await a.client.sendCommand('session.prompt', { sessionId: 's1', text: 'Too soon' });
+  assertErrorReply(busy, 'busy', /^The chat is already working\.$/);
+  assert.equal(env.fixture.calls.prompt.filter((call) => call.sessionId === 's1').length, 1, 'busy prompt must not reach DSH services');
+
+  // Alert snapshot shows the active run; pending is empty.
+  const runningSnapshot = await watcher.client.request('alerts.watch', { enabled: true });
+  assert.equal(runningSnapshot.activeRuns.length, 1);
+  assert.equal(runningSnapshot.activeRuns[0].runId, held.runId);
+  assert.equal(runningSnapshot.activeRuns[0].session.id, 's1');
+  assert.equal(typeof runningSnapshot.activeRuns[0].startedAt, 'number');
+  assert.deepEqual(runningSnapshot.pending, []);
+  assert.equal(watcher.client.allMessages().some((message) => message.type === 'run' && message.status === 'started'), false);
+
+  // Stop: returns the active run id, emits a terminal stopped run; then idempotent.
+  const stopped = await a.client.request('session.stop', { sessionId: 's1' });
+  assert.deepEqual(stopped, { sessionId: 's1', stopped: true, runId: held.runId });
+  assert.deepEqual(env.fixture.calls.cancel, ['s1']);
+  const stoppedRun = await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'stopped');
+  assert.equal(stoppedRun.runId, held.runId);
+  const alertStopped = await waitForEvent(watcher.client, (message) => message.type === 'run' && message.status === 'stopped');
+  assert.equal(alertStopped.runId, held.runId);
+  assert.equal(alertStopped.session.id, 's1');
+  const idleStop = await a.client.request('session.stop', { sessionId: 's1' });
+  assert.deepEqual(idleStop, { sessionId: 's1', stopped: false });
+  const unknownStop = await a.client.sendCommand('session.stop', { sessionId: 'missing' });
+  assertErrorReply(unknownStop, 'not-found');
+
+  // Failed run: terminal error with the frozen error shape and message.
+  const failing = await a.client.request('session.prompt', { sessionId: 's1', text: '[error] Fail please' });
+  const errored = await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'error');
+  assert.equal(errored.runId, failing.runId);
+  assert.equal(errored.error.code, 'bad-request');
+  assert.equal(errored.error.message, 'Provider failed.');
+  const alertError = await waitForEvent(watcher.client, (message) => message.type === 'run' && message.status === 'error');
+  assert.equal(alertError.runId, failing.runId);
+  assert.equal(alertError.session.id, 's1');
+
+  // Capability gates precede parameter validation and use the frozen wording.
+  const deleteChat = await a.client.sendCommand('sessions.delete', {});
+  assertErrorReply(deleteChat, 'not-supported', /^Not supported yet: deleting chats\.$/);
+  const edit = await a.client.sendCommand('session.prompt', { sessionId: 's1', text: 'x', editOf: 'msg_1' });
+  assertErrorReply(edit, 'not-supported', /^Not supported yet: editing messages\.$/);
+  const retry = await a.client.sendCommand('session.prompt', { sessionId: 's1', retryOf: 'msg_asst_1_1' });
+  assertErrorReply(retry, 'not-supported', /^Not supported yet: retrying messages\.$/);
+
+  // Generic protocol errors: unknown command, malformed frame, invalid params.
+  const unknownCommand = await a.client.sendCommand('sessions.frobnicate', {});
+  assertErrorReply(unknownCommand, 'bad-request', /Unknown command: sessions\.frobnicate/);
+  const badId = await rawCommand(a.client, '{not json');
+  assert.equal(badId.type, 'error');
+  assert.equal(badId.code, 'bad-request');
+  assert.equal(badId.scope, 'connection');
+  assert.equal(badId.id, undefined);
+  const missingSession = await a.client.sendCommand('sessions.open', {});
+  assertErrorReply(missingSession, 'bad-request');
+  const unknownSession = await a.client.sendCommand('sessions.open', { sessionId: 'missing' });
+  assertErrorReply(unknownSession, 'not-found');
+  // The connection stays usable after malformed input.
+  const stillAlive = await a.client.request('sessions.list', {});
+  assert.ok(Array.isArray(stillAlive.sessions));
+});
+
+async function rawCommand(client, rawText) {
+  const seen = client.messages.length;
+  client.sendRaw(rawText);
+  // malformed frames have no id; wait for the next error frame without id
+  return waitForEvent(
+    client,
+    (message) => message.type === 'error' && message.scope === 'connection' && client.messages.indexOf(message) >= seen,
+  );
+}
+
+// ------------------------------------------ interactions + reconnect snap ---
+
+test('DSH: interaction lifecycle, pending snapshots and reconnect resync', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const a = await openClient(env);
+  const watcher = await openClient(env, { alerts: true });
+  t.after(async () => {
+    await a.client.close();
+    await watcher.client.close();
+  });
+  await openSession(a.client, 's1');
+
+  // Start a run that stays active, then request an approval from DSH services.
+  const held = await a.client.request('session.prompt', { sessionId: 's1', text: '[hold] Waiting for approval' });
+  await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'started' && message.runId === held.runId);
+
+  const approvalOutcome = env.fixture.requestApproval({ sessionId: 's1', toolName: 'bash', callId: 'call_approval', reason: 'Allow bash to run ls?' });
+  const requested = await waitForEvent(a.client, (message) => message.type === 'interaction' && message.action === 'requested');
+  assert.equal(requested.sessionId, 's1');
+  assert.equal(requested.session.id, 's1');
+  const interaction = requested.interaction;
+  assert.equal(interaction.kind, 'confirm');
+  assert.equal(interaction.title, 'Approval needed');
+  assert.equal(interaction.prompt, 'Allow bash to run ls?');
+  assert.equal(interaction.status, 'pending');
+  assert.deepEqual(interaction.options, [
+    { id: 'allow', label: 'Allow once' },
+    { id: 'deny', label: 'Reject' },
+  ]);
+  assert.equal(typeof interaction.createdAt, 'number');
+
+  // Reconnect snapshots: sessions.open carries the pending interaction and
+  // active run; alerts.watch carries both with session summaries.
+  const openSnapshot = await openSession(a.client, 's1');
+  assert.equal(openSnapshot.pendingInteractions.length, 1);
+  assert.equal(openSnapshot.pendingInteractions[0].id, interaction.id);
+  assert.equal(openSnapshot.activeRun.runId, held.runId);
+  assert.equal(typeof openSnapshot.activeRun.startedAt, 'number');
+  assert.ok(openSnapshot.transcript.items.some((item) => item.id === held.userItemId && item.text === '[hold] Waiting for approval'));
+
+  const alertSnapshot = await watcher.client.request('alerts.watch', { enabled: true });
+  assert.equal(alertSnapshot.pending.length, 1);
+  assert.equal(alertSnapshot.pending[0].interaction.id, interaction.id);
+  assert.equal(alertSnapshot.pending[0].session.id, 's1');
+  assert.equal(alertSnapshot.activeRuns.length, 1);
+  assert.equal(alertSnapshot.activeRuns[0].runId, held.runId);
+
+  // Simulate a client reconnect: new connection, new login cookie, snapshots.
+  const reconnected = await openClient(env);
+  t.after(() => reconnected.client.close());
+  const afterReconnect = await openSession(reconnected.client, 's1');
+  assert.equal(afterReconnect.pendingInteractions.length, 1);
+  assert.equal(afterReconnect.pendingInteractions[0].id, interaction.id);
+  assert.equal(afterReconnect.activeRun.runId, held.runId);
+  assert.equal(afterReconnect.session.id, 's1');
+  const alertsAfterReconnect = await reconnected.client.request('alerts.watch', { enabled: true });
+  assert.equal(alertsAfterReconnect.pending.length, 1);
+  assert.equal(alertsAfterReconnect.pending[0].interaction.id, interaction.id);
+  assert.equal(alertsAfterReconnect.activeRuns[0].runId, held.runId);
+
+  // Invalid answer: bad-request and the interaction stays pending.
+  const invalid = await reconnected.client.sendCommand('interactions.answer', {
+    sessionId: 's1',
+    interactionId: interaction.id,
+    answer: { optionId: 'bogus' },
+  });
+  assertErrorReply(invalid, 'bad-request');
+  assert.equal((await openSession(reconnected.client, 's1')).pendingInteractions.length, 1);
+
+  // First valid answer wins and resolves the interaction for every watcher.
+  const answered = await reconnected.client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: interaction.id,
+    answer: { optionId: 'allow' },
+  });
+  assert.equal(answered.sessionId, 's1');
+  assert.equal(answered.interactionId, interaction.id);
+  assert.equal(answered.status, 'answered');
+  assert.deepEqual(answered.answer, { optionId: 'allow' });
+  assert.equal(await approvalOutcome, 'allowed-once', 'the answer must be routed to the DSH request');
+  const resolved = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'resolved');
+  assert.equal(resolved.interaction.id, interaction.id);
+  assert.equal(resolved.interaction.status, 'answered');
+  assert.equal(resolved.interaction.resolution.status, 'answered');
+  assert.deepEqual(resolved.interaction.resolution.answer, { optionId: 'allow' });
+  assert.equal(resolved.interaction.resolution.answeredBy, 'agentlan');
+  assert.equal(typeof resolved.interaction.resolution.answeredAt, 'number');
+  assert.equal(resolved.session.id, 's1');
+  const watcherResolved = await waitForEvent(watcher.client, (message) => message.type === 'interaction' && message.action === 'resolved');
+  assert.equal(watcherResolved.interaction.id, interaction.id);
+  assert.equal(watcherResolved.session.id, 's1');
+  assert.equal((await openSession(reconnected.client, 's1')).pendingInteractions.length, 0);
+
+  // Late answer: interaction-closed; unknown interaction: not-found.
+  const late = await reconnected.client.sendCommand('interactions.answer', {
+    sessionId: 's1',
+    interactionId: interaction.id,
+    answer: { optionId: 'deny' },
+  });
+  assertErrorReply(late, 'interaction-closed');
+  const unknown = await reconnected.client.sendCommand('interactions.answer', {
+    sessionId: 's1',
+    interactionId: 'missing',
+    answer: { optionId: 'allow' },
+  });
+  assertErrorReply(unknown, 'not-found');
+
+  env.fixture.finishHeld('s1');
+  const finishedRun = await waitForEvent(reconnected.client, (message) => message.type === 'run' && message.status === 'finished');
+  assert.equal(finishedRun.runId, held.runId);
+  const lingering = await openSession(reconnected.client, 's1');
+  assert.equal(lingering.activeRun, null);
+  assert.deepEqual(lingering.pendingInteractions, []);
+
+  // Question batch lifecycle: normalized questions + validated batch answer
+  // routed to DSH in its own answer shape.
+  const questionOutcome = env.fixture.requestQuestion({ sessionId: 's1' });
+  const questionRequested = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'requested');
+  const questionInteraction = questionRequested.interaction;
+  assert.equal(questionInteraction.kind, 'questions');
+  assert.equal(questionInteraction.questions.length, 2);
+  assert.equal(questionInteraction.questions[0].id, 'q1');
+  assert.equal(questionInteraction.questions[0].kind, 'choice');
+  assert.deepEqual(questionInteraction.questions[0].options.map((option) => option.id), ['Stable', 'Beta']);
+  assert.equal(questionInteraction.questions[1].id, 'q2');
+  assert.equal(questionInteraction.questions[1].kind, 'text');
+
+  const wrongShape = await reconnected.client.sendCommand('interactions.answer', {
+    sessionId: 's1',
+    interactionId: questionInteraction.id,
+    answer: { optionId: 'Stable' },
+  });
+  assertErrorReply(wrongShape, 'bad-request');
+
+  const answeredQuestions = await reconnected.client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: questionInteraction.id,
+    answer: {
+      answers: [
+        { questionId: 'q1', optionId: 'Stable' },
+        { questionId: 'q2', text: 'Ship notes' },
+      ],
+    },
+  });
+  assert.equal(answeredQuestions.status, 'answered');
+  assert.deepEqual(answeredQuestions.answer, {
+    answers: [
+      { questionId: 'q1', optionId: 'Stable' },
+      { questionId: 'q2', text: 'Ship notes' },
+    ],
+  });
+  const dshAnswer = await questionOutcome;
+  assert.deepEqual(dshAnswer, {
+    answers: [
+      { id: 'q1', selected: ['Stable'] },
+      { id: 'q2', selected: [], custom: 'Ship notes' },
+    ],
+  });
+  const questionResolved = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'resolved');
+  assert.equal(questionResolved.interaction.id, questionInteraction.id);
+  assert.equal(questionResolved.interaction.status, 'answered');
+});

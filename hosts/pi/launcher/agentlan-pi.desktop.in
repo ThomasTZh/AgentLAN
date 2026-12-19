@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AgentLAN Pi
+Comment=Start the AgentLAN Pi host and open the local desktop page
+Exec=@EXEC@
+Path=@HOSTS_PI@
+Icon=@ICON@
+Terminal=false
+Categories=Development;
+StartupNotify=true
+Keywords=agentlan;pi;lan;chat;

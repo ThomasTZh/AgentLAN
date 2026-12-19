@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>AgentLAN Pi — {{NAME}}</title>
+<link rel="stylesheet" href="/desktop/app.css">
+</head>
+<body data-pin="{{PIN}}" data-name="{{NAME}}" data-version="{{VERSION}}" data-port="{{PORT}}" data-harness="pi">
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>AgentLAN Pi</h1>
+        <p class="brand-sub">{{NAME}} · v{{VERSION}}</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <button id="connection-status" class="status-pill" type="button" data-state="connecting">Connecting…</button>
+    </div>
+  </header>
+
+  <div class="workspace-layout">
+    <aside class="sidebar" aria-label="Chats and pairing">
+      <div class="sidebar-actions">
+        <button id="new-chat-button" class="primary" type="button">New chat</button>
+      </div>
+      <div class="search-row">
+        <label class="sr-only" for="session-search">Search chats</label>
+        <input id="session-search" type="search" placeholder="Search chats" autocomplete="off">
+      </div>
+      <nav class="session-nav" aria-label="Chats">
+        <h2 class="section-title">Chats</h2>
+        <ul id="session-list" class="session-list"></ul>
+        <p id="session-empty" class="empty-note" hidden>No chats yet. Start one with New chat.</p>
+      </nav>
+
+      <section class="pairing" aria-labelledby="pairing-title">
+        <h2 id="pairing-title" class="section-title">Pair phone</h2>
+        <div class="pairing-grid">
+          <div class="pairing-qr" id="pairing-qr" data-qr>{{QR_HTML}}</div>
+          <div class="pairing-info">
+            <p class="pairing-label">PIN</p>
+            <p class="pairing-pin" id="pairing-pin">{{PIN}}</p>
+            <p class="pairing-label">Pairing URI</p>
+            <ul id="pairing-uris" class="pairing-uris">{{PAIRING_URIS_HTML}}</ul>
+            <p class="pairing-label">LAN addresses</p>
+            <ul id="pairing-addresses" class="pairing-addresses">{{ADDRESSES_HTML}}</ul>
+            <p class="note">Loopback only. Non-loopback peers get 403 without the PIN.</p>
+          </div>
+        </div>
+      </section>
+      <p class="sidebar-footer">Standalone Pi terminal sessions are not live-followed here.</p>
+    </aside>
+
+    <main class="main" id="main">
+      <div id="empty-state" class="empty-state">
+        <h2>Local desktop chat</h2>
+        <p>Select a chat on the left or create a new one. The phone and this page follow the same live Pi sessions.</p>
+      </div>
+      <section id="chat-view" class="chat-view" hidden aria-label="Chat">
+        <header class="chat-header">
+          <div class="chat-heading">
+            <h2 id="chat-title"></h2>
+            <p id="chat-meta" class="chat-meta"></p>
+          </div>
+          <div class="chat-status"><span id="chat-status" class="status-pill" hidden></span></div>
+        </header>
+        <div id="error-banner" class="banner error-banner" role="alert" hidden>
+          <span id="error-banner-text"></span>
+          <button id="error-dismiss" class="ghost small" type="button">Dismiss</button>
+        </div>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <div class="picker-row">
+            <label class="picker" id="model-picker-wrap">Model
+              <select id="model-select"></select>
+            </label>
+            <label class="picker" id="thinking-picker-wrap">Thinking
+              <select id="thinking-select"></select>
+            </label>
+          </div>
+          <div class="composer-row">
+            <label class="sr-only" for="prompt-input">Message Pi</label>
+            <textarea id="prompt-input" rows="2" placeholder="Message Pi…" autocomplete="off"></textarea>
+            <div class="composer-buttons">
+              <button id="send-button" class="primary" type="submit">Send</button>
+              <button id="stop-button" class="danger" type="button" hidden>Stop</button>
+            </div>
+          </div>
+          <p id="composer-note" class="note">Stop before sending again; there is no message queue or steer.</p>
+        </form>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="new-chat-layer" class="modal-layer" hidden></div>
+<div id="interaction-layer" class="modal-layer" hidden></div>
+<script type="module" src="/desktop/app.js"></script>
+</body>
+</html>

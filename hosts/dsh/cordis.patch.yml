@@ -1,0 +1,8 @@
+# AgentLAN DSH host: exposes DSH sessions to the AgentLAN Android app over the
+# local network using the AgentLAN host protocol (default port 3083).
+# Install into a DSH profile's cordis.patch.yml (see README.md).
+- insert:
+    - id: agentlan-dsh-host
+      name: '@agentlan/dsh-host'
+      config:
+        port: 3083

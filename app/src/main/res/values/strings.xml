@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AgentLAN</string>
+
+    <!-- Notification channels -->
+    <string name="alert_channel_approvals">Approvals and questions</string>
+    <string name="alert_channel_approvals_description">Approvals and questions that a host chat is waiting on</string>
+    <string name="alert_channel_runs">Finished runs</string>
+    <string name="alert_channel_runs_description">Runs that finished or were stopped while the app is in the background</string>
+    <string name="alert_channel_errors">Errors</string>
+    <string name="alert_channel_errors_description">Run failures and host errors</string>
+    <string name="alert_channel_service">Alert service</string>
+    <string name="alert_channel_service_description">Keeps the AgentLAN alert connection alive in the background</string>
+
+    <!-- Ongoing alert service notification -->
+    <string name="alert_service_title">AgentLAN alerts</string>
+    <string name="alert_service_connecting">Connecting to hosts…</string>
+</resources>

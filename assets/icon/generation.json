@@ -1,0 +1,454 @@
+{
+  "asset": "AgentLAN launcher icon: monochrome lazy robot",
+  "selectedIcon": "left dark-surface variant (default); right light-surface variant (alternative)",
+  "generatedOn": "2026-12-19",
+  "generatedLocally": true,
+  "originalContent": "Flat monochrome glyph generated from text with the local Qwen Image 2.1 Turbo model; no reference images, third-party images, text, logos, watermarks or UI copy.",
+  "sourceArtwork": {
+    "candidate": "M2",
+    "kind": "flat monochrome robot-on-sofa glyph (white line art on black)",
+    "seed": 20261241,
+    "prompt": "Flat minimalist icon glyph: a solid pure white silhouette of a robot reclining lazily on a sofa, seen from the side, its head tilted back against the sofa cushion, one arm hanging limply over the edge of the sofa, legs stretched out, holding a smartphone up in front of its chest; simple bold shapes, crisp clean edges, pure white on a solid pure black background, no shading, no gradient, no outline, no texture, no interior detail, no text, no logo, no watermark, centered with generous black margins on all four sides.",
+    "settings": {
+      "prompt": "Flat minimalist icon glyph: a solid pure white silhouette of a robot reclining lazily on a sofa, seen from the side, its head tilted back against the sofa cushion, one arm hanging limply over the edge of the sofa, legs stretched out, holding a smartphone up in front of its chest; simple bold shapes, crisp clean edges, pure white on a solid pure black background, no shading, no gradient, no outline, no texture, no interior detail, no text, no logo, no watermark, centered with generous black margins on all four sides.",
+      "negativePrompt": "",
+      "seed": 20261241,
+      "width": 1024,
+      "height": 1024,
+      "steps": 8,
+      "cfg": 1.0,
+      "sampler": "euler",
+      "scheduler": "manual",
+      "sigmas": [
+        1.0,
+        0.978453,
+        0.95418,
+        0.926626,
+        0.89508,
+        0.845148,
+        0.704534,
+        0.414568,
+        0.0
+      ]
+    },
+    "observedRun": {
+      "elapsedSeconds": 19.972,
+      "peakVramMiB": 14575,
+      "promptId": "d12713d8-fd9f-42d3-b869-f3aa3c7c2dfa"
+    },
+    "workflow": {
+      "name": "text-to-image API graph",
+      "version": "sakura-qwen-image-2.1-turbo-api-v1",
+      "graph": "image-gen/workflows/api/text-to-image.json"
+    }
+  },
+  "generator": {
+    "modelFamily": "Qwen Image 2.1 Turbo (Qwen Image Turbo architecture qwen_image21; local Sakura Qwen Image 2.1 Turbo deployment)",
+    "modelRepository": "webmp3/Sakura-Qwen-Image-2.1-Turbo-Uncensored-GGUF",
+    "modelRevision": "583e2bf97f2df7b6e194df07a2f4d8185d7989c1",
+    "upstreamRepository": "Qwen/Qwen-Image-2.1-Turbo",
+    "modelLicense": "Qwen Research License",
+    "components": {
+      "diffusion": {
+        "file": "Sakura-Image-2.1-Turbo-Q4_K_M-3.77GiB.gguf",
+        "sha256": "69cba542d67cfac5527cf466400bc0e8615f928c2074624c99120c36366f2961",
+        "bytes": 4050932768
+      },
+      "text_encoder": {
+        "file": "Sakura-TextEncoder-Qwen3VL-8B-Uncensored-bf16.safetensors",
+        "sha256": "998df88aa21b4cfae5053c9d37ec6040ba29566859b8e7d1619f8c9fd27e820d",
+        "bytes": 17534340584
+      },
+      "vae": {
+        "file": "qwen_image_2.1_vae_bf16.safetensors",
+        "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",
+        "bytes": 675509688
+      }
+    },
+    "runtime": {
+      "comfyui": "0.37.0",
+      "comfyuiRevision": "73c9bad4d21e7addbe1d13bc92eee0f1431b017d",
+      "comfyuiGgufRevision": "373048b8403a7820620065210a691263d4da0a61",
+      "pytorch": "2.13.0+cu130",
+      "python": "3.13.14"
+    }
+  },
+  "variants": {
+    "dark": {
+      "position": "left",
+      "role": "default",
+      "surface": "#0B1A14",
+      "glyph": "#57C896",
+      "fullResolution": "monochrome/dark/lazy-robot-monochrome-dark-1024.png",
+      "adaptiveMasters": {
+        "foreground": "monochrome/dark/adaptive/ic_launcher_agentlan_foreground-432.png",
+        "background": "monochrome/dark/adaptive/ic_launcher_agentlan_background-432.png",
+        "monochrome": "monochrome/dark/adaptive/ic_launcher_agentlan_monochrome-432.png"
+      },
+      "densityExports": "monochrome/dark/adaptive/drawable-<density>/ (mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi)"
+    },
+    "light": {
+      "position": "right",
+      "role": "alternative",
+      "surface": "#E8EEE9",
+      "glyph": "#082A1C",
+      "fullResolution": "monochrome/light/lazy-robot-monochrome-light-1024.png",
+      "adaptiveMasters": {
+        "foreground": "monochrome/light/adaptive/ic_launcher_agentlan_foreground-432.png",
+        "background": "monochrome/light/adaptive/ic_launcher_agentlan_background-432.png",
+        "monochrome": "monochrome/light/adaptive/ic_launcher_agentlan_monochrome-432.png"
+      },
+      "densityExports": "monochrome/light/adaptive/drawable-<density>/ (mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi)"
+    }
+  },
+  "variantSupport": {
+    "bothVariantsPrepared": true,
+    "bothVariantsWiredInApp": false,
+    "defaultVariant": "dark-surface (left)",
+    "alternativeVariant": "light-surface (right)",
+    "note": "Both complete asset sets are included. The app wires only the dark-surface variant: it exposes one adaptive icon resource with no night-qualified icon resources, and the device check confirmed that the launcher does not switch app icons when the system colour scheme changes; night-qualified icon resources do not follow the in-app Light/Dark override. The light-surface set is retained under monochrome/light as the alternative. The white alpha monochrome layer is wired for Android 13+ themed icons and was verified on the ASUS launcher."
+  },
+  "derivation": {
+    "source": "M2 glyph luminance converted to an alpha mask, cropped, centred and scaled into a 63dp-diameter circle on the 108dp canvas",
+    "alphaMask": "smoothstep(luminance, 0.30, 0.80), 0.6 px Gaussian blur, crop to visible bounds (alpha > 32), centre-scale to a 63dp-diameter circle",
+    "glyphDiameterDp": 63.0,
+    "adaptiveCanvasDp": 108,
+    "glyphMaxRadiusPx": {
+      "432": 126.09,
+      "1024": 298.59
+    },
+    "targetRadiusPx": {
+      "432": 126.0,
+      "1024": 298.67
+    },
+    "palette": {
+      "dark": {
+        "surface": "#0B1A14",
+        "glyph": "#57C896"
+      },
+      "light": {
+        "surface": "#E8EEE9",
+        "glyph": "#082A1C"
+      }
+    },
+    "noRedesign": true,
+    "noGenerativePostProcessing": true,
+    "glyphMaster": "monochrome/glyph/lazy-robot-monochrome-glyph-1024.png"
+  },
+  "anatomyCheck": {
+    "method": "Visual inspection of the full-resolution monochrome glyph plus zoomed leg, knee and foot crops",
+    "heads": 1,
+    "arms": 2,
+    "elbows": 2,
+    "hands": 2,
+    "legs": 2,
+    "knees": 2,
+    "kneePerLeg": 1,
+    "visibleFootSilhouettes": 1,
+    "extraLimbs": 0,
+    "extraJoints": 0,
+    "verified": true,
+    "note": "Flat side-view glyph: exactly two legs with one knee per leg (one pair, two knees total). The two legs converge on one visible foot silhouette at the right; the far foot is hidden behind the near one. The character is unchanged from the selected source glyph; no limbs were added."
+  },
+  "selection": {
+    "selectedBy": "user",
+    "referencePreview": "previews/monochrome-variants.png",
+    "note": "Rebuilt from the original M2 glyph source and the selected colours, not extracted from the preview raster."
+  },
+  "files": {
+    "monochrome/dark/adaptive/drawable-hdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "02b1e734f0cad762043680622a8b04d66ab76ff8a8f9786e6d6026a8d487c83a",
+      "width": 162,
+      "height": 162,
+      "mode": "RGB",
+      "bytes": 324
+    },
+    "monochrome/dark/adaptive/drawable-hdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "0a3f6c76177ecefcf022d328870181927161f2d5b8316088423bae733234acdc",
+      "width": 162,
+      "height": 162,
+      "mode": "RGBA",
+      "bytes": 7333
+    },
+    "monochrome/dark/adaptive/drawable-hdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "5f3770afeaba90cf6192412e9662d792e4120d1ad69b5c302a303e2599afadf9",
+      "width": 162,
+      "height": 162,
+      "mode": "RGBA",
+      "bytes": 4020
+    },
+    "monochrome/dark/adaptive/drawable-mdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "86cbd14c1f57125ddb741daee2b75e7131467a8dd7ef4f6ea8a29740ed88f7a8",
+      "width": 108,
+      "height": 108,
+      "mode": "RGB",
+      "bytes": 217
+    },
+    "monochrome/dark/adaptive/drawable-mdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "5bda6595c9980a24ccf4d5dbb484384f49fec4a9a06c697d5e6405a10430063a",
+      "width": 108,
+      "height": 108,
+      "mode": "RGBA",
+      "bytes": 4160
+    },
+    "monochrome/dark/adaptive/drawable-mdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "dc4c922d0e5cd2a1517e1aac73335977b544bff4853da04ccb3ba652dcd9e8a6",
+      "width": 108,
+      "height": 108,
+      "mode": "RGBA",
+      "bytes": 2323
+    },
+    "monochrome/dark/adaptive/drawable-xhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "f935aad8ede5654498c3bf123ae6bf2ffcd5c4a9604496cbeb281a0bb861a82b",
+      "width": 216,
+      "height": 216,
+      "mode": "RGB",
+      "bytes": 468
+    },
+    "monochrome/dark/adaptive/drawable-xhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "14c988fb6a92ef7a0aa107dcb99dc7c2acd51f6a529564d6cde1215d0c2d6dac",
+      "width": 216,
+      "height": 216,
+      "mode": "RGBA",
+      "bytes": 11049
+    },
+    "monochrome/dark/adaptive/drawable-xhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "5c5f6ead86c1df2cf65856d47ae611fd6bde5d395f24517d81c4f2d17e7dff7c",
+      "width": 216,
+      "height": 216,
+      "mode": "RGBA",
+      "bytes": 5942
+    },
+    "monochrome/dark/adaptive/drawable-xxhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "41c547d6b601e84f1cf4fa8501c6979b783ad8923ae835f215c8c30eb288a91d",
+      "width": 324,
+      "height": 324,
+      "mode": "RGB",
+      "bytes": 761
+    },
+    "monochrome/dark/adaptive/drawable-xxhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "70ca409c9c8240b1cfe7221add01ceb668d3ae095ee4d342f9028451a2d19206",
+      "width": 324,
+      "height": 324,
+      "mode": "RGBA",
+      "bytes": 19753
+    },
+    "monochrome/dark/adaptive/drawable-xxhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "dfa1f6dbded6e8f9540beae9c54d66ad9c67407c718de4e216529335bfc7fe32",
+      "width": 324,
+      "height": 324,
+      "mode": "RGBA",
+      "bytes": 10508
+    },
+    "monochrome/dark/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "f3128dc4c942727617d90fd1dd5e5ab8ca87ad3c40eb384953368976cea50e47",
+      "width": 432,
+      "height": 432,
+      "mode": "RGB",
+      "bytes": 1173
+    },
+    "monochrome/dark/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "2c40ac25bc09a97213395005a936f46df4477067fb0ece1edc4e01d30345baf2",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15373
+    },
+    "monochrome/dark/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "0cbc3bb9ad21857e050b636d145cb403bfec17036061b15407f1a296fb3e3e2e",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15223
+    },
+    "monochrome/dark/adaptive/ic_launcher_agentlan_background-432.png": {
+      "sha256": "f3128dc4c942727617d90fd1dd5e5ab8ca87ad3c40eb384953368976cea50e47",
+      "width": 432,
+      "height": 432,
+      "mode": "RGB",
+      "bytes": 1173
+    },
+    "monochrome/dark/adaptive/ic_launcher_agentlan_foreground-432.png": {
+      "sha256": "2c40ac25bc09a97213395005a936f46df4477067fb0ece1edc4e01d30345baf2",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15373
+    },
+    "monochrome/dark/adaptive/ic_launcher_agentlan_monochrome-432.png": {
+      "sha256": "0cbc3bb9ad21857e050b636d145cb403bfec17036061b15407f1a296fb3e3e2e",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15223
+    },
+    "monochrome/dark/lazy-robot-monochrome-dark-1024.png": {
+      "sha256": "b1c34632f5c194a085e17d5d9570960f9da46ba006a60a926c809c7d5c0e1689",
+      "width": 1024,
+      "height": 1024,
+      "mode": "RGB",
+      "bytes": 60607
+    },
+    "monochrome/glyph/lazy-robot-monochrome-glyph-1024.png": {
+      "sha256": "67e01ba94afedf598ada5df35b7f68b3afaaca371ecb0b3c2cae8a475dd63cb9",
+      "width": 1024,
+      "height": 1024,
+      "mode": "RGBA",
+      "bytes": 46449
+    },
+    "monochrome/light/adaptive/drawable-hdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "0283aea9040d817f6f53fab6705f98986f432a61ff71a1c0da78e4a992658ee2",
+      "width": 162,
+      "height": 162,
+      "mode": "RGB",
+      "bytes": 324
+    },
+    "monochrome/light/adaptive/drawable-hdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "9090a9f5d59bfbc1f2b36ae174e4092903f12a47582bef912ce3602b55837bad",
+      "width": 162,
+      "height": 162,
+      "mode": "RGBA",
+      "bytes": 5861
+    },
+    "monochrome/light/adaptive/drawable-hdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "5f3770afeaba90cf6192412e9662d792e4120d1ad69b5c302a303e2599afadf9",
+      "width": 162,
+      "height": 162,
+      "mode": "RGBA",
+      "bytes": 4020
+    },
+    "monochrome/light/adaptive/drawable-mdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "d50041023f001cf2170c67ccb6415f73461fa632556636e76b367c08eb17e54e",
+      "width": 108,
+      "height": 108,
+      "mode": "RGB",
+      "bytes": 217
+    },
+    "monochrome/light/adaptive/drawable-mdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "0fc7cc2d62285d53d074cd4c0221b91baf7414b8f9cb613bf98d2169e0e505be",
+      "width": 108,
+      "height": 108,
+      "mode": "RGBA",
+      "bytes": 3330
+    },
+    "monochrome/light/adaptive/drawable-mdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "dc4c922d0e5cd2a1517e1aac73335977b544bff4853da04ccb3ba652dcd9e8a6",
+      "width": 108,
+      "height": 108,
+      "mode": "RGBA",
+      "bytes": 2323
+    },
+    "monochrome/light/adaptive/drawable-xhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "1f7e81e8a53b29c9541bf20c9dbd82c5f6209dc9272b23a9da81afa18002f6c7",
+      "width": 216,
+      "height": 216,
+      "mode": "RGB",
+      "bytes": 468
+    },
+    "monochrome/light/adaptive/drawable-xhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "6f5ccb81d0d59e5f51e75ac32e9c8ca3ef3b3c574af0444766253ae09e7c0fab",
+      "width": 216,
+      "height": 216,
+      "mode": "RGBA",
+      "bytes": 8993
+    },
+    "monochrome/light/adaptive/drawable-xhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "5c5f6ead86c1df2cf65856d47ae611fd6bde5d395f24517d81c4f2d17e7dff7c",
+      "width": 216,
+      "height": 216,
+      "mode": "RGBA",
+      "bytes": 5942
+    },
+    "monochrome/light/adaptive/drawable-xxhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "90f374804b392571063b4b0c4c626d53eea960f68627b8c33e4ce44a1c069268",
+      "width": 324,
+      "height": 324,
+      "mode": "RGB",
+      "bytes": 761
+    },
+    "monochrome/light/adaptive/drawable-xxhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "44f70b0e4412fce2704ef0335a67ea3309006134fefee4297a9862ac0746dd62",
+      "width": 324,
+      "height": 324,
+      "mode": "RGBA",
+      "bytes": 16080
+    },
+    "monochrome/light/adaptive/drawable-xxhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "dfa1f6dbded6e8f9540beae9c54d66ad9c67407c718de4e216529335bfc7fe32",
+      "width": 324,
+      "height": 324,
+      "mode": "RGBA",
+      "bytes": 10508
+    },
+    "monochrome/light/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_background.png": {
+      "sha256": "2a1697b7859e8d91b7431c46dd137d625c6e4630b046add19b25277c0e73e2c3",
+      "width": 432,
+      "height": 432,
+      "mode": "RGB",
+      "bytes": 1173
+    },
+    "monochrome/light/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_foreground.png": {
+      "sha256": "e3110681ecc4357d0b5685eac5bf08ba8dbf781009b320df49d80b684d8248be",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15279
+    },
+    "monochrome/light/adaptive/drawable-xxxhdpi/ic_launcher_agentlan_monochrome.png": {
+      "sha256": "0cbc3bb9ad21857e050b636d145cb403bfec17036061b15407f1a296fb3e3e2e",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15223
+    },
+    "monochrome/light/adaptive/ic_launcher_agentlan_background-432.png": {
+      "sha256": "2a1697b7859e8d91b7431c46dd137d625c6e4630b046add19b25277c0e73e2c3",
+      "width": 432,
+      "height": 432,
+      "mode": "RGB",
+      "bytes": 1173
+    },
+    "monochrome/light/adaptive/ic_launcher_agentlan_foreground-432.png": {
+      "sha256": "e3110681ecc4357d0b5685eac5bf08ba8dbf781009b320df49d80b684d8248be",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15279
+    },
+    "monochrome/light/adaptive/ic_launcher_agentlan_monochrome-432.png": {
+      "sha256": "0cbc3bb9ad21857e050b636d145cb403bfec17036061b15407f1a296fb3e3e2e",
+      "width": 432,
+      "height": 432,
+      "mode": "RGBA",
+      "bytes": 15223
+    },
+    "monochrome/light/lazy-robot-monochrome-light-1024.png": {
+      "sha256": "e489a90295de527b9e3e42d9190a86bbf55581a7925fbfc744759bcd6dff603f",
+      "width": 1024,
+      "height": 1024,
+      "mode": "RGB",
+      "bytes": 63021
+    },
+    "previews/monochrome-adaptive-preview.png": {
+      "sha256": "71037abec24b0c6908bce671fdec524a2b714f1ee49b9c23412a659f382a4f55",
+      "width": 758,
+      "height": 420,
+      "mode": "RGB",
+      "bytes": 67624
+    },
+    "previews/monochrome-sizes.png": {
+      "sha256": "4ebce6b7ac34d45ca3dda5e5002be63dff433d3b7fdab85f1a76604dbd121f16",
+      "width": 1036,
+      "height": 1180,
+      "mode": "RGB",
+      "bytes": 103344
+    },
+    "previews/monochrome-variants.png": {
+      "sha256": "79ff9d89d1250a5d46c24d2fbb484fe9f8ddc14916bb6e9eeb3afabf7298418e",
+      "width": 904,
+      "height": 472,
+      "mode": "RGB",
+      "bytes": 55104
+    }
+  }
+}

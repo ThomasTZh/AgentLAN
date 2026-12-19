@@ -1,0 +1,27 @@
+# Node
+node_modules/
+npm-debug.log*
+coverage/
+
+# Android / Gradle (Gradle root is the repository root; the app module is app/)
+/app/build/
+/.gradle/
+/.kotlin/
+/.local/
+/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Host runtime state (PINs, uploads, logs, databases)
+hosts/**/data/
+hosts/**/.data/
+hosts/**/pin
+*.pin
+*.log
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

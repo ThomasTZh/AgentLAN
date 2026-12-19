@@ -1,0 +1,551 @@
+package dev.agentlan.mobile.ui.chats
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.agentlan.mobile.alerts.ChatDeepLink
+import dev.agentlan.mobile.data.ConnectionsFile
+import dev.agentlan.mobile.data.OfflineCache
+import dev.agentlan.mobile.data.SavedConnection
+import dev.agentlan.mobile.data.ThemeMode
+import dev.agentlan.mobile.proto.Protocol
+import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.session.ConnectionPhase
+import dev.agentlan.mobile.session.HostConnection
+import dev.agentlan.mobile.ui.chat.ChatScreen
+import dev.agentlan.mobile.ui.connect.connectionSummary
+import dev.agentlan.mobile.ui.connect.displayEndpoint
+import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import dev.agentlan.mobile.ui.workspaces.WorkspacePickerActions
+import dev.agentlan.mobile.ui.workspaces.WorkspacePickerContent
+import dev.agentlan.mobile.ui.workspaces.WorkspacePickerController
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Chat list container for the active connection. It wires the connection's
+ * runtime into [ChatListController] and [WorkspacePickerController], owns
+ * navigation (list -> chat, list -> workspace picker -> new chat -> chat),
+ * dialogs (rename, delete, remove connection) and the connections sheet.
+ *
+ * Only this connection's chats are shown. Search, new chat, rename, delete,
+ * pin and archive are all capability-gated through [ChatListState.capabilities]
+ * and the controllers; nothing here branches on a harness name. A new chat
+ * always opens the workspace picker first.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatListScreen(
+    runtime: HostConnection,
+    connection: SavedConnection,
+    connections: ConnectionsFile,
+    cache: OfflineCache,
+    themeMode: ThemeMode,
+    onSwitchConnection: (String) -> Unit,
+    onEditConnection: (SavedConnection) -> Unit,
+    onRemoveConnection: (SavedConnection) -> Unit,
+    onAddConnection: () -> Unit,
+    onReconnect: () -> Unit,
+    onThemeChange: (ThemeMode) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    deepLink: ChatDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
+    val phase by runtime.phase.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val controller = remember(runtime) { ChatListController(connection.id, runtime.commands, cache) }
+    val picker = remember(runtime) { WorkspacePickerController(runtime.commands) }
+    val state by controller.state.collectAsStateWithLifecycle()
+    val pickerState by picker.state.collectAsStateWithLifecycle()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val extra = LocalAgentLanExtraColors.current
+
+    var showConnections by remember { mutableStateOf(false) }
+    var removeTarget by remember { mutableStateOf<SavedConnection?>(null) }
+    var openSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusInteractionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showWorkspacePicker by rememberSaveable { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
+    var renameBusy by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
+
+    val online = phase is ConnectionPhase.Online
+
+    LaunchedEffect(runtime, phase) {
+        val capabilities = runtime.capabilities()
+        controller.setCapabilities(capabilities)
+        picker.setCapabilities(capabilities)
+        controller.setConnection(connectionUi(phase))
+        // Show the cached list immediately (also while connecting); refresh replaces it when online.
+        controller.loadCached()
+        if (online) controller.refresh()
+    }
+
+    LaunchedEffect(runtime) {
+        runtime.events.collect { event -> controller.onHostEvent(event) }
+    }
+
+    // Debounced host search: titles and message text are searched by the host.
+    LaunchedEffect(state.query, online) {
+        if (state.query.isNotBlank()) delay(250)
+        controller.search(state.query)
+    }
+
+    LaunchedEffect(showWorkspacePicker) {
+        if (showWorkspacePicker) {
+            picker.reset()
+            picker.load()
+        }
+    }
+
+    // Notification deep link: open the exact chat; the pending request is shown ready.
+    LaunchedEffect(deepLink?.connectionId, deepLink?.sessionId, deepLink?.interactionId) {
+        val link = deepLink ?: return@LaunchedEffect
+        if (link.connectionId != connection.id) return@LaunchedEffect
+        showWorkspacePicker = false
+        openSessionId = link.sessionId
+        focusInteractionId = link.interactionId
+        // A notification opens the chat at its newest content: drop any composer
+        // focus kept from before backgrounding and keep the keyboard down.
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onDeepLinkConsumed()
+    }
+
+    val openChatId = openSessionId
+    if (openChatId != null) {
+        ChatScreen(
+            runtime = runtime,
+            connection = connection,
+            sessionId = openChatId,
+            cache = cache,
+            onBack = {
+                openSessionId = null
+                focusInteractionId = null
+                scope.launch { controller.loadDrafts() }
+            },
+            onUpdatePin = { onEditConnection(connection) },
+            onReconnect = onReconnect,
+            focusInteractionId = focusInteractionId,
+        )
+        return
+    }
+
+    if (showWorkspacePicker) {
+        BackHandler(enabled = !pickerState.creating) {
+            picker.clearCreateError()
+            showWorkspacePicker = false
+        }
+        val pickerActions = WorkspacePickerActions(
+            onBack = {
+                if (!pickerState.creating) {
+                    picker.clearCreateError()
+                    showWorkspacePicker = false
+                }
+            },
+            onRetryKnown = { scope.launch { picker.loadKnown() } },
+            onRetryBrowse = { scope.launch { picker.openBrowse(picker.state.value.browsePath) } },
+            onBrowseUp = { scope.launch { picker.up() } },
+            onEnterEntry = { entry -> scope.launch { picker.enter(entry) } },
+            onStartInPath = { path ->
+                if (!pickerState.creating) {
+                    scope.launch {
+                        val created = picker.create(path)
+                        if (created != null) {
+                            controller.onSessionCreated(created)
+                            picker.clearCreateError()
+                            showWorkspacePicker = false
+                            openSessionId = created.id
+                        }
+                    }
+                }
+            },
+            onDismissCreateError = { picker.clearCreateError() },
+        )
+        WorkspacePickerContent(state = pickerState, actions = pickerActions)
+        return
+    }
+
+    val chatActions = ChatListActions(
+        onOpenConnections = { showConnections = true },
+        onRefresh = { scope.launch { controller.refresh() } },
+        onReconnect = onReconnect,
+        onUpdatePin = { onEditConnection(connection) },
+        onSearchQueryChange = { query -> controller.setQuery(query) },
+        onSearchSubmit = { scope.launch { controller.search(controller.state.value.query) } },
+        onClearSearch = { controller.setQuery("") },
+        onRetrySearch = { scope.launch { controller.search(controller.state.value.query) } },
+        onOpenSession = { session ->
+            focusInteractionId = null
+            openSessionId = session.id
+        },
+        onRename = { session ->
+            renameTarget = session
+            renameText = session.title
+            renameError = null
+        },
+        onDelete = { session ->
+            deleteTarget = session
+            deleteError = null
+        },
+        onTogglePin = { session ->
+            scope.launch {
+                val error = controller.setPinned(session.id, !session.pinned)
+                controller.postNotice(error)
+            }
+        },
+        onToggleArchive = { session ->
+            scope.launch {
+                val error = controller.setArchived(session.id, !session.archived)
+                controller.postNotice(error)
+            }
+        },
+        onNewChat = {
+            if (state.capabilities.create) showWorkspacePicker = true
+        },
+        onDismissNotice = { controller.postNotice(null) },
+    )
+
+    val unsupportedMessage = when (val current = phase) {
+        is ConnectionPhase.Unsupported -> Protocol.unsupportedHarnessMessage(current.harness, current.name)
+        is ConnectionPhase.Incompatible -> current.message
+        else -> null
+    }
+    if (unsupportedMessage != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Not supported yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                unsupportedMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "No chat is attempted with this host. Remove the connection or manage your connections.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = { showConnections = true }) { Text("Manage connections") }
+        }
+    } else {
+        ChatListContent(
+            state = state,
+            connectionName = connection.name,
+            connectionSummary = connectionSummary(connection),
+            actions = chatActions,
+        )
+    }
+
+    if (showConnections) {
+        ModalBottomSheet(
+            onDismissRequest = { showConnections = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+            ) {
+                Text("Connections", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(6.dp))
+                connections.connections.sortedByDescending { it.lastUsedAt }.forEach { saved ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = saved.id == connections.resolvedActiveId(),
+                            onClick = {
+                                showConnections = false
+                                if (saved.id != connection.id) onSwitchConnection(saved.id)
+                            },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                saved.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${displayEndpoint(saved.host, saved.port)}${saved.harness?.let { " · ${Protocol.harnessLabel(it)}" }.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = {
+                            showConnections = false
+                            onEditConnection(saved)
+                        }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Edit ${saved.name}")
+                        }
+                        IconButton(onClick = { removeTarget = saved }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Remove ${saved.name}")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        showConnections = false
+                        onAddConnection()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Text("Add connection")
+                }
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Theme",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ThemeMode.entries.forEach { mode ->
+                        val selected = mode == themeMode
+                        val label = when (mode) {
+                            ThemeMode.SYSTEM -> "System"
+                            ThemeMode.LIGHT -> "Light"
+                            ThemeMode.DARK -> "Dark"
+                        }
+                        TextButton(
+                            onClick = { onThemeChange(mode) },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            ),
+                        ) {
+                            Text(
+                                if (selected) "● $label" else label,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        showConnections = false
+                        onOpenSettings()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open-settings"),
+                ) { Text("Settings") }
+            }
+        }
+    }
+
+    removeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove ${target.name}?") },
+            text = {
+                Text("The saved PIN and any offline chats for this connection are removed from this phone.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    removeTarget = null
+                    if (target.id == connection.id) showConnections = false
+                    onRemoveConnection(target)
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!renameBusy) { renameTarget = null; renameError = null } },
+            title = { Text("Rename chat") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = {
+                            renameText = it
+                            renameError = null
+                        },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        enabled = !renameBusy,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            disabledTextColor = extra.disabledText,
+                            disabledContainerColor = Color.Transparent,
+                            disabledBorderColor = extra.disabledOutline,
+                            disabledLabelColor = extra.disabledText,
+                            disabledPlaceholderColor = extra.disabledText,
+                            disabledLeadingIconColor = extra.disabledText,
+                            disabledTrailingIconColor = extra.disabledText,
+                            disabledSupportingTextColor = extra.disabledText,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("rename-field"),
+                    )
+                    renameError?.let { message ->
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !renameBusy,
+                    colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
+                    onClick = {
+                        if (renameBusy) return@TextButton
+                        renameBusy = true
+                        scope.launch {
+                            val error = controller.rename(target.id, renameText)
+                            renameBusy = false
+                            if (error == null) {
+                                renameTarget = null
+                                renameError = null
+                            } else {
+                                renameError = error
+                            }
+                        }
+                    },
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !renameBusy,
+                    colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
+                    onClick = { renameTarget = null; renameError = null },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!deleteBusy) { deleteTarget = null; deleteError = null } },
+            title = { Text("Delete \"${target.title.ifBlank { "Untitled chat" }}\"?") },
+            text = {
+                Column {
+                    Text("This removes the chat from the host and clears its offline copy on this phone.")
+                    deleteError?.let { message ->
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleteBusy,
+                    colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
+                    onClick = {
+                        if (deleteBusy) return@TextButton
+                        deleteBusy = true
+                        scope.launch {
+                            val error = controller.delete(target.id)
+                            deleteBusy = false
+                            if (error == null) {
+                                deleteTarget = null
+                                deleteError = null
+                            } else {
+                                deleteError = error
+                            }
+                        }
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !deleteBusy,
+                    colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
+                    onClick = { deleteTarget = null; deleteError = null },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}

@@ -1,0 +1,362 @@
+package dev.agentlan.mobile.session
+
+import dev.agentlan.mobile.data.SavedConnection
+import dev.agentlan.mobile.net.AgentLanHttp
+import dev.agentlan.mobile.net.AgentLanSocket
+import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.net.ReconnectBackoff
+import dev.agentlan.mobile.proto.HostEvent
+import dev.agentlan.mobile.proto.ItemEvent
+import dev.agentlan.mobile.support.FakeHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+class HostConnectionTest {
+
+    private lateinit var host: FakeHost
+    private lateinit var scope: CoroutineScope
+
+    @Before
+    fun setUp() {
+        host = FakeHost().start()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        host.shutdown()
+    }
+
+    private fun saved(port: Int = host.server.port, name: String = "Desk DSH") = SavedConnection(
+        id = "c1",
+        name = name,
+        host = "localhost",
+        port = port,
+        harness = "dsh",
+        hostName = "Desk DSH",
+        pinSaved = true,
+    )
+
+    private fun newConnection(
+        name: String = "Desk DSH",
+        pin: suspend () -> String? = { "123456" },
+        port: Int = host.server.port,
+        backoff: ReconnectBackoff = ReconnectBackoff(listOf(20L, 20L, 40L)),
+    ): HostConnection = HostConnection(
+        connection = saved(port = port, name = name),
+        pinProvider = pin,
+        http = AgentLanHttp(),
+        scope = scope,
+        backoff = backoff,
+        wsClient = AgentLanSocket.defaultClient(),
+    )
+
+    private fun track(connection: HostConnection): CopyOnWriteArrayList<ConnectionPhase> {
+        val phases = CopyOnWriteArrayList<ConnectionPhase>()
+        scope.launch { connection.phase.collect { phases.add(it) } }
+        return phases
+    }
+
+    private suspend fun awaitPhase(
+        phases: List<ConnectionPhase>,
+        timeoutMs: Long = 8_000,
+        predicate: (ConnectionPhase) -> Boolean,
+    ): ConnectionPhase = withTimeout(timeoutMs) {
+        var found: ConnectionPhase? = null
+        while (found == null) {
+            found = phases.firstOrNull(predicate)
+            if (found == null) delay(10)
+        }
+        found
+    }
+
+    private suspend fun awaitOnlineCount(phases: List<ConnectionPhase>, count: Int, timeoutMs: Long = 8_000) {
+        withTimeout(timeoutMs) {
+            while (phases.count { it is ConnectionPhase.Online } < count) delay(10)
+        }
+    }
+
+    @Test
+    fun connectsFetchesInfoLogsInAndReadsHello() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        val online = awaitPhase(phases) { it is ConnectionPhase.Online } as ConnectionPhase.Online
+        assertEquals("dsh", online.hello.harness)
+        assertEquals("Desk DSH", online.hello.name)
+        assertTrue(online.hello.capabilities.rename)
+        assertFalse(online.hello.capabilities.deliveryTicks)
+        assertEquals(1, online.hello.models.size)
+        assertEquals("Desk DSH", online.info.name)
+        assertEquals(1, host.infoCount.get())
+        assertEquals(1, host.loginCount.get())
+        assertEquals(listOf("123456"), host.loginPins.toList())
+        assertEquals(1, host.wsConnections.get())
+        assertTrue(host.lastCookieHeader.get()!!.startsWith("agentlan_session=tok-"))
+        assertTrue(connection.capabilities().rename)
+        assertNotNull(connection.hello)
+        assertNotNull(connection.info)
+
+        val result = connection.commands.sessionsList()
+        assertTrue(result is HostResult.Ok)
+        assertTrue((result as HostResult.Ok).value.sessions.isEmpty())
+        connection.stop()
+    }
+
+    @Test
+    fun missingPinStopsInAuthProblemWithoutAnyLogin() = runBlocking {
+        val connection = newConnection(pin = { null })
+        val phases = track(connection)
+        connection.start()
+        val problem = awaitPhase(phases) { it is ConnectionPhase.AuthProblem } as ConnectionPhase.AuthProblem
+        assertTrue(problem.message.contains("Enter the PIN"))
+        assertEquals(0, host.loginCount.get())
+        assertEquals(0, host.wsAttempts.get())
+        delay(150)
+        // Auth problems are not retried automatically.
+        assertEquals(0, host.loginCount.get())
+        connection.stop()
+    }
+
+    @Test
+    fun wrongPinStopsUntilThePinIsUpdatedThenRetryOnline() = runBlocking {
+        var pin: String? = "000000"
+        val connection = newConnection(pin = { pin })
+        val phases = track(connection)
+        connection.start()
+        val problem = awaitPhase(phases) { it is ConnectionPhase.AuthProblem } as ConnectionPhase.AuthProblem
+        assertEquals(4, problem.remainingAttempts)
+        assertTrue(problem.message.contains("not accepted"))
+        assertEquals(1, host.loginCount.get())
+        assertEquals(0, host.wsAttempts.get())
+        delay(200)
+        assertEquals("no automatic retry after a rejected PIN", 1, host.loginCount.get())
+
+        pin = "123456"
+        connection.retryNow()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        assertTrue(host.loginCount.get() >= 2)
+        assertEquals("123456", host.loginPins.last())
+        connection.stop()
+    }
+
+    @Test
+    fun unknownHarnessIsIdentifiedAndNeverLoggedInto() = runBlocking {
+        host.harness = "future"
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        val unsupported = awaitPhase(phases) { it is ConnectionPhase.Unsupported } as ConnectionPhase.Unsupported
+        assertEquals("future", unsupported.harness)
+        assertEquals("Desk DSH", unsupported.name)
+        assertEquals(0, host.loginCount.get())
+        assertEquals(0, host.wsAttempts.get())
+        delay(150)
+        assertEquals(0, host.loginCount.get())
+        connection.stop()
+    }
+
+    @Test
+    fun infoProtocolMismatchStopsAsIncompatible() = runBlocking {
+        host.protocol = 2
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        val incompatible = awaitPhase(phases) { it is ConnectionPhase.Incompatible } as ConnectionPhase.Incompatible
+        assertTrue(incompatible.message.startsWith("Not supported yet:"))
+        assertTrue(incompatible.message.contains("protocol 2"))
+        assertEquals(0, host.loginCount.get())
+        assertEquals(0, host.wsAttempts.get())
+        connection.stop()
+    }
+
+    @Test
+    fun helloProtocolMismatchStopsTheConnection() = runBlocking {
+        host.helloProtocol = 2
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        val incompatible = awaitPhase(phases) { it is ConnectionPhase.Incompatible } as ConnectionPhase.Incompatible
+        assertTrue(incompatible.message.contains("protocol 2"))
+        assertEquals(1, host.wsConnections.get())
+        delay(200)
+        assertEquals(1, host.wsConnections.get())
+        connection.stop()
+    }
+
+    @Test
+    fun reconnectsAfterTheHostClosesTheSocketAndRepeatsHello() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        assertEquals(1, host.helloCount.get())
+
+        host.closeSocket(1001)
+        awaitOnlineCount(phases, 2)
+        assertTrue(host.helloCount.get() >= 2)
+        assertTrue(host.infoCount.get() >= 2)
+        assertTrue(host.wsConnections.get() >= 2)
+        assertTrue(phases.any { it is ConnectionPhase.Offline })
+        connection.stop()
+    }
+
+    @Test
+    fun reloginsWithTheStoredPinWhenTheSessionCookieExpired() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        assertEquals(1, host.loginCount.get())
+        val firstCookie = host.lastCookieHeader.get()
+
+        host.invalidateTokens()
+        host.closeSocket(1001)
+        awaitOnlineCount(phases, 2)
+        assertTrue(host.loginCount.get() >= 2)
+        assertEquals("123456", host.loginPins.last())
+        val cookie = host.lastCookieHeader.get()
+        assertNotNull(cookie)
+        assertFalse("a fresh session token is used after relogin", cookie == firstCookie)
+        connection.stop()
+    }
+
+    @Test
+    fun relaysHostEventsToCollectors() = runBlocking {
+        val connection = newConnection()
+        val received = LinkedBlockingQueue<HostEvent>()
+        val collector = scope.launch { connection.events.collect { received.add(it) } }
+        delay(100)
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+
+        host.push(
+            """{"type":"assistant","sessionId":"s1","itemId":"m1","delta":"Hel","done":false,"item":{"id":"m1","role":"assistant","kind":"message","text":"Hel","status":"streaming"}}""",
+        )
+        val event = received.poll(3, TimeUnit.SECONDS)
+        assertNotNull(event)
+        assertTrue(event is ItemEvent)
+        val item = event as ItemEvent
+        assertEquals("s1", item.sessionId)
+        assertEquals("m1", item.itemId)
+        assertEquals("Hel", item.delta)
+        assertEquals("Hel", item.item!!.text)
+
+        host.push(
+            """{"type":"interaction","sessionId":"s1","action":"requested","interaction":{"id":"i1","kind":"confirm","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}],"status":"pending"}}""",
+        )
+        val interaction = received.poll(3, TimeUnit.SECONDS)
+        assertTrue(interaction is dev.agentlan.mobile.proto.InteractionEvent)
+        assertEquals("i1", (interaction as dev.agentlan.mobile.proto.InteractionEvent).interaction!!.id)
+
+        collector.cancel()
+        connection.stop()
+    }
+
+    @Test
+    fun uploadReloginsOnceAndRetriesAfter401() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+
+        host.invalidateTokens()
+        val progress = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val result = connection.upload(
+            sessionId = "s1",
+            files = listOf(AgentLanHttp.UploadFile("note.txt", "text/plain", "hello".toByteArray())),
+            onProgress = { progress.add(it) },
+        )
+        assertTrue(result is HostResult.Ok)
+        assertTrue("upload progress should reach the caller", progress.isNotEmpty())
+        assertEquals(1f, progress.last())
+        val attachments = (result as HostResult.Ok).value
+        assertEquals(1, attachments.size)
+        assertEquals("up_1", attachments[0].id)
+        assertEquals(2, host.uploadCount.get())
+        assertTrue(host.loginCount.get() >= 2)
+        connection.stop()
+    }
+
+    @Test
+    fun commandsAreOfflineBeforeStartAndAfterStop() = runBlocking {
+        val connection = newConnection(name = "Desk DSH")
+        val before = connection.commands.sessionsList()
+        assertTrue(before is HostResult.Err)
+        assertEquals("offline", (before as HostResult.Err).code)
+        assertTrue(before.message.contains("Desk DSH"))
+
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        connection.stop()
+        assertEquals(ConnectionPhase.Idle, connection.phase.value)
+        val after = connection.commands.sessionsList()
+        assertTrue(after is HostResult.Err)
+        assertEquals("offline", (after as HostResult.Err).code)
+    }
+
+    @Test
+    fun stopPreventsFurtherReconnects() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        connection.stop()
+        val infoAfterStop = host.infoCount.get()
+        delay(300)
+        assertEquals(infoAfterStop, host.infoCount.get())
+        assertEquals(ConnectionPhase.Idle, connection.phase.value)
+    }
+
+    @Test
+    fun unreachableHostShowsOfflineWithoutClaimingEverOnline() = runBlocking {
+        val dead = FakeHost().start()
+        val port = dead.server.port
+        dead.shutdown()
+        val connection = newConnection(port = port, backoff = ReconnectBackoff(listOf(400L)))
+        val phases = track(connection)
+        connection.start()
+        val offline = awaitPhase(phases) { it is ConnectionPhase.Offline } as ConnectionPhase.Offline
+        assertTrue(offline.reason.isNotBlank())
+        assertFalse(offline.everOnline)
+        assertEquals(0, host.infoCount.get())
+        connection.stop()
+    }
+
+    @Test
+    fun failedUploadSurfacesTheHostError() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        host.uploadResponseCode = 413
+        val result = connection.upload(
+            sessionId = "s1",
+            files = listOf(AgentLanHttp.UploadFile("big.bin", "application/octet-stream", byteArrayOf(1, 2, 3))),
+        )
+        assertTrue(result is HostResult.Err)
+        val error = result as HostResult.Err
+        assertEquals("upload-failed", error.code)
+        assertEquals("Upload failed.", error.message)
+        connection.stop()
+    }
+}

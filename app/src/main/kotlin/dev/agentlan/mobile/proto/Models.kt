@@ -1,0 +1,357 @@
+package dev.agentlan.mobile.proto
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * Normalized protocol data objects from docs/host-protocol.md section 8.
+ * Missing optional fields default; unknown fields are ignored by [ProtocolJson].
+ */
+
+@Serializable
+data class Capabilities(
+    val rename: Boolean = false,
+    val delete: Boolean = false,
+    val pin: Boolean = false,
+    val archive: Boolean = false,
+    val search: Boolean = false,
+    val create: Boolean = false,
+    val browse: Boolean = false,
+    val modelPicker: Boolean = false,
+    val thinkingPicker: Boolean = false,
+    val images: Boolean = false,
+    val files: Boolean = false,
+    val editMessage: Boolean = false,
+    val retryMessage: Boolean = false,
+    val stop: Boolean = false,
+    val interactions: Boolean = false,
+    val alerts: Boolean = false,
+    val deliveryTicks: Boolean = false,
+    val liveFollow: Boolean = false,
+)
+
+@Serializable
+data class HostAuth(
+    val cookie: String = Protocol.COOKIE_NAME,
+    val pinLength: Int = Protocol.PIN_LENGTH,
+)
+
+@Serializable
+data class HostEndpoints(
+    val info: String = Protocol.INFO_PATH,
+    val login: String = Protocol.LOGIN_PATH,
+    val logout: String = Protocol.LOGOUT_PATH,
+    val upload: String = Protocol.UPLOAD_PATH,
+    val ws: String = Protocol.WS_PATH,
+)
+
+@Serializable
+data class UploadLimits(
+    val maxFileBytes: Long = Protocol.MAX_UPLOAD_FILE_BYTES,
+    val maxFiles: Int = Protocol.MAX_UPLOAD_FILES,
+)
+
+@Serializable
+data class HostInfo(
+    val protocol: Int = 0,
+    val harness: String = "",
+    val name: String = "",
+    val version: String = "",
+    val capabilities: Capabilities = Capabilities(),
+    val auth: HostAuth = HostAuth(),
+    val endpoints: HostEndpoints = HostEndpoints(),
+    val upload: UploadLimits = UploadLimits(),
+)
+
+@Serializable
+data class ModelOption(
+    val id: String,
+    val label: String = "",
+    val provider: String? = null,
+    val supportsVision: Boolean = false,
+    val supportsThinking: Boolean = false,
+)
+
+@Serializable
+data class ThinkingOption(
+    val id: String,
+    val label: String = "",
+)
+
+@Serializable
+data class HelloMessage(
+    val type: String = "hello",
+    val protocol: Int = 0,
+    val harness: String = "",
+    val name: String = "",
+    val version: String = "",
+    val serverTime: Long = 0L,
+    val capabilities: Capabilities = Capabilities(),
+    val models: List<ModelOption> = emptyList(),
+    val thinking: List<ThinkingOption> = emptyList(),
+    val defaultModel: String? = null,
+    val defaultThinking: String? = null,
+)
+
+@Serializable
+data class SessionSummary(
+    val id: String,
+    val title: String = "",
+    val workspaceId: String? = null,
+    val workspaceName: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val running: Boolean = false,
+    val pendingInteractions: Int = 0,
+    val preview: String? = null,
+    val model: String? = null,
+    val thinking: String? = null,
+)
+
+@Serializable
+data class Workspace(
+    val id: String,
+    val name: String = "",
+    val path: String = "",
+    val known: Boolean = false,
+    val exists: Boolean? = null,
+)
+
+@Serializable
+data class WorkspaceList(
+    val workspaces: List<Workspace> = emptyList(),
+)
+
+@Serializable
+data class WorkspaceEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean = true,
+)
+
+@Serializable
+data class BrowseResult(
+    val path: String = "",
+    val parent: String? = null,
+    val entries: List<WorkspaceEntry> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class Attachment(
+    val id: String,
+    val name: String = "",
+    val mime: String = "application/octet-stream",
+    val size: Long = 0L,
+    val kind: String = "file",
+    val sha256: String? = null,
+    val workspacePath: String? = null,
+)
+
+@Serializable
+data class UploadResponse(
+    val attachments: List<Attachment> = emptyList(),
+)
+
+@Serializable
+data class ToolState(
+    val callId: String? = null,
+    val name: String = "",
+    val input: JsonElement? = null,
+    val output: String? = null,
+    val status: String? = null,
+)
+
+@Serializable
+data class DeliveryState(
+    val sentAt: Long? = null,
+    val readAt: Long? = null,
+    val failedAt: Long? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class TranscriptItem(
+    val id: String,
+    val role: String = "assistant",
+    val kind: String = "message",
+    val text: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val status: String? = null,
+    val runId: String? = null,
+    val model: String? = null,
+    val attachments: List<Attachment> = emptyList(),
+    val tool: ToolState? = null,
+    val delivery: DeliveryState? = null,
+    val editOf: String? = null,
+    val retryOf: String? = null,
+    val meta: JsonObject? = null,
+)
+
+@Serializable
+data class Transcript(
+    val items: List<TranscriptItem> = emptyList(),
+)
+
+@Serializable
+data class ActiveRun(
+    val runId: String,
+    val startedAt: Long = 0L,
+)
+
+@Serializable
+data class InteractionOption(
+    val id: String,
+    val label: String = "",
+    val description: String? = null,
+)
+
+@Serializable
+data class InteractionQuestion(
+    val id: String,
+    val prompt: String = "",
+    val kind: String = "text",
+    val options: List<InteractionOption>? = null,
+    val required: Boolean = true,
+    val allowEmpty: Boolean? = null,
+    val defaultValue: String? = null,
+)
+
+@Serializable
+data class QuestionAnswer(
+    val questionId: String,
+    val optionId: String? = null,
+    val text: String? = null,
+)
+
+@Serializable
+data class InteractionAnswer(
+    val optionId: String? = null,
+    val text: String? = null,
+    val answers: List<QuestionAnswer>? = null,
+)
+
+@Serializable
+data class InteractionResolution(
+    val status: String = "answered",
+    val answer: InteractionAnswer? = null,
+    val answeredAt: Long? = null,
+    val answeredBy: String? = null,
+)
+
+@Serializable
+data class Interaction(
+    val id: String,
+    val kind: String = "confirm",
+    val title: String? = null,
+    val prompt: String? = null,
+    val detail: String? = null,
+    val options: List<InteractionOption>? = null,
+    val questions: List<InteractionQuestion>? = null,
+    val defaultValue: String? = null,
+    val allowEmpty: Boolean? = null,
+    val createdAt: Long = 0L,
+    val expiresAt: Long? = null,
+    val status: String = "pending",
+    val resolution: InteractionResolution? = null,
+)
+
+@Serializable
+data class RunningRun(
+    val runId: String,
+    val startedAt: Long = 0L,
+)
+
+@Serializable
+data class SessionsPage(
+    val sessions: List<SessionSummary> = emptyList(),
+    val nextCursor: String? = null,
+)
+
+@Serializable
+data class SearchResultItem(
+    val session: SessionSummary,
+    val match: String = "title",
+    val snippet: String = "",
+)
+
+@Serializable
+data class SearchResults(
+    val results: List<SearchResultItem> = emptyList(),
+)
+
+@Serializable
+data class SessionOpen(
+    val session: SessionSummary,
+    val transcript: Transcript = Transcript(),
+    val pendingInteractions: List<Interaction> = emptyList(),
+    val activeRun: ActiveRun? = null,
+)
+
+@Serializable
+data class PromptResult(
+    val sessionId: String,
+    val runId: String,
+    val userItemId: String,
+)
+
+@Serializable
+data class StopResult(
+    val sessionId: String,
+    val stopped: Boolean = false,
+    val runId: String? = null,
+)
+
+@Serializable
+data class DeleteResult(
+    val sessionId: String,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class InteractionAnswerResult(
+    val sessionId: String,
+    val interactionId: String,
+    val status: String = "answered",
+    val answer: InteractionAnswer? = null,
+)
+
+@Serializable
+data class PendingAlert(
+    val session: SessionSummary,
+    val interaction: Interaction,
+)
+
+@Serializable
+data class ActiveRunAlert(
+    val session: SessionSummary,
+    val runId: String,
+    val startedAt: Long = 0L,
+)
+
+@Serializable
+data class AlertsSnapshot(
+    val watching: Boolean = false,
+    val pending: List<PendingAlert> = emptyList(),
+    val activeRuns: List<ActiveRunAlert> = emptyList(),
+)
+
+@Serializable
+data class RunError(
+    val code: String = "bad-request",
+    val message: String = "",
+    val data: JsonObject? = null,
+)
+
+@Serializable
+data class ApiError(
+    val type: String = "error",
+    val code: String = "bad-request",
+    val message: String = "",
+    val scope: String? = null,
+    val data: JsonObject? = null,
+)

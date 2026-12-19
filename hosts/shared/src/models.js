@@ -1,0 +1,462 @@
+/**
+ * Normalized AgentLAN data objects: sessions, transcript items, interactions,
+ * attachments, workspaces, model/thinking options and the hello message.
+ *
+ * Normalizers fill documented defaults and throw TypeError for malformed host
+ * data (a programming error in an adapter), while user supplied answer
+ * validation throws HostError with code bad-request.
+ */
+
+import path from 'node:path';
+import {
+  DELIVERY_PHASES,
+  EVENT_TYPES,
+  HostError,
+  INTERACTION_KINDS,
+  PROTOCOL_VERSION,
+  PUBLISHABLE_EVENT_TYPES,
+  TERMINAL_RUN_STATUSES,
+  UPLOAD_KINDS,
+  isPlainObject,
+  normalizeAnswerShape,
+  normalizeCapabilities,
+} from './protocol.js';
+
+const ROLES = Object.freeze(['user', 'assistant', 'system']);
+const ITEM_KINDS = Object.freeze(['message', 'thinking', 'tool', 'notice', 'error']);
+const ITEM_STATUSES = Object.freeze(['streaming', 'complete', 'failed', 'stopped']);
+const TOOL_STATUSES = Object.freeze(['running', 'completed', 'error']);
+const INTERACTION_STATUSES = Object.freeze(['pending', 'answered', 'expired', 'cancelled']);
+const QUESTION_KINDS = Object.freeze(['confirm', 'choice', 'text', 'editor']);
+
+function requireString(value, name, { allowEmpty = false } = {}) {
+  if (typeof value !== 'string' || (!allowEmpty && value.length === 0)) {
+    throw new TypeError(`${name} must be a ${allowEmpty ? '' : 'non-empty '}string`);
+  }
+  return value;
+}
+
+function optionalStringValue(value, name) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new TypeError(`${name} must be a string`);
+  return value;
+}
+
+function requireNumber(value, name) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`${name} must be a finite number`);
+  return value;
+}
+
+function compact(object) {
+  const out = {};
+  for (const [key, value] of Object.entries(object)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function normalizeOptions(raw, name) {
+  if (!Array.isArray(raw)) throw new TypeError(`${name} must be an array`);
+  return raw.map((option, index) => {
+    if (!isPlainObject(option)) throw new TypeError(`${name}[${index}] must be an object`);
+    return compact({
+      id: requireString(option.id, `${name}[${index}].id`),
+      label: requireString(option.label, `${name}[${index}].label`),
+      description: optionalStringValue(option.description, `${name}[${index}].description`),
+    });
+  });
+}
+
+/** Normalize a model entry advertised in hello. */
+export function normalizeModelOption(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('model option must be an object');
+  return compact({
+    id: requireString(raw.id, 'model.id'),
+    label: requireString(raw.label, 'model.label'),
+    provider: optionalStringValue(raw.provider, 'model.provider'),
+    supportsVision: typeof raw.supportsVision === 'boolean' ? raw.supportsVision : undefined,
+    supportsThinking: typeof raw.supportsThinking === 'boolean' ? raw.supportsThinking : undefined,
+  });
+}
+
+/** Normalize a thinking level entry advertised in hello. */
+export function normalizeThinkingOption(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('thinking option must be an object');
+  return {
+    id: requireString(raw.id, 'thinking.id'),
+    label: requireString(raw.label, 'thinking.label'),
+  };
+}
+
+/** Build the hello message sent first on every WebSocket connection. */
+export function createHello({
+  harness,
+  name,
+  version,
+  capabilities,
+  models = [],
+  thinking = [],
+  defaultModel,
+  defaultThinking,
+  now = Date.now(),
+}) {
+  const hello = {
+    type: 'hello',
+    protocol: PROTOCOL_VERSION,
+    harness: requireString(harness, 'harness'),
+    name: requireString(name, 'name'),
+    version: requireString(version, 'version'),
+    serverTime: now,
+    capabilities: normalizeCapabilities(capabilities),
+    models: Array.isArray(models) ? models.map(normalizeModelOption) : [],
+    thinking: Array.isArray(thinking) ? thinking.map(normalizeThinkingOption) : [],
+  };
+  if (typeof defaultModel === 'string' && defaultModel.length > 0) hello.defaultModel = defaultModel;
+  if (typeof defaultThinking === 'string' && defaultThinking.length > 0) hello.defaultThinking = defaultThinking;
+  return hello;
+}
+
+/** Build a normalized Workspace object from a path. */
+export function workspaceFromPath(workspacePath, { known = false, exists } = {}) {
+  const resolved = requireString(workspacePath, 'workspace.path');
+  return compact({
+    id: resolved,
+    name: path.basename(resolved) || resolved,
+    path: resolved,
+    known: known === true,
+    exists: typeof exists === 'boolean' ? exists : undefined,
+  });
+}
+
+/** Normalize a Workspace object. */
+export function normalizeWorkspace(raw) {
+  if (typeof raw === 'string') return workspaceFromPath(raw);
+  if (!isPlainObject(raw)) throw new TypeError('workspace must be an object or path string');
+  const workspacePath = requireString(raw.path ?? raw.id, 'workspace.path');
+  return compact({
+    id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : workspacePath,
+    name: typeof raw.name === 'string' && raw.name.length > 0 ? raw.name : path.basename(workspacePath) || workspacePath,
+    path: workspacePath,
+    known: raw.known === true,
+    exists: typeof raw.exists === 'boolean' ? raw.exists : undefined,
+  });
+}
+
+/** Normalize a session summary returned by list/search/create/open/rename/pin/archive handlers. */
+export function normalizeSessionSummary(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('session summary must be an object');
+  const id = requireString(raw.id, 'session.id');
+  const title = typeof raw.title === 'string' ? raw.title : 'Untitled';
+  const workspaceId = typeof raw.workspaceId === 'string' && raw.workspaceId.length > 0 ? raw.workspaceId : null;
+  const createdAt = requireNumber(raw.createdAt, 'session.createdAt');
+  const updatedAt = raw.updatedAt === undefined || raw.updatedAt === null ? createdAt : requireNumber(raw.updatedAt, 'session.updatedAt');
+  const pending = typeof raw.pendingInteractions === 'number' && Number.isFinite(raw.pendingInteractions) ? Math.max(0, Math.trunc(raw.pendingInteractions)) : 0;
+  return compact({
+    id,
+    title,
+    workspaceId,
+    workspaceName: workspaceId === null ? null : typeof raw.workspaceName === 'string' ? raw.workspaceName : path.basename(workspaceId) || workspaceId,
+    createdAt,
+    updatedAt,
+    pinned: raw.pinned === true,
+    archived: raw.archived === true,
+    running: raw.running === true,
+    pendingInteractions: pending,
+    preview: optionalStringValue(raw.preview, 'session.preview'),
+    model: optionalStringValue(raw.model, 'session.model'),
+    thinking: optionalStringValue(raw.thinking, 'session.thinking'),
+  });
+}
+
+/** Normalize an attachment descriptor returned by the upload endpoint or carried by user items. */
+export function normalizeAttachment(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('attachment must be an object');
+  const mime = typeof raw.mime === 'string' && raw.mime.length > 0 ? raw.mime : 'application/octet-stream';
+  const kind = UPLOAD_KINDS.includes(raw.kind) ? raw.kind : mime.startsWith('image/') ? 'image' : 'file';
+  return compact({
+    id: requireString(raw.id, 'attachment.id'),
+    name: requireString(raw.name, 'attachment.name'),
+    mime,
+    size: requireNumber(raw.size, 'attachment.size'),
+    kind,
+    sha256: optionalStringValue(raw.sha256, 'attachment.sha256'),
+    workspacePath: optionalStringValue(raw.workspacePath, 'attachment.workspacePath'),
+  });
+}
+
+/** Normalize a tool payload inside a transcript item. */
+export function normalizeTool(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('item.tool must be an object');
+  const status = raw.status === undefined ? 'running' : raw.status;
+  if (!TOOL_STATUSES.includes(status)) throw new TypeError(`item.tool.status must be one of: ${TOOL_STATUSES.join(', ')}`);
+  return compact({
+    callId: optionalStringValue(raw.callId, 'item.tool.callId'),
+    name: requireString(raw.name, 'item.tool.name'),
+    input: raw.input,
+    output: optionalStringValue(raw.output, 'item.tool.output'),
+    status,
+  });
+}
+
+/** Normalize a delivery block inside a user transcript item. */
+export function normalizeDeliveryBlock(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('item.delivery must be an object');
+  return compact({
+    sentAt: raw.sentAt === undefined || raw.sentAt === null ? undefined : requireNumber(raw.sentAt, 'item.delivery.sentAt'),
+    readAt: raw.readAt === undefined || raw.readAt === null ? undefined : requireNumber(raw.readAt, 'item.delivery.readAt'),
+    failedAt: raw.failedAt === undefined || raw.failedAt === null ? undefined : requireNumber(raw.failedAt, 'item.delivery.failedAt'),
+    error: optionalStringValue(raw.error, 'item.delivery.error'),
+  });
+}
+
+/** Normalize a transcript item (message, thinking, tool, notice or error). */
+export function normalizeTranscriptItem(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('transcript item must be an object');
+  if (!ROLES.includes(raw.role)) throw new TypeError(`item.role must be one of: ${ROLES.join(', ')}`);
+  if (!ITEM_KINDS.includes(raw.kind)) throw new TypeError(`item.kind must be one of: ${ITEM_KINDS.join(', ')}`);
+  if (raw.status !== undefined && !ITEM_STATUSES.includes(raw.status)) {
+    throw new TypeError(`item.status must be one of: ${ITEM_STATUSES.join(', ')}`);
+  }
+  let attachments;
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments)) throw new TypeError('item.attachments must be an array');
+    attachments = raw.attachments.map(normalizeAttachment);
+  }
+  return compact({
+    id: requireString(raw.id, 'item.id'),
+    role: raw.role,
+    kind: raw.kind,
+    text: typeof raw.text === 'string' ? raw.text : '',
+    createdAt: requireNumber(raw.createdAt, 'item.createdAt'),
+    updatedAt: raw.updatedAt === undefined || raw.updatedAt === null ? undefined : requireNumber(raw.updatedAt, 'item.updatedAt'),
+    status: raw.status,
+    runId: optionalStringValue(raw.runId, 'item.runId'),
+    model: optionalStringValue(raw.model, 'item.model'),
+    attachments,
+    tool: raw.tool === undefined || raw.tool === null ? undefined : normalizeTool(raw.tool),
+    delivery: raw.delivery === undefined || raw.delivery === null ? undefined : normalizeDeliveryBlock(raw.delivery),
+    editOf: optionalStringValue(raw.editOf, 'item.editOf'),
+    retryOf: optionalStringValue(raw.retryOf, 'item.retryOf'),
+    meta: isPlainObject(raw.meta) ? raw.meta : undefined,
+  });
+}
+
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw)) throw new TypeError('interaction.questions must be an array');
+  return raw.map((question, index) => {
+    const name = `interaction.questions[${index}]`;
+    if (!isPlainObject(question)) throw new TypeError(`${name} must be an object`);
+    if (!QUESTION_KINDS.includes(question.kind)) {
+      throw new TypeError(`${name}.kind must be one of: ${QUESTION_KINDS.join(', ')}`);
+    }
+    let options;
+    if (question.kind === 'confirm' || question.kind === 'choice') {
+      if (question.options === undefined || question.options === null) {
+        if (question.kind !== 'confirm') throw new TypeError(`${name}.options is required for choice questions`);
+        options = [
+          { id: 'yes', label: 'Yes' },
+          { id: 'no', label: 'No' },
+        ];
+      } else {
+        options = normalizeOptions(question.options, `${name}.options`);
+        if (options.length < 2) throw new TypeError(`${name}.options must contain at least two options`);
+      }
+    } else if (question.options !== undefined) {
+      options = normalizeOptions(question.options, `${name}.options`);
+    }
+    return compact({
+      id: requireString(question.id, `${name}.id`),
+      prompt: requireString(question.prompt, `${name}.prompt`, { allowEmpty: true }),
+      kind: question.kind,
+      options,
+      required: typeof question.required === 'boolean' ? question.required : undefined,
+      allowEmpty: question.allowEmpty === true ? true : undefined,
+      defaultValue: optionalStringValue(question.defaultValue, `${name}.defaultValue`),
+    });
+  });
+}
+
+/** Normalize an approval/question interaction object. */
+export function normalizeInteraction(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('interaction must be an object');
+  if (!INTERACTION_KINDS.includes(raw.kind)) {
+    throw new TypeError(`interaction.kind must be one of: ${INTERACTION_KINDS.join(', ')}`);
+  }
+  const status = raw.status === undefined ? 'pending' : raw.status;
+  if (!INTERACTION_STATUSES.includes(status)) {
+    throw new TypeError(`interaction.status must be one of: ${INTERACTION_STATUSES.join(', ')}`);
+  }
+  let options;
+  if (raw.kind === 'confirm' || raw.kind === 'choice') {
+    if (raw.options === undefined || raw.options === null) {
+      if (raw.kind !== 'confirm') throw new TypeError('interaction.options is required for choice interactions');
+      options = [
+        { id: 'yes', label: 'Yes' },
+        { id: 'no', label: 'No' },
+      ];
+    } else {
+      options = normalizeOptions(raw.options, 'interaction.options');
+      if (options.length < 2) throw new TypeError('interaction.options must contain at least two options');
+    }
+  } else if (raw.options !== undefined) {
+    options = normalizeOptions(raw.options, 'interaction.options');
+  }
+  let questions;
+  if (raw.kind === 'questions') {
+    questions = normalizeQuestions(raw.questions);
+    if (questions.length === 0) throw new TypeError('interaction.questions must contain at least one question');
+  }
+  let resolution;
+  if (raw.resolution !== undefined && raw.resolution !== null) {
+    if (!isPlainObject(raw.resolution)) throw new TypeError('interaction.resolution must be an object');
+    const resolutionStatus = raw.resolution.status;
+    if (!['answered', 'expired', 'cancelled'].includes(resolutionStatus)) {
+      throw new TypeError('interaction.resolution.status must be answered, expired or cancelled');
+    }
+    resolution = compact({
+      status: resolutionStatus,
+      answer: raw.resolution.answer === undefined || raw.resolution.answer === null ? undefined : raw.resolution.answer,
+      answeredAt: raw.resolution.answeredAt === undefined || raw.resolution.answeredAt === null ? undefined : requireNumber(raw.resolution.answeredAt, 'interaction.resolution.answeredAt'),
+      answeredBy: optionalStringValue(raw.resolution.answeredBy, 'interaction.resolution.answeredBy'),
+    });
+  }
+  return compact({
+    id: requireString(raw.id, 'interaction.id'),
+    kind: raw.kind,
+    title: optionalStringValue(raw.title, 'interaction.title'),
+    prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
+    detail: optionalStringValue(raw.detail, 'interaction.detail'),
+    options,
+    questions,
+    defaultValue: optionalStringValue(raw.defaultValue, 'interaction.defaultValue'),
+    allowEmpty: raw.allowEmpty === true ? true : undefined,
+    createdAt: requireNumber(raw.createdAt, 'interaction.createdAt'),
+    expiresAt: raw.expiresAt === undefined || raw.expiresAt === null ? undefined : requireNumber(raw.expiresAt, 'interaction.expiresAt'),
+    status,
+    resolution,
+  });
+}
+
+/**
+ * Validate a client answer against an interaction definition.
+ * Hosts MUST call this before accepting an answer so option ids, required
+ * questions and empty-text rules stay consistent across adapters.
+ *
+ * @param {object} interaction normalized or raw interaction
+ * @param {object} rawAnswer answer from interactions.answer params
+ * @returns {object} normalized answer
+ */
+export function validateInteractionAnswer(interaction, rawAnswer) {
+  const normalized = normalizeInteraction(interaction);
+  const answer = normalizeAnswerShape(rawAnswer);
+  const bad = (message) => {
+    throw new HostError('bad-request', message);
+  };
+  const validateChoice = (options, value, label) => {
+    if (typeof value.optionId !== 'string') bad(`${label} requires optionId`);
+    if (!options.some((option) => option.id === value.optionId)) {
+      bad(`${label}.optionId must be one of: ${options.map((option) => option.id).join(', ')}`);
+    }
+    return { optionId: value.optionId };
+  };
+  const validateText = (allowEmpty, value, label) => {
+    if (typeof value.text !== 'string') bad(`${label} requires text`);
+    if (allowEmpty !== true && value.text.trim().length === 0) bad(`${label}.text must not be empty`);
+    return { text: value.text };
+  };
+
+  if (normalized.kind === 'confirm' || normalized.kind === 'choice') {
+    return validateChoice(normalized.options, answer, 'answer');
+  }
+  if (normalized.kind === 'text' || normalized.kind === 'editor') {
+    return validateText(normalized.allowEmpty, answer, 'answer');
+  }
+
+  // questions batch
+  if (!Array.isArray(answer.answers)) bad('answer.answers must be an array for a questions interaction');
+  const byQuestion = new Map();
+  for (const entry of answer.answers) {
+    const question = normalized.questions.find((candidate) => candidate.id === entry.questionId);
+    if (!question) bad(`answer refers to unknown questionId ${entry.questionId}`);
+    if (byQuestion.has(entry.questionId)) bad(`duplicate answer for question ${entry.questionId}`);
+    const label = `answer for question ${entry.questionId}`;
+    if (question.kind === 'confirm' || question.kind === 'choice') {
+      byQuestion.set(entry.questionId, { questionId: entry.questionId, ...validateChoice(question.options, entry, label) });
+    } else {
+      byQuestion.set(entry.questionId, { questionId: entry.questionId, ...validateText(question.allowEmpty, entry, label) });
+    }
+  }
+  const answers = [];
+  for (const question of normalized.questions) {
+    const given = byQuestion.get(question.id);
+    if (!given) {
+      if (question.required !== false) bad(`question ${question.id} requires an answer`);
+      continue;
+    }
+    answers.push(given);
+  }
+  if (answers.length === 0) bad('answer.answers must answer at least one question');
+  return { answers };
+}
+
+/**
+ * Validate an event before publishing it to subscribers.
+ * `session` events are server managed and use broadcastSession instead.
+ *
+ * @param {object} event
+ */
+export function validatePublishableEvent(event) {
+  if (!isPlainObject(event)) throw new TypeError('event must be an object');
+  if (!PUBLISHABLE_EVENT_TYPES.includes(event.type)) {
+    throw new TypeError(`event.type must be one of: ${PUBLISHABLE_EVENT_TYPES.join(', ')}`);
+  }
+  switch (event.type) {
+    case 'transcript':
+      if (!Array.isArray(event.items)) throw new TypeError('transcript event needs an items array');
+      break;
+    case 'assistant':
+    case 'thinking':
+    case 'tool':
+      if (typeof event.itemId !== 'string' || event.itemId.length === 0) throw new TypeError(`${event.type} event needs itemId`);
+      if (!isPlainObject(event.item)) throw new TypeError(`${event.type} event needs an item object`);
+      if (typeof event.delta !== 'string') throw new TypeError(`${event.type} event needs a string delta`);
+      if (typeof event.done !== 'boolean') throw new TypeError(`${event.type} event needs a boolean done`);
+      break;
+    case 'run':
+      if (typeof event.runId !== 'string' || event.runId.length === 0) throw new TypeError('run event needs runId');
+      if (!['started', ...TERMINAL_RUN_STATUSES].includes(event.status)) {
+        throw new TypeError(`run event status must be one of: started, ${TERMINAL_RUN_STATUSES.join(', ')}`);
+      }
+      break;
+    case 'delivery':
+      if (typeof event.itemId !== 'string' || event.itemId.length === 0) throw new TypeError('delivery event needs itemId');
+      if (!DELIVERY_PHASES.includes(event.phase)) {
+        throw new TypeError(`delivery event phase must be one of: ${DELIVERY_PHASES.join(', ')}`);
+      }
+      break;
+    case 'interaction':
+      if (!['requested', 'resolved'].includes(event.action)) {
+        throw new TypeError('interaction event action must be requested or resolved');
+      }
+      if (!isPlainObject(event.interaction) || typeof event.interaction.id !== 'string') {
+        throw new TypeError('interaction event needs an interaction object with an id');
+      }
+      break;
+    default:
+      break;
+  }
+  return event;
+}
+
+/** True when an event should wake connections that subscribed with alerts.watch. */
+export function isAlertEvent(event) {
+  if (event.type === 'interaction') return true;
+  if (event.type === 'run') return TERMINAL_RUN_STATUSES.includes(event.status);
+  return false;
+}
+
+/** Event types a host may publish through host.publish(). */
+export const HOST_PUBLISHABLE_TYPES = PUBLISHABLE_EVENT_TYPES;
+
+// Re-export for adapters that only import models.js.
+export { EVENT_TYPES };

@@ -1,0 +1,40 @@
+/**
+ * AgentLAN Pi host public API.
+ */
+
+export { PiHost, createPiHost } from './pi-host.js';
+export { PiSession, composePromptText, snapshotItem, advanceStreamText } from './pi-session.js';
+export { PiRpcClient, PiRpcError } from './pi-rpc.js';
+export {
+  SessionCatalog,
+  appendSessionEntry,
+  defaultSessionDir,
+  parseSessionFile,
+  readJsonlRecords,
+  activeBranchEntries,
+} from './session-catalog.js';
+export { buildModelCatalog, buildThinkingCatalog, catalogFromOptions, probePiCatalog, resolvePiBinary } from './pi-catalog.js';
+export {
+  renderPairingPage,
+  renderDesktopPage,
+  handleDesktopPage,
+  sendHtml,
+  sendAsset,
+  escapeHtml,
+} from './desktop-page.js';
+export { encodeQr, renderQrSvg, QR_MAX_BYTES } from './qr.js';
+export { DesktopClient, createInitialDesktopState, DESKTOP_ENDPOINTS } from '../web/client.js';
+export {
+  mapExtensionUiRequest,
+  routeInteractionAnswer,
+  cancelInteractionRecord,
+  normalizeAssistantMessage,
+  normalizeUserMessage,
+  imageAttachments,
+  contentToText,
+  toolResultText,
+  toolOutputText,
+  parseToolArguments,
+  piModelId,
+  thinkingLabel,
+} from './normalize.js';

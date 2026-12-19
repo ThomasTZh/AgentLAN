@@ -1,0 +1,256 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  HostError,
+  createHello,
+  isAlertEvent,
+  normalizeAttachment,
+  normalizeInteraction,
+  normalizeSessionSummary,
+  normalizeTranscriptItem,
+  normalizeWorkspace,
+  validateInteractionAnswer,
+  validatePublishableEvent,
+  workspaceFromPath,
+} from '../src/index.js';
+
+test('createHello builds the protocol hello message', () => {
+  const hello = createHello({
+    harness: 'dsh',
+    name: 'Desk DSH',
+    version: '1.0.0',
+    capabilities: { pin: true },
+    models: [{ id: 'm1', label: 'Model 1', supportsVision: true, ignored: 'x' }],
+    thinking: [{ id: 'low', label: 'Low' }],
+    defaultModel: 'm1',
+    defaultThinking: 'low',
+    now: 1234,
+  });
+  assert.equal(hello.type, 'hello');
+  assert.equal(hello.protocol, 1);
+  assert.equal(hello.harness, 'dsh');
+  assert.equal(hello.name, 'Desk DSH');
+  assert.equal(hello.version, '1.0.0');
+  assert.equal(hello.serverTime, 1234);
+  assert.equal(hello.capabilities.pin, true);
+  assert.equal(hello.capabilities.archive, false);
+  assert.equal(hello.models.length, 1);
+  assert.deepEqual(hello.models[0], { id: 'm1', label: 'Model 1', supportsVision: true });
+  assert.deepEqual(hello.thinking, [{ id: 'low', label: 'Low' }]);
+  assert.equal(hello.defaultModel, 'm1');
+  assert.equal(hello.defaultThinking, 'low');
+  assert.throws(() => createHello({ harness: '', name: 'x', version: '1', capabilities: {} }), TypeError);
+  assert.throws(() => createHello({ harness: 'dsh', name: 'x', version: '1', capabilities: {}, models: [{ id: 'm' }] }), TypeError);
+});
+
+test('session summaries are normalized with defaults', () => {
+  const summary = normalizeSessionSummary({ id: 's1', title: 'Chat', workspaceId: '/home/me/proj', createdAt: 10 });
+  assert.equal(summary.id, 's1');
+  assert.equal(summary.workspaceName, 'proj');
+  assert.equal(summary.updatedAt, 10);
+  assert.equal(summary.pinned, false);
+  assert.equal(summary.archived, false);
+  assert.equal(summary.running, false);
+  assert.equal(summary.pendingInteractions, 0);
+  assert.ok(!('preview' in summary));
+  const loose = normalizeSessionSummary({
+    id: 's2',
+    title: '',
+    workspaceId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    pinned: true,
+    archived: true,
+    running: true,
+    pendingInteractions: 2.9,
+    preview: 'hi',
+    model: 'm1',
+    thinking: 'high',
+  });
+  assert.equal(loose.title, '');
+  assert.equal(loose.workspaceId, null);
+  assert.equal(loose.workspaceName, null);
+  assert.equal(loose.pendingInteractions, 2);
+  assert.equal(loose.preview, 'hi');
+  assert.equal(loose.model, 'm1');
+  assert.equal(loose.thinking, 'high');
+  assert.throws(() => normalizeSessionSummary({ title: 'x', createdAt: 1 }), TypeError);
+  assert.throws(() => normalizeSessionSummary({ id: 'x', createdAt: 'soon' }), TypeError);
+  assert.throws(() => normalizeSessionSummary('nope'), TypeError);
+});
+
+test('transcript items normalize attachments, tools and delivery blocks', () => {
+  const item = normalizeTranscriptItem({
+    id: 'm1',
+    role: 'assistant',
+    kind: 'tool',
+    text: 'output',
+    createdAt: 5,
+    status: 'streaming',
+    runId: 'r1',
+    tool: { name: 'bash', callId: 'c1', input: { cmd: 'ls' }, output: 'a', status: 'running' },
+    attachments: [{ id: 'up1', name: 'a.png', mime: 'image/png', size: 10, kind: 'image' }],
+    delivery: { sentAt: 1, readAt: 2 },
+    meta: { hidden: true },
+  });
+  assert.equal(item.id, 'm1');
+  assert.equal(item.role, 'assistant');
+  assert.equal(item.kind, 'tool');
+  assert.equal(item.status, 'streaming');
+  assert.deepEqual(item.tool, { name: 'bash', callId: 'c1', input: { cmd: 'ls' }, output: 'a', status: 'running' });
+  assert.deepEqual(item.attachments, [{ id: 'up1', name: 'a.png', mime: 'image/png', size: 10, kind: 'image' }]);
+  assert.deepEqual(item.delivery, { sentAt: 1, readAt: 2 });
+  assert.deepEqual(item.meta, { hidden: true });
+  const user = normalizeTranscriptItem({ id: 'u1', role: 'user', kind: 'message', text: 'Hi', createdAt: 1 });
+  assert.equal(user.kind, 'message');
+  assert.equal(user.status, undefined);
+  assert.throws(() => normalizeTranscriptItem({ id: 'x', role: 'robot', kind: 'message', createdAt: 1 }), TypeError);
+  assert.throws(() => normalizeTranscriptItem({ id: 'x', role: 'user', kind: 'bogus', createdAt: 1 }), TypeError);
+  assert.throws(() => normalizeTranscriptItem({ id: 'x', role: 'user', kind: 'message', createdAt: 1, tool: { name: 't', status: 'weird' } }), TypeError);
+});
+
+test('attachments and workspaces normalize', () => {
+  assert.deepEqual(normalizeAttachment({ id: 'up1', name: 'doc.pdf', mime: 'application/pdf', size: 3 }), {
+    id: 'up1',
+    name: 'doc.pdf',
+    mime: 'application/pdf',
+    size: 3,
+    kind: 'file',
+  });
+  assert.equal(normalizeAttachment({ id: 'up2', name: 'a.jpg', mime: 'image/jpeg', size: 1 }).kind, 'image');
+  assert.equal(normalizeAttachment({ id: 'up3', name: 'a.jpg', mime: 'image/jpeg', size: 1, kind: 'file' }).kind, 'file');
+  assert.deepEqual(workspaceFromPath('/home/me/proj', { known: true, exists: true }), {
+    id: '/home/me/proj',
+    name: 'proj',
+    path: '/home/me/proj',
+    known: true,
+    exists: true,
+  });
+  assert.deepEqual(normalizeWorkspace('/home/me/proj'), { id: '/home/me/proj', name: 'proj', path: '/home/me/proj', known: false });
+  assert.throws(() => normalizeAttachment({ id: 'x', name: 'a', mime: 'x/y' }), TypeError);
+});
+
+test('interactions normalize with confirm defaults and validate answers', () => {
+  const confirm = normalizeInteraction({
+    id: 'i1',
+    kind: 'confirm',
+    title: 'Run command',
+    prompt: 'Allow bash?',
+    createdAt: 100,
+  });
+  assert.deepEqual(confirm.options, [
+    { id: 'yes', label: 'Yes' },
+    { id: 'no', label: 'No' },
+  ]);
+  assert.equal(confirm.status, 'pending');
+  assert.equal(confirm.allowEmpty, undefined);
+
+  assert.deepEqual(validateInteractionAnswer(confirm, { optionId: 'yes' }), { optionId: 'yes' });
+  assert.throws(() => validateInteractionAnswer(confirm, { optionId: 'maybe' }), (error) => error instanceof HostError && error.code === 'bad-request');
+  assert.throws(() => validateInteractionAnswer(confirm, { text: 'yes' }), (error) => error instanceof HostError && error.code === 'bad-request');
+
+  const choice = normalizeInteraction({
+    id: 'i2',
+    kind: 'choice',
+    prompt: 'Pick one',
+    options: [
+      { id: 'a', label: 'Alpha', description: 'first' },
+      { id: 'b', label: 'Beta' },
+    ],
+    createdAt: 1,
+  });
+  assert.deepEqual(validateInteractionAnswer(choice, { optionId: 'b' }), { optionId: 'b' });
+  assert.throws(() => validateInteractionAnswer(choice, { optionId: 'c' }), HostError);
+  assert.throws(() => normalizeInteraction({ id: 'x', kind: 'choice', prompt: 'p', createdAt: 1 }), TypeError);
+  assert.throws(() => normalizeInteraction({ id: 'x', kind: 'choice', prompt: 'p', options: [{ id: 'a', label: 'A' }], createdAt: 1 }), TypeError);
+
+  const text = normalizeInteraction({ id: 'i3', kind: 'text', prompt: 'Name?', createdAt: 1 });
+  assert.deepEqual(validateInteractionAnswer(text, { text: 'AgentLAN' }), { text: 'AgentLAN' });
+  assert.throws(() => validateInteractionAnswer(text, { text: '   ' }), HostError);
+  assert.throws(() => validateInteractionAnswer(text, { optionId: 'yes' }), HostError);
+
+  const editor = normalizeInteraction({ id: 'i4', kind: 'editor', prompt: 'Edit', detail: 'draft', defaultValue: 'draft', allowEmpty: true, createdAt: 1 });
+  assert.equal(editor.defaultValue, 'draft');
+  assert.deepEqual(validateInteractionAnswer(editor, { text: '' }), { text: '' });
+  assert.throws(() => validateInteractionAnswer(editor, {}), HostError);
+
+  const questions = normalizeInteraction({
+    id: 'i5',
+    kind: 'questions',
+    title: 'Plan review',
+    prompt: 'Answer the plan questions',
+    createdAt: 1,
+    questions: [
+      { id: 'q1', prompt: 'Proceed?', kind: 'confirm' },
+      { id: 'q2', prompt: 'Target', kind: 'choice', options: [{ id: 'staging', label: 'Staging' }, { id: 'prod', label: 'Prod' }] },
+      { id: 'q3', prompt: 'Note', kind: 'text', required: false },
+    ],
+  });
+  assert.equal(questions.questions[0].options[0].id, 'yes');
+  const answered = validateInteractionAnswer(questions, {
+    answers: [
+      { questionId: 'q1', optionId: 'yes' },
+      { questionId: 'q2', optionId: 'staging' },
+    ],
+  });
+  assert.deepEqual(answered, {
+    answers: [
+      { questionId: 'q1', optionId: 'yes' },
+      { questionId: 'q2', optionId: 'staging' },
+    ],
+  });
+  assert.deepEqual(
+    validateInteractionAnswer(questions, {
+      answers: [
+        { questionId: 'q1', optionId: 'no' },
+        { questionId: 'q2', optionId: 'prod' },
+        { questionId: 'q3', text: 'note' },
+      ],
+    }).answers.length,
+    3,
+  );
+  assert.throws(() => validateInteractionAnswer(questions, { answers: [{ questionId: 'q3', text: 'note' }] }), HostError);
+  assert.throws(() => validateInteractionAnswer(questions, { answers: [{ questionId: 'q1', optionId: 'yes' }] }), HostError);
+  assert.throws(() => validateInteractionAnswer(questions, { answers: [{ questionId: 'q9', text: 'x' }] }), HostError);
+  assert.throws(
+    () => validateInteractionAnswer(questions, { answers: [{ questionId: 'q1', optionId: 'yes' }, { questionId: 'q1', optionId: 'no' }] }),
+    HostError,
+  );
+  assert.throws(() => validateInteractionAnswer(questions, { answers: [{ questionId: 'q2', optionId: 'nowhere' }] }), HostError);
+  assert.throws(() => validateInteractionAnswer(questions, { optionId: 'yes' }), HostError);
+});
+
+test('publishable events and alert classification', () => {
+  const item = { id: 'm2', role: 'assistant', kind: 'message', text: 'Hi', createdAt: 1 };
+  const valid = [
+    { type: 'transcript', items: [item] },
+    { type: 'assistant', itemId: 'm2', item, delta: '!', done: false },
+    { type: 'thinking', itemId: 't1', item, delta: '', done: true },
+    { type: 'tool', itemId: 't2', item, delta: 'out', done: true },
+    { type: 'run', runId: 'r1', status: 'started' },
+    { type: 'run', runId: 'r1', status: 'finished' },
+    { type: 'delivery', itemId: 'u1', phase: 'sent' },
+    { type: 'interaction', action: 'requested', interaction: { id: 'i1', kind: 'confirm', prompt: 'p', createdAt: 1 } },
+  ];
+  for (const event of valid) assert.equal(validatePublishableEvent(event), event);
+  assert.throws(() => validatePublishableEvent({ type: 'hello' }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'session', action: 'updated', sessionId: 's' }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'assistant', itemId: 'm', item, done: false }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'run', runId: 'r1', status: 'exploded' }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'delivery', itemId: 'u1', phase: 'thinking' }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'interaction', action: 'pending', interaction: { id: 'i1' } }), TypeError);
+  assert.throws(() => validatePublishableEvent('assistant'), TypeError);
+
+  const alertKinds = [
+    [{ type: 'interaction', action: 'requested', interaction: { id: 'i' } }, true],
+    [{ type: 'interaction', action: 'resolved', interaction: { id: 'i' } }, true],
+    [{ type: 'run', status: 'started' }, false],
+    [{ type: 'run', status: 'finished' }, true],
+    [{ type: 'run', status: 'stopped' }, true],
+    [{ type: 'run', status: 'error' }, true],
+    [{ type: 'assistant' }, false],
+    [{ type: 'delivery' }, false],
+    [{ type: 'transcript' }, false],
+  ];
+  for (const [event, expected] of alertKinds) assert.equal(isAlertEvent(event), expected, `${event.type}/${event.status ?? event.action}`);
+});

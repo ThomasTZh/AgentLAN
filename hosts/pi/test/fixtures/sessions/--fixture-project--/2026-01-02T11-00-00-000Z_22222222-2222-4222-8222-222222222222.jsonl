@@ -1,0 +1,9 @@
+{"type":"session","version":3,"id":"22222222-2222-4222-8222-222222222222","timestamp":"2026-01-02T11:00:00.000Z","cwd":"__FIXTURE_WORKSPACE__"}
+{"type":"model_change","id":"m0","parentId":null,"timestamp":"2026-01-02T11:00:00.100Z","provider":"stub","modelId":"stub-model"}
+{"type":"thinking_level_change","id":"m1","parentId":"m0","timestamp":"2026-01-02T11:00:00.200Z","thinkingLevel":"high"}
+{"type":"session_info","id":"m2","parentId":"m1","timestamp":"2026-01-02T11:00:00.300Z","name":"Fix login bug"}
+{"type":"message","id":"e1","parentId":"m2","timestamp":"2026-01-02T11:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Look at this screenshot"},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","mimeType":"image/png"}],"timestamp":1767351601000}}
+{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-01-02T11:00:02.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Reading the screenshot carefully."},{"type":"text","text":"I see the error."}],"api":"stub","provider":"stub","model":"stub-model","stopReason":"stop","timestamp":1767351602000}}
+{"type":"message","id":"e3","parentId":"e1","timestamp":"2026-01-02T11:00:02.500Z","message":{"role":"assistant","content":[{"type":"text","text":"Abandoned branch text should not appear."}],"api":"stub","provider":"stub","model":"stub-model","stopReason":"stop","timestamp":1767351602500}}
+{"type":"message","id":"e4","parentId":"e2","timestamp":"2026-01-02T11:00:03.000Z","message":{"role":"user","content":[{"type":"text","text":"Please fix it"}],"timestamp":1767351603000}}
+{"type":"message","id":"e5","parentId":"e4","timestamp":"2026-01-02T11:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Fixed the login bug."}],"api":"stub","provider":"stub","model":"stub-model","stopReason":"stop","timestamp":1767351604000}}

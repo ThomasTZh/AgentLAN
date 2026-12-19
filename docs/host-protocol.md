@@ -1,0 +1,1198 @@
+# AgentLAN Host Protocol v1
+
+Status: **frozen v1** (protocol version `1`).
+
+This document is the normative wire contract between the AgentLAN Android app,
+the loopback desktop client, and every AgentLAN host (DSH, Pi and future
+harness adapters). The executable form of the contract is the Node package in
+[`hosts/shared`](../hosts/shared); `hosts/shared/test/contract.test.js` checks
+that this document and the code stay in sync.
+
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. A change
+that would break a v1 client or host requires a new protocol version.
+
+Contents:
+
+1. Scope and roles
+2. Discovery (mDNS)
+3. Pairing QR code
+4. Transport, peers and authentication
+5. HTTP API
+6. WebSocket transport and message envelopes
+7. Hello, capabilities and catalogs
+8. Data objects
+9. Commands
+10. Events
+11. Reconnect and snapshot rules
+12. Host adapter contract (`hosts/shared`)
+13. Conformance checklist
+14. Versioning
+
+---
+
+## 1. Scope and roles
+
+- A **host** runs on a computer on the local network and exposes one harness
+  (`dsh` or `pi` in v1) through this protocol. The host is built with
+  `hosts/shared` plus a harness adapter (`hosts/dsh`, `hosts/pi`).
+- A **client** is the AgentLAN Android app, or a loopback-only desktop page
+  served by a host. Clients keep a flat list of named connections; each
+  connection is one host address and port.
+- **Harness identifiers** are lowercase `[a-z0-9][a-z0-9-]{0,31}`, for example
+  `dsh` and `pi`. A v1 client that does not know a harness MUST show a clear
+  "not supported yet" message instead of attempting to chat. Harness identity
+  never changes the wire format.
+- **LAN only.** Hosts and clients talk only on the local network. There is no
+  cloud, relay, tunnel or public endpoint. Hosts enforce a private-LAN peer
+  guard (section 4).
+- **Plain HTTP/1.1** is used in v1. There is no TLS on the LAN link; the PIN and
+  session cookie are protected by the private-LAN peer guard and the session
+  design, not by transport encryption. Hosts MUST NOT expose a public
+  interface.
+
+Default ports: DSH host `3083`, Pi host `7691`.
+
+---
+
+## 2. Discovery (mDNS)
+
+A host advertises itself with a minimal multicast DNS responder:
+
+- **Service type:** `_agentlan._tcp` (full name `_agentlan._tcp.local`).
+- **Instance name:** `<name>._agentlan._tcp.local`, where `<name>` is the
+  display name with `.` replaced by `-`, control characters removed and at most
+  63 UTF-8 bytes.
+- **SRV:** target `<host-label>.local`, port = the host HTTP/WebSocket port.
+- **A records:** private IPv4 LAN addresses detected on the machine (or
+  configured explicitly). Hosts SHOULD NOT advertise non-private addresses.
+- **TXT records** (all three keys are required):
+  - `version=1` - protocol version
+  - `harness=<harness id>` - for example `harness=dsh` or `harness=pi`
+  - `name=<display name>` - the name shown in the client connection list
+- TTL is 120 seconds. A host announces on startup and sends a goodbye (TTL 0)
+  on shutdown.
+- The responder answers PTR queries for `_agentlan._tcp.local` and SRV, TXT, A
+  and ANY queries for its instance and target names. Legacy unicast queries
+  (source port other than 5353) are answered directly to the querier.
+
+Discovery only yields a host and port. A client MUST fetch `GET /agentlan/v1/info`
+to confirm the harness and display name before creating a connection; TXT
+values are a discovery hint. Clients MUST reject non-private addresses returned
+by discovery.
+
+Connections can also be added manually (LAN address, port, PIN) or by scanning
+a pairing QR code (section 3).
+
+---
+
+## 3. Pairing QR code
+
+Hosts that show a pairing page (DSH loopback page, Pi desktop page) MAY offer a
+QR code whose payload is a pairing URI:
+
+```
+agentlan://pair?v=1&host=192.168.0.15&port=3083&pin=123456&harness=dsh&name=Desk%20DSH
+```
+
+- `v` is required and MUST be `1`.
+- `host` is required: an IPv4 address, an IPv6 address in brackets, or a LAN
+  hostname (`[A-Za-z0-9._:[\]-]{1,253}`).
+- `port` is required and numeric, 1-65535.
+- `pin` is required and exactly six digits. Leading zeros are significant.
+- `harness` is required and matches the harness identifier pattern. Unknown
+  harnesses are valid on the wire; the client shows "not supported yet".
+- `name` is optional, trimmed and at most 128 characters.
+
+The host field is percent-encoded by `URLSearchParams` and decoded by the
+client. Clients apply their own private-LAN address policy to `host` before
+connecting. A client that cannot parse a pairing URI rejects it without
+creating a connection.
+
+---
+
+## 4. Transport, peers and authentication
+
+### 4.1 Private-LAN peer guard
+
+Hosts accept TCP peers only when the remote IP address is one of:
+
+- IPv4 private: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
+- IPv4 link-local: `169.254.0.0/16`
+- IPv6 unique local: `fc00::/7`
+- IPv6 link-local: `fe80::/10`
+- Loopback (`127.0.0.0/8`, `::1`), accepted by default for the desktop client,
+  the loopback pairing page and local tests; a host MAY disable loopback peers.
+- IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are unwrapped before checking.
+
+Rejected: public addresses, carrier-grade NAT `100.64.0.0/10` (including
+Tailscale-style overlays), multicast, unspecified addresses and anything that
+cannot be parsed.
+
+The guard applies to every HTTP request and every WebSocket upgrade. Rejected
+HTTP requests receive `403` with error code `unauthorized`; rejected upgrades
+receive `403` as a plain HTTP response before the WebSocket handshake.
+
+### 4.2 PIN
+
+- The PIN is a six-character string of digits. Leading zeros are significant;
+  JSON numbers are not accepted for the PIN.
+- The host stores the PIN in a file at
+  `~/.config/agentlan/<harness>/pin` (created with mode `0600` inside a `0700`
+  directory). A host MUST NOT loosen those permissions; an existing loose
+  permission is tightened on load; a file that does not contain a six-digit PIN
+  is rejected.
+- The host creates a random PIN on first run and prints it to the console and
+  the loopback pairing page. `POST /agentlan/v1/login` compares the submitted
+  PIN in constant time.
+- The PIN is never logged and never appears in `hello`, `/info`, events or
+  error messages. A host MAY rotate the PIN file while stopped.
+
+### 4.3 Login, cookies and sessions
+
+- The session cookie is named `agentlan_session`.
+- `POST /agentlan/v1/login` with `{"pin":"123456"}` returns `200` and a
+  `Set-Cookie` header:
+  `agentlan_session=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=<seconds>`.
+- The token is an opaque random value (32 random bytes, base64url). Sessions
+  live in host memory. They have a sliding expiry (default 30 days; refreshed
+  on each authenticated use) and are lost when the host restarts. Clients store
+  the PIN in Android Keystore-backed storage and re-login when a request returns
+  `401 unauthorized`.
+- All endpoints except `GET /agentlan/v1/info` and `POST /agentlan/v1/login`
+  require the session cookie. The WebSocket upgrade requires the session
+  cookie in the `Cookie` header; credentials MUST NOT be put in URLs.
+- `POST /agentlan/v1/logout` revokes the session and clears the cookie.
+- Multiple sessions (multiple devices) are allowed and independent.
+
+### 4.4 Rate limiting
+
+- **Login failures:** per peer IP, default 5 failed attempts within 60 seconds
+  lock the IP for 30 seconds. While locked the host responds `429` with code
+  `unauthorized`, `Retry-After` (seconds), and `data.retryAfterMs`. Malformed
+  PIN strings count as failures. A successful login clears the failure history
+  for that IP. Other IPs are unaffected.
+- **General requests:** per peer IP, default 300 HTTP requests/upgrades within
+  60 seconds, then `429` with code `unauthorized`, `Retry-After`, and
+  `data.retryAfterMs`.
+- **WebSocket commands:** not individually rate limited. Each connection may
+  queue at most 64 pending commands; further commands receive `busy`.
+- Limits are configurable in the host server and SHOULD NOT be disabled on a
+  shared LAN.
+
+### 4.5 Logging
+
+Hosts MUST NOT write PIN values, session cookie tokens or uploaded file
+contents to logs. Shared logging helpers redact known secrets and credential
+patterns. Do not log request bodies, `Cookie`/`Set-Cookie` headers or query
+strings containing secrets.
+
+---
+
+## 5. HTTP API
+
+All HTTP responses are JSON with `Content-Type: application/json; charset=utf-8`,
+`Cache-Control: no-store` and an accurate `Content-Length`. Successful
+responses use the documented object shape; failures use:
+
+```json
+{ "type": "error", "code": "bad-request", "message": "Human readable detail.", "data": { } }
+```
+
+`data` is optional and only present when documented or useful. Error codes are
+frozen (section 5.1). The response status follows the table below unless a
+specific endpoint says otherwise.
+
+| Error code | Meaning | Default HTTP status |
+| --- | --- | --- |
+| `unauthorized` | Missing/invalid session, wrong PIN, rate limited, or non-LAN peer | 401 (403 for peer guard and disabled capability, 429 for rate limits) |
+| `not-supported` | The harness does not support this feature yet | 403 |
+| `not-found` | Unknown session, interaction, folder or endpoint | 404 |
+| `busy` | The session is already running; prompt/queue/steer is not allowed | 409 |
+| `bad-request` | Malformed JSON/multipart, invalid parameters, unknown command, or an unexpected host failure (`Internal host error.`) | 400 |
+| `interaction-closed` | The interaction was already answered, expired or cancelled | 409 |
+| `workspace-invalid` | Workspace/folder is outside allowed roots or is not a directory | 400 |
+| `upload-failed` | Upload storage failure or size/count limit | 400 (413 for size/count limits) |
+
+Hosts MUST NOT emit error codes outside this list. Unknown paths return `404`
+with code `not-found`; wrong HTTP methods return `405` with code `bad-request`
+and an `Allow` header.
+
+### 5.1 `GET /agentlan/v1/info`
+
+Unauthenticated, peer guarded, rate limited. This is how a client detects the
+harness behind a discovered or manually entered address.
+
+```json
+{
+  "protocol": 1,
+  "harness": "dsh",
+  "name": "Desk DSH",
+  "version": "0.1.0",
+  "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": false },
+  "auth": { "cookie": "agentlan_session", "pinLength": 6 },
+  "endpoints": {
+    "info": "/agentlan/v1/info",
+    "login": "/agentlan/v1/login",
+    "logout": "/agentlan/v1/logout",
+    "upload": "/agentlan/v1/upload",
+    "ws": "/agentlan/v1/ws"
+  },
+  "upload": { "maxFileBytes": 26214400, "maxFiles": 4 }
+}
+```
+
+`capabilities` always contains every capability key from section 7 (booleans).
+The response contains no secrets and no session data. Clients MUST ignore
+unknown fields.
+
+### 5.2 `POST /agentlan/v1/login`
+
+Request body: `{"pin":"123456"}` (JSON, at most 8 KiB).
+
+- `200` on success:
+  - `Set-Cookie: agentlan_session=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=<seconds>`
+  - body: `{"ok":true,"protocol":1,"harness":"dsh","name":"Desk DSH","version":"0.1.0","expiresAt":1800000000000}`
+- `400 bad-request`: body is not JSON, is not an object, or `pin` is not a
+  string.
+- `401 unauthorized`: wrong PIN. `data.remainingAttempts` is included while the
+  IP is not locked.
+- `429 unauthorized`: the IP is locked out. `Retry-After` header and
+  `data.retryAfterMs` are included; `data.remainingAttempts` is `0`.
+- `413 bad-request`: body larger than 8 KiB.
+
+### 5.3 `POST /agentlan/v1/logout`
+
+Requires the session cookie. Revokes the token, clears the cookie with
+`Max-Age=0` and returns `200 {"ok":true}`. Without a valid cookie it returns
+`401 unauthorized`.
+
+### 5.4 `POST /agentlan/v1/upload`
+
+Authenticated multipart upload for images and files.
+
+- Requires the session cookie (`401 unauthorized` otherwise).
+- `Content-Type: multipart/form-data; boundary=...`.
+- Form fields:
+  - `sessionId` (required): the session the upload belongs to. Clients create
+    a session first, then upload, then reference the upload in
+    `session.prompt`.
+  - other fields are passed to the host adapter and ignored by the protocol.
+- File parts: one or more parts with a `filename`; the part field name is
+  ignored (clients normally use `file`). An empty `filename` is skipped.
+- Kind is derived from the part MIME type: `image/*` is `image`, everything
+  else is `file`. Hosts MUST reject uploads whose kind is disabled in
+  `capabilities` (`403 not-supported`, for example
+  `Not supported yet: image attachments.`).
+- Defaults: at most 4 files, at most 25 MiB per file (26214400 bytes), total
+  request at most the per-file limit times the file limit plus 1 MiB. Limits
+  are advertised in `/info.upload`.
+- Response `200`:
+
+```json
+{
+  "attachments": [
+    { "id": "up_3Qx8Zk2...", "name": "photo.jpg", "mime": "image/jpeg", "size": 12345, "kind": "image", "sha256": "..." },
+    { "id": "up_9Ab1...", "name": "report.pdf", "mime": "application/pdf", "size": 2048, "kind": "file", "workspacePath": ".agentlan/uploads/s1/up_9Ab1-report.pdf" }
+  ]
+}
+```
+
+  `id` is the upload reference used in `session.prompt` (`attachments[].uploadId`).
+  `name` is the original filename for display. `workspacePath`, when present,
+  is the host-relative path where the file was stored inside the session's
+  workspace (Pi general files). `sha256` may be present.
+- Hosts sanitize filenames, store uploads under the session and MUST NOT serve
+  them back over HTTP in v1. On Pi, general files are stored in a host-managed
+  folder inside the chosen workspace and the path reference is given to the
+  model.
+- Errors:
+  - `400 bad-request`: malformed multipart, missing/empty `sessionId`, or no
+    files.
+  - `403 not-supported`: kind disabled by capability, or the host has no
+    upload handler.
+  - `413 upload-failed`: too many files, file too large, or request too large.
+  - `400 workspace-invalid` / `404 not-found`: propagated from the host when
+    the session/workspace cannot accept uploads.
+  - `500 upload-failed` (`Upload failed.`): unexpected host failure.
+
+### 5.5 Host HTTP extension
+
+A host adapter MAY handle HTTP paths outside `/agentlan/v1/` through
+`adapter.handleHttp`. This is how the DSH loopback pairing page and the Pi
+desktop page are served. These paths are not part of the wire contract, but
+they MUST enforce their own access policy (for example loopback-only) and MUST
+NOT expose the PIN to non-loopback peers. Unhandled paths fall through to
+`404 not-found`.
+
+---
+
+## 6. WebSocket transport and message envelopes
+
+### 6.1 Connection
+
+- Endpoint: `GET /agentlan/v1/ws` with a WebSocket upgrade.
+- Before the `101` handshake the host checks, in order: endpoint path, private
+  LAN peer, rate limit, session cookie. Failures are plain HTTP JSON errors
+  (`404 not-found`, `403/401/429 unauthorized`). An invalid or missing cookie
+  gets `401 unauthorized`; never `101`.
+- `Sec-WebSocket-Version` must be `13` (`426 bad-request` otherwise). No
+  subprotocols or extensions are negotiated.
+- RFC 6455: client frames MUST be masked; only text frames are supported
+  (binary frames close with `1003`); fragmentation is supported; invalid UTF-8
+  closes with `1007`; messages larger than 1 MiB close with `1009`; protocol
+  violations close with `1002`.
+- The host sends WebSocket ping frames (default every 30 seconds) and closes
+  connections that do not answer pong. Clients rely on protocol-level ping/pong
+  (OkHttp handles this automatically). On shutdown the host closes connections
+  with code `1001`.
+- Immediately after the handshake the host sends exactly one `hello` message
+  before any result, error or event.
+
+### 6.2 JSON Lines
+
+Each WebSocket text frame carries JSON Lines: one or more JSON objects
+separated by newlines. The host sends exactly one compact JSON object per text
+frame (no trailing newline). A client frame MAY contain several command lines;
+they are processed in order. Blank lines are ignored. A frame that is not
+valid JSON, or a JSON value that is not an object, produces an `error` message
+with `scope: "connection"` and no `id`; the connection stays open.
+
+### 6.3 Envelopes
+
+Client to host:
+
+```json
+{ "type": "command", "id": "c17", "command": "sessions.list", "params": { "filter": "active" } }
+```
+
+- `id`: string of 1-64 printable ASCII characters (`0x21-0x7e`, no spaces),
+  unique among in-flight commands on the connection.
+- `command`: one of the names in section 9.
+- `params`: object; may be omitted or null, treated as `{}`. Unknown fields are
+  ignored. Parameters are validated by the host before the adapter runs.
+
+Host to client:
+
+```json
+{ "type": "result", "id": "c17", "data": { "sessions": [] } }
+```
+
+- `result` always means success and carries `data`.
+- `error` reports failure. When `id` is present it is the reply to that
+  command. When `id` is absent it is an unsolicited event:
+
+```json
+{ "type": "error", "id": "c18", "code": "busy", "message": "The chat is already working." }
+{ "type": "error", "code": "bad-request", "message": "Malformed JSON.", "scope": "connection" }
+```
+
+  `scope` is one of `command` (implied when `id` is present), `connection`,
+  `session` or `alerts`. `data` is optional. Error codes are the frozen list in
+  section 5; unexpected adapter failures are reported as `bad-request` with
+  `Internal host error.`.
+- Capability gating happens before parameter validation. A disabled feature
+  always returns `not-supported` with a message of the form
+  `Not supported yet: <label>.` (for example `Not supported yet: archiving chats.`).
+  A command with no adapter handler also returns `not-supported`.
+- Unknown command names return `bad-request` (`Unknown command: <name>`).
+- Commands are validated and executed sequentially per connection in arrival
+  order; different connections run concurrently. A host may publish events
+  while a command is executing, so events can arrive before that command's
+  result. Clients MUST tolerate events for a session before its
+  `sessions.open` result.
+- Events are host to client messages whose `type` is one of `session`,
+  `transcript`, `assistant`, `thinking`, `tool`, `run`, `delivery`,
+  `interaction` (section 10), or unsolicited `error`.
+
+---
+
+## 7. Hello, capabilities and catalogs
+
+The first message on every WebSocket connection:
+
+```json
+{
+  "type": "hello",
+  "protocol": 1,
+  "harness": "dsh",
+  "name": "Desk DSH",
+  "version": "0.1.0",
+  "serverTime": 1800000000000,
+  "capabilities": { "rename": true, "pin": true, "archive": true },
+  "models": [
+    { "id": "deepseek-flash", "label": "DeepSeek Flash", "provider": "deepseek", "supportsVision": false, "supportsThinking": true }
+  ],
+  "thinking": [
+    { "id": "low", "label": "Low" },
+    { "id": "high", "label": "High" }
+  ],
+  "defaultModel": "deepseek-flash",
+  "defaultThinking": "low"
+}
+```
+
+- `protocol` is `1`. A client that does not support the protocol MUST show a
+  clear "not supported yet" message and close the connection.
+- `harness` identifies the adapter. `name` and `version` are display values.
+  `serverTime` is the host clock in milliseconds since the Unix epoch.
+- `capabilities` contains every key below as a boolean. Missing keys are
+  treated as `false`; unknown keys are ignored.
+- `models` and `thinking` are the picker catalogs. Each model has `id`,
+  `label` and optional `provider`, `supportsVision`, `supportsThinking`. Each
+  thinking level has `id` and `label`. `defaultModel`/`defaultThinking` are
+  optional. A session summary reports the current `model` and `thinking`.
+  Catalogs are refreshed by reconnecting.
+- The app gates every UI affordance on capability flags, never on the harness
+  name.
+
+| Capability | Meaning | v1 notes |
+| --- | --- | --- |
+| `rename` | `sessions.rename` supported | DSH and Pi advertise `true` |
+| `delete` | `sessions.delete` supported | Pi advertises `true`; DSH helper with DSH 0.2.1-rc.2 advertises `false` (DSH offers archiving, not permanent deletion). Clients MUST hide Delete unless the connection advertises `delete`. |
+| `pin` | `sessions.pin` supported | DSH `true`, Pi `false` |
+| `archive` | `sessions.archive` supported | DSH `true`, Pi `false` |
+| `search` | `sessions.search` (titles and message text) | DSH and Pi `true` |
+| `create` | `sessions.create` supported | DSH and Pi `true` |
+| `browse` | `workspace.browse` supported | DSH and Pi `true` |
+| `modelPicker` | `session.setModel` supported and `models` non-empty | DSH and Pi `true` |
+| `thinkingPicker` | `session.setThinking` supported and `thinking` non-empty | DSH and Pi `true` |
+| `images` | Image uploads and image prompt attachments | DSH and Pi `true` |
+| `files` | General file uploads | DSH and Pi `true` |
+| `editMessage` | `session.prompt` with `editOf` | Only where the host can honor edits (v1: DSH helper `false`, Pi `false`) |
+| `retryMessage` | `session.prompt` with `retryOf` | Only where the host can honor retries (v1: DSH helper `false`, Pi `false`) |
+| `stop` | `session.stop` supported | DSH and Pi `true` |
+| `interactions` | `interactions.answer` and interaction events | DSH and Pi `true` |
+| `alerts` | `alerts.watch` supported | DSH and Pi `true` |
+| `deliveryTicks` | Host emits `delivery` events with `sent`/`read` phases | Pi `true`, DSH `false` |
+| `liveFollow` | Live-follow events for opened sessions | DSH and Pi `true` |
+
+Each connection offers only the actions its host advertises through
+capabilities: clients MUST hide an action whose capability is `false` and MUST
+NOT derive chat actions from the harness name. In v1, Delete is shown for a Pi
+connection (`delete: true`) and hidden for a DSH connection (`delete: false`,
+where archive hides the chat). Future harnesses, or future DSH versions whose
+helper advertises `delete: true`, get the action when their host advertises it.
+
+Command to capability mapping (a command with no capability is always
+available when its handler exists):
+
+| Command | Required capability |
+| --- | --- |
+| `sessions.list` | none |
+| `sessions.search` | `search` |
+| `sessions.create` | `create` |
+| `sessions.open` | none |
+| `sessions.rename` | `rename` |
+| `sessions.delete` | `delete` |
+| `sessions.archive` | `archive` |
+| `sessions.pin` | `pin` |
+| `session.prompt` | none (plus `editMessage` for `editOf`, `retryMessage` for `retryOf`) |
+| `session.stop` | `stop` |
+| `session.setModel` | `modelPicker` |
+| `session.setThinking` | `thinkingPicker` |
+| `workspace.list` | none |
+| `workspace.browse` | `browse` |
+| `interactions.answer` | `interactions` |
+| `alerts.watch` | `alerts` |
+
+---
+
+## 8. Data objects
+
+### 8.1 Workspace
+
+```json
+{ "id": "/home/me/projects/site", "name": "site", "path": "/home/me/projects/site", "known": true, "exists": true }
+```
+
+- `id` is the absolute folder path and is what `sessions.create` accepts as
+  `workspaceId`. `path` is the same value (kept for display code). `name` is
+  the folder name. `known` marks a host-curated workspace (recent or project
+  list); `exists` is optional.
+
+### 8.2 SessionSummary
+
+```json
+{
+  "id": "s_01HX...",
+  "title": "Fix login bug",
+  "workspaceId": "/home/me/projects/site",
+  "workspaceName": "site",
+  "createdAt": 1800000000000,
+  "updatedAt": 1800000100000,
+  "pinned": false,
+  "archived": false,
+  "running": false,
+  "pendingInteractions": 0,
+  "preview": "Last message preview",
+  "model": "deepseek-flash",
+  "thinking": "low"
+}
+```
+
+- `id`, `title`, `createdAt`, `updatedAt` are required. `title` may be empty
+  for an untitled chat. `workspaceId`/`workspaceName` may be `null`.
+- `pinned`, `archived`, `running` default to `false`; `pendingInteractions` is
+  the number of pending interactions (0 when none). `preview`, `model`,
+  `thinking` are optional.
+
+### 8.3 Attachment
+
+```json
+{ "id": "up_...", "name": "photo.jpg", "mime": "image/jpeg", "size": 12345, "kind": "image", "sha256": "...", "workspacePath": ".agentlan/uploads/s1/up_...-photo.jpg" }
+```
+
+`kind` is `image` or `file`; `sha256` and `workspacePath` are optional.
+
+### 8.4 TranscriptItem
+
+```json
+{
+  "id": "m_2",
+  "role": "assistant",
+  "kind": "tool",
+  "text": "output so far",
+  "createdAt": 1800000000000,
+  "updatedAt": 1800000000100,
+  "status": "streaming",
+  "runId": "r_1",
+  "model": "deepseek-flash",
+  "attachments": [],
+  "tool": { "callId": "call_1", "name": "bash", "input": { "cmd": "ls" }, "output": "file.txt", "status": "running" },
+  "delivery": { "sentAt": 1800000000000, "readAt": 1800000000500 },
+  "editOf": "m_1",
+  "meta": {}
+}
+```
+
+- `role`: `user`, `assistant` or `system`.
+- `kind`: `message`, `thinking`, `tool`, `notice` or `error`.
+- `text`: message body (assistant prose is Markdown), thinking text, tool
+  output/summary, or notice/error text.
+- `status`: `streaming`, `complete`, `failed` or `stopped` (optional; absent
+  means complete). Streaming items appear in `sessions.open` transcripts with
+  their current text.
+- `tool`: present when `kind` is `tool`: `name` required; `callId`, `input`,
+  `output` optional; `status` is `running`, `completed` or `error`.
+- `delivery`: present on user messages when the host knows delivery state:
+  `sentAt`, `readAt`, `failedAt`, `error` (all optional epoch milliseconds /
+  string).
+- `attachments`: present on user messages that carry uploads.
+- `editOf`: id of the user message this message replaces (an edit).
+- `retryOf`: id of the assistant message this message regenerates (a retry).
+- `meta`: optional host-specific object; clients ignore unknown content.
+- `id` is stable within a session. Transcript ordering is by `createdAt` then
+  array order.
+
+### 8.5 Run state
+
+`activeRun` in `sessions.open` is `{ "runId": "r_1", "startedAt": 1800000000000 }`
+or `null`. Run lifecycle details are delivered with `run` events (section 10).
+
+### 8.6 Interaction
+
+```json
+{
+  "id": "i_7",
+  "kind": "confirm",
+  "title": "Run command",
+  "prompt": "Allow bash to run `rm -rf build`?",
+  "detail": "optional longer content",
+  "options": [
+    { "id": "yes", "label": "Allow", "description": "optional" },
+    { "id": "no", "label": "Deny" }
+  ],
+  "createdAt": 1800000000000,
+  "expiresAt": 1800000060000,
+  "status": "pending"
+}
+```
+
+- `kind` is one of `confirm`, `choice`, `text`, `editor`, `questions`.
+- `confirm`: two options; first is affirmative, second is negative. When
+  `options` is omitted the host normalizes them to
+  `[{id:"yes",label:"Yes"},{id:"no",label:"No"}]`.
+- `choice`: at least two `options` (`id`, `label`, optional `description`).
+- `text`: free text; `defaultValue` optional; `allowEmpty` defaults to false.
+- `editor`: multi-line content; `defaultValue` carries the initial content,
+  `detail` may describe it; empty is allowed only with `allowEmpty: true`.
+- `questions`: `questions` holds one or more entries
+  `{ id, prompt, kind, options?, required?, allowEmpty?, defaultValue? }` where
+  the nested `kind` is `confirm`, `choice`, `text` or `editor`. `required`
+  defaults to true. Nested `confirm` defaults to yes/no options; nested
+  `choice` requires options.
+- `title`, `detail`, `expiresAt` are optional. `status` is `pending`,
+  `answered`, `expired` or `cancelled`.
+- `resolution` is present once settled:
+  `{ "status": "answered" | "expired" | "cancelled", "answer"?: Answer, "answeredAt"?: 1800000001000, "answeredBy"?: "device label" }`.
+- **Answer** shape:
+
+```json
+{ "optionId": "yes" }
+{ "text": "free form" }
+{ "answers": [ { "questionId": "q1", "optionId": "yes" }, { "questionId": "q2", "text": "note" } ] }
+```
+
+  For `confirm`/`choice` an `optionId` from `options` is required. For
+  `text`/`editor` a `text` string is required (`allowEmpty` controls empty
+  input). For `questions`, `answers` entries carry `questionId` plus
+  `optionId` or `text`; every required question needs an answer and optional
+  questions may be omitted. The shared helper `validateInteractionAnswer`
+  enforces these rules; hosts MUST call it before accepting an answer.
+  The shared `InteractionStore` wraps validation with the pending/settled
+  lifecycle (first accepted answer wins, later answers get
+  `interaction-closed`, timeouts and cancellation cannot overwrite an answer);
+  hosts SHOULD use it or reproduce the same rules.
+
+---
+
+## 9. Commands
+
+General rules: capability gate first (`not-supported`), then parameter
+validation (`bad-request`), then the adapter handler. Session ids are
+host-opaque strings. `not-found` is returned when a session/interaction does
+not exist. Unknown extra params are ignored.
+
+| Command | Params | Result `data` |
+| --- | --- | --- |
+| `sessions.list` | `filter?`, `limit?`, `cursor?` | `{ sessions, nextCursor? }` |
+| `sessions.search` | `query`, `limit?` | `{ results }` |
+| `sessions.create` | `workspaceId`, `title?`, `model?`, `thinking?` | `{ session }` |
+| `sessions.open` | `sessionId` | `{ session, transcript, pendingInteractions, activeRun }` |
+| `sessions.rename` | `sessionId`, `title` | `{ session }` |
+| `sessions.delete` | `sessionId` | `{ sessionId, deleted }` |
+| `sessions.archive` | `sessionId`, `archived` | `{ session }` |
+| `sessions.pin` | `sessionId`, `pinned` | `{ session }` |
+| `session.prompt` | `sessionId`, `text?`, `attachments?`, `editOf?`, `retryOf?` | `{ sessionId, runId, userItemId }` |
+| `session.stop` | `sessionId` | `{ sessionId, stopped, runId? }` |
+| `session.setModel` | `sessionId`, `model` | `{ session }` |
+| `session.setThinking` | `sessionId`, `thinking` | `{ session }` |
+| `workspace.list` | none | `{ workspaces }` |
+| `workspace.browse` | `path?` | `{ path, parent, entries, truncated? }` |
+| `interactions.answer` | `sessionId`, `interactionId`, `answer` | `{ sessionId, interactionId, status, answer }` |
+| `alerts.watch` | `enabled?` | `{ watching, pending, activeRuns }` |
+
+### 9.1 `sessions.list`
+
+- Params: `filter` in `all`, `active`, `archived`, `pinned` (default
+  `active`); `limit` integer 1-500 optional; `cursor` string optional.
+- Semantics: `active` excludes archived sessions, `all` returns everything,
+  `archived` returns only archived sessions, `pinned` returns only pinned
+  sessions. Hosts return sessions ordered by `updatedAt` descending and MAY
+  paginate with `nextCursor`.
+- Result: `{ "sessions": [SessionSummary...], "nextCursor"?: "..." }`.
+
+### 9.2 `sessions.search`
+
+- Params: `query` (trimmed, 1-512 characters), optional `limit` 1-100.
+- Searches session titles and message text. Result:
+  `{ "results": [ { "session": SessionSummary, "match": "title" | "content", "snippet": "short excerpt" } ] }`.
+  At most one result per session; order best match first.
+
+### 9.3 `sessions.create`
+
+- Params: `workspaceId` (required; an existing folder inside the host's
+  allowed workspace roots, normally from `workspace.list` or
+  `workspace.browse`), optional `title`, `model`, `thinking`.
+- Always creates a new chat in a chosen workspace. There is no implicit
+  default workspace in v1: the app asks for a workspace before creating a
+  chat.
+- Result: `{ "session": SessionSummary }`.
+- Errors: `workspace-invalid` (outside roots / not a folder), `not-found`
+  (folder missing), `bad-request` (unknown model/thinking id), `not-supported`.
+
+### 9.4 `sessions.open`
+
+- Params: `sessionId` (required).
+- Result:
+
+```json
+{
+  "session": { "id": "s1", "title": "Fix login bug" },
+  "transcript": { "items": [ { "id": "m1", "role": "user", "kind": "message", "text": "Hello", "createdAt": 1 } ] },
+  "pendingInteractions": [],
+  "activeRun": null
+}
+```
+
+- `transcript.items` is the normalized, complete history the host knows for
+  the session, including any in-progress streaming items with their current
+  text and status `streaming`. It does not include delivery ticks the host
+  cannot reconstruct. `pendingInteractions` lists unanswered interactions for
+  the session; `activeRun` is `{ runId, startedAt }` or `null`.
+- A successful open also subscribes the connection to live events for that
+  session (section 10). The subscription ends when the connection closes or
+  the session is deleted. Multiple sessions may be open on one connection.
+- Errors: `not-found`.
+
+### 9.5 `sessions.rename`
+
+- Params: `sessionId`, `title` (trimmed, 1-512 characters).
+- Result: `{ "session": SessionSummary }` with the new title.
+- Hosts MUST broadcast a `session` event with `action: "updated"` to every
+  connection that has the session open (including the caller). The shared
+  server does this after the handler returns a valid `session`.
+- Errors: `not-found`, `not-supported`.
+
+### 9.6 `sessions.delete`
+
+- Params: `sessionId`.
+- Result: `{ "sessionId": "s1", "deleted": true }`.
+- Hosts MUST broadcast `{ "type": "session", "action": "deleted", "sessionId" }`
+  to connections with the session open and drop their subscriptions. Further
+  published events for the deleted session are not delivered.
+- Capability gating: clients send this command only when the connection's host
+  advertises `delete: true`. Pi advertises `delete: true`; the DSH helper with
+  DSH 0.2.1-rc.2 advertises `delete: false` and returns `not-supported`:
+  `Not supported yet: deleting chats.` (DSH host services expose archiving,
+  not permanent deletion; `sessions.archive` hides a chat instead).
+- Errors: `not-found`, `not-supported`.
+
+### 9.7 `sessions.archive`
+
+- Params: `sessionId`, `archived` (boolean).
+- Result: `{ "session": SessionSummary }`; broadcasts `session` updated.
+- DSH supports archiving; Pi advertises `archive: false` and the command
+  returns `not-supported`: `Not supported yet: archiving chats.`
+- Errors: `not-found`, `not-supported`.
+
+### 9.8 `sessions.pin`
+
+- Params: `sessionId`, `pinned` (boolean).
+- Result: `{ "session": SessionSummary }`; broadcasts `session` updated.
+- DSH supports pinning; Pi advertises `pin: false` and returns `not-supported`:
+  `Not supported yet: pinning chats.`
+- Errors: `not-found`, `not-supported`.
+
+### 9.9 `session.prompt`
+
+- Params: `sessionId` (required), `text` (string, at most 200000 characters,
+  optional when `attachments` is non-empty), `attachments` (array of up to 8
+  `{ "uploadId": "..." }` from `/upload`), `editOf` (id of a user message to
+  replace), `retryOf` (id of an assistant message to regenerate).
+- Rules:
+  - Without `retryOf`, at least one of non-empty `text` (after trim) or
+    `attachments` is required.
+  - `editOf` and `retryOf` are mutually exclusive. `editOf` requires
+    `capabilities.editMessage`; `retryOf` requires `capabilities.retryMessage`.
+    When disabled the host returns `not-supported` (for example
+    `Not supported yet: editing messages.`).
+  - `retryOf` accepts no text and no attachments; the host regenerates the
+    response for that message.
+  - If a run is already active for the session the host MUST reject the
+    prompt with `busy` (`The chat is already working.`). There is no queue and
+    no steer in v1: the user stops the run before sending again.
+  - Unknown, foreign or expired attachment ids return `bad-request`.
+- Result: `{ "sessionId": "s1", "runId": "r1", "userItemId": "u1" }`. The host
+  creates the user item (with attachments/delivery state as applicable) and
+  publishes run, item and delivery events. `runId` identifies the new run;
+  `userItemId` identifies the user message item for delivery ticks.
+- Errors: `busy`, `not-found`, `bad-request`, `not-supported`.
+
+### 9.10 `session.stop`
+
+- Params: `sessionId`.
+- Result: `{ "sessionId": "s1", "stopped": true, "runId": "r1" }` while a run
+  was active, or `{ "sessionId": "s1", "stopped": false }` when nothing was
+  running. Stop is idempotent and MUST NOT return `busy`.
+- The host stops the run, marks the assistant item `stopped`, and publishes a
+  terminal `run` event with status `stopped`.
+- Errors: `not-found`, `not-supported`.
+
+### 9.11 `session.setModel`
+
+- Params: `sessionId`, `model` (id from `hello.models`).
+- Result: `{ "session": SessionSummary }` with the updated `model`.
+- Errors: `not-found`, `bad-request` (unknown model id), `not-supported`.
+
+### 9.12 `session.setThinking`
+
+- Params: `sessionId`, `thinking` (id from `hello.thinking`).
+- Result: `{ "session": SessionSummary }` with the updated `thinking`.
+- Errors: `not-found`, `bad-request`, `not-supported`.
+
+### 9.13 `workspace.list`
+
+- Params: none (an object may be sent and is ignored).
+- Result: `{ "workspaces": [Workspace...] }`: host-curated known workspaces
+  (recent projects/folders) offered for a new chat. Each entry is an existing
+  folder; hosts SHOULD keep the list short and stable.
+
+### 9.14 `workspace.browse`
+
+- Params: `path` optional (absolute path, `~` or `~/...`; omitted starts at
+  the host's home directory or first allowed root).
+- Result:
+
+```json
+{
+  "path": "/home/me/projects",
+  "parent": "/home/me",
+  "entries": [ { "name": "site", "path": "/home/me/projects/site", "isDirectory": true } ]
+}
+```
+
+  - Only folders are listed (the picker chooses a workspace folder); entries
+    are sorted by name. Hidden folders are omitted by default. `truncated` is
+    `true` when the host capped the listing.
+  - `parent` is the parent folder path, or `null` at the top of the allowed
+    roots.
+  - Path boundaries: paths outside the host's allowed roots and symlinks that
+    resolve outside them return `workspace-invalid`; a non-directory returns
+    `workspace-invalid`; a missing path returns `not-found`.
+  - Browsing does not create sessions. The chosen `path` is passed to
+    `sessions.create` as `workspaceId`.
+- Errors: `workspace-invalid`, `not-found`, `not-supported`.
+
+### 9.15 `interactions.answer`
+
+- Params: `sessionId`, `interactionId`, `answer` (section 8.6).
+- Result: `{ "sessionId": "s1", "interactionId": "i7", "status": "answered", "answer": { ... } }`.
+- First accepted answer settles the interaction. Hosts MUST serialize
+  answering so that concurrent clients cannot both win; the loser receives
+  `interaction-closed`. Answering an unknown session or interaction returns
+  `not-found`; an interaction that already has a resolution (answered, expired
+  or cancelled) returns `interaction-closed`.
+- On settlement the host publishes an `interaction` event with
+  `action: "resolved"` carrying the interaction's status and `resolution`
+  (see 10.7). The answer is routed to the underlying harness; any attached
+  client may answer and the desktop UI remains usable.
+- Invalid answers (wrong kind, unknown option, missing required question,
+  empty text when not allowed) return `bad-request`. Hosts MUST validate with
+  `validateInteractionAnswer`.
+- Errors: `not-found`, `interaction-closed`, `bad-request`, `not-supported`.
+
+### 9.16 `alerts.watch`
+
+- Params: `enabled` optional boolean, default `true`.
+- Result:
+
+```json
+{
+  "watching": true,
+  "pending": [
+    { "session": SessionSummary, "interaction": Interaction }
+  ],
+  "activeRuns": [
+    { "session": SessionSummary, "runId": "r_live", "startedAt": 1800000000000 }
+  ]
+}
+```
+
+- `enabled: true` subscribes the connection to alert events for every session
+  on the host (section 10) and returns a snapshot for reconnect resync:
+  currently pending interactions and active runs, each with its session
+  summary. `enabled: false` unsubscribes and returns
+  `{ "watching": false, "pending": [], "activeRuns": [] }`.
+- The foreground service calls `alerts.watch` after every (re)connect so
+  pending approvals/questions and finished runs are not lost while offline.
+- Errors: `not-supported`.
+
+---
+
+## 10. Events
+
+Events are host to client messages with a `type` and a `sessionId` (except
+host-level errors). The shared server routes them:
+
+- **Opened sessions:** a connection receives every event for a session it
+  subscribed to with `sessions.open`, exactly as published by the host.
+- **Alert subscribers:** a connection with `alerts.watch` enabled receives only
+  alert events: every `interaction` event (requested and resolved) and every
+  terminal `run` event (`finished`, `stopped`, `error`), plus unsolicited
+  `error` events. These copies carry a `session` summary (chat title, workspace
+  and flags) so notifications can show connection, chat and event kind. A
+  connection that both opened the session and watches alerts receives the
+  event once.
+- **Non-alert events** (`assistant`, `thinking`, `tool`, `transcript`,
+  `delivery`, non-terminal `run`) are never sent to alert-only connections.
+- **`session` events** are generated by the shared server after successful
+  `sessions.rename`, `sessions.archive`, `sessions.pin` (updated) and
+  `sessions.delete` (deleted) commands, and are sent only to connections that
+  have the session open. They are not sent to alert-only connections.
+
+### 10.1 `session`
+
+```json
+{ "type": "session", "action": "updated", "sessionId": "s1", "session": SessionSummary }
+{ "type": "session", "action": "deleted", "sessionId": "s1" }
+```
+
+Sent when a chat's title, pin or archive state changes or the chat is deleted.
+`updated` carries the full updated summary.
+
+### 10.2 `transcript`
+
+```json
+{ "type": "transcript", "sessionId": "s1", "items": [TranscriptItem...] }
+```
+
+A full replacement snapshot of the session transcript. Hosts publish it when
+history changes outside incremental item events (session resumed, desktop
+rewind, external edit). Clients replace their local list for the session.
+
+### 10.3 `assistant`, `thinking`, `tool`
+
+```json
+{
+  "type": "assistant",
+  "sessionId": "s1",
+  "itemId": "m2",
+  "runId": "r1",
+  "item": TranscriptItem,
+  "delta": "newly appended text",
+  "done": false
+}
+```
+
+- `type` is `assistant`, `thinking` or `tool`.
+- `itemId` identifies the streaming item. `item` is the complete normalized
+  item snapshot at this moment (clients upsert by `itemId`); `item.text` is
+  the accumulated text. `delta` is the chunk appended since the previous event
+  for this item (it may be `""`). `done` is `true` on the final event for the
+  item, whose `item.status` is then `complete`, `failed` or `stopped`.
+- `tool` events carry the tool object inside `item.tool` (`callId`, `name`,
+  `input`, `output`, `status`) and stream output through `item.text`/`delta`.
+- `runId` is optional. Events for one item have monotonically growing text.
+
+### 10.4 `run`
+
+```json
+{ "type": "run", "sessionId": "s1", "runId": "r1", "status": "started", "startedAt": 1800000000000 }
+{ "type": "run", "sessionId": "s1", "runId": "r1", "status": "finished", "endedAt": 1800000009000 }
+{ "type": "run", "sessionId": "s1", "runId": "r2", "status": "error", "error": { "code": "bad-request", "message": "Provider failed." } }
+{ "type": "run", "sessionId": "s1", "runId": "r1", "status": "stopped" }
+```
+
+- `status` is `started`, `finished`, `stopped` or `error`. The terminal statuses
+  are `finished`, `stopped` and `error`; they are alert events.
+- `error` (only for `status: "error"`) holds `{ code, message, data? }` using
+  the frozen error codes.
+- A run starts when `session.prompt` is accepted and ends with a terminal event
+  after all item events for that run are done. `runId` matches the value
+  returned by `session.prompt`.
+
+### 10.5 `delivery`
+
+```json
+{ "type": "delivery", "sessionId": "s1", "itemId": "u1", "runId": "r1", "phase": "sent", "at": 1800000000000 }
+{ "type": "delivery", "sessionId": "s1", "itemId": "u1", "runId": "r1", "phase": "read", "at": 1800000002500 }
+```
+
+- `phase` is `sent`, `read` or `failed`; `at` is the host timestamp in epoch
+  milliseconds; `error` is an optional short message for `failed`.
+- Hosts that advertise `deliveryTicks: true` (Pi in v1) emit Pi tick phases:
+  - `sent` when the engine/provider request starts (prefill start);
+  - `read` when prefill ends and the model starts thinking, calling a tool or
+    answering with text;
+  - neither phase while the model is still loading into memory; a long
+    prefill shows only `sent`.
+  - Ticks never downgrade (a `read` item stays read) and a failed prompt emits
+    `failed`.
+- Hosts with `deliveryTicks: false` (DSH in v1) emit no `delivery` events.
+- Delivery state is live information: after reconnect the host includes
+  `delivery` on user items only when it can reconstruct it. Clients keep the
+  strongest tick state they have seen for an item.
+
+### 10.6 `interaction`
+
+```json
+{ "type": "interaction", "sessionId": "s1", "action": "requested", "interaction": Interaction }
+{ "type": "interaction", "sessionId": "s1", "action": "resolved", "interaction": Interaction }
+```
+
+- `requested`: a new pending approval or question. `interaction.status` is
+  `pending`.
+- `resolved`: the interaction is settled. `interaction.status` is `answered`,
+  `expired` or `cancelled` and `interaction.resolution` carries the answer (if
+  answered), `answeredAt` and optionally `answeredBy`. Timeouts produce
+  `expired`; withdrawal produces `cancelled`.
+- Both actions are alert events. The resolved event is published to every
+  watcher and alert subscriber so pending sheets clear on all devices. An
+  interaction is settled by the first accepted answer; later answers receive
+  `interaction-closed`.
+- Interaction kinds map from the harnesses: DSH approvals and user questions
+  (`confirm`, choice, free text, editor content, question batches) and Pi
+  `extension_ui_request` dialogs (`confirm`, `select`, `input`, `editor`).
+  Plan-review questions are a generic `questions` interaction.
+
+### 10.7 Unsolicited `error`
+
+```json
+{ "type": "error", "code": "upload-failed", "message": "Disk full.", "scope": "session", "sessionId": "s1", "session": SessionSummary }
+{ "type": "error", "code": "busy", "message": "Host overloaded.", "scope": "alerts" }
+```
+
+- `scope: "session"` (with `sessionId`) is delivered to connections that have
+  the session open and to alert subscribers; the copy sent to alert
+  subscribers includes the `session` summary. `scope: "alerts"` (no session)
+  is delivered only to alert subscribers.
+- Error events carry `id`-less errors; command failures use the same `code`
+  set with `id` (section 6.3).
+
+### 10.8 Ordering and reconnect
+
+- Messages on one connection arrive in the order the host wrote them. For one
+  item, text grows monotonically; `run started` precedes item events; the
+  terminal `run` event follows the final `done` item events; `interaction
+  requested` precedes `interaction resolved`; `session deleted` follows the
+  last event for that session.
+- After a reconnect clients MUST resync instead of relying on missed events:
+  `sessions.open` for the visible chat (transcript, pending interactions,
+  active run) and `alerts.watch` for the foreground service (pending
+  interactions and active runs). Snapshots replace the corresponding local
+  cache.
+
+---
+
+## 11. Reconnect and offline semantics
+
+The protocol supports the product's offline rules:
+
+- The last opened transcript is cached on the device and shown read-only while
+  the connection is offline. Drafts remain in the composer; Send is disabled
+  and nothing is auto-sent when the connection returns. Reconnect requires a
+  fresh `hello`; if the cookie has expired the client re-logins with its stored
+  PIN first.
+- Hosts keep no per-client state beyond the current connection: closing the
+  connection drops subscriptions and alert flags. `sessions.open` and
+  `alerts.watch` restore everything the client needs.
+- A host restart invalidates sessions (cookies) and any live runs on that
+  host; the client re-logins and re-opens.
+
+---
+
+## 12. Host adapter contract (`hosts/shared`)
+
+`hosts/shared` implements every transport, auth, validation, gating and
+routing rule in this document. A host adapter imports `createHostServer` (and
+helpers) from `hosts/shared/src/index.js` and provides:
+
+```js
+import { createHostServer, createLogger, createWorkspaceBrowser, defaultPinPath, writeUploadFile, normalizeAttachment } from '../shared/src/index.js';
+
+const host = createHostServer({
+  harness: 'dsh',                 // lowercase harness id
+  name: 'Desk DSH',               // advertised display name
+  version: '0.1.0',
+  port: 3083,                     // default ports: dsh 3083, pi 7691
+  pinFile: defaultPinPath('dsh'), // ~/.config/agentlan/dsh/pin, mode 0600
+  capabilities: { /* all capability flags */ },
+  models: [ /* hello catalog */ ],
+  thinking: [ /* hello catalog */ ],
+  defaultModel: 'deepseek-flash',
+  defaultThinking: 'low',
+  logger: createLogger({ name: 'agentlan:dsh' }),
+  adapter: {
+    sessionsList(params, ctx) {},
+    sessionsSearch(params, ctx) {},
+    sessionsCreate(params, ctx) {},
+    sessionsOpen(params, ctx) {},
+    sessionsRename(params, ctx) {},
+    sessionsDelete(params, ctx) {},
+    sessionsArchive(params, ctx) {},
+    sessionsPin(params, ctx) {},
+    sessionPrompt(params, ctx) {},
+    sessionStop(params, ctx) {},
+    sessionSetModel(params, ctx) {},
+    sessionSetThinking(params, ctx) {},
+    workspaceList(params, ctx) {},
+    workspaceBrowse(params, ctx) {},
+    interactionsAnswer(params, ctx) {},
+    // Optional hooks:
+    alertsSnapshot(ctx) { return { pending: [], activeRuns: [] }; },
+    getSessionSummary(sessionId) { return sessionSummaryOrNull; }, // synchronous
+    async saveUpload({ sessionId, kind, filename, mime, data, fields, ctx }) { /* return Attachment */ },
+    async handleHttp(req, res, url, ctx) { return false; },
+  },
+});
+await host.start();
+```
+
+- The shared server normalizes `capabilities`, gates capabilities, validates
+  params, enforces peer guard, rate limits, cookies, multipart parsing, upload
+  limits, JSONL envelopes, per-connection command ordering, result-shape
+  checks, session subscriptions, alert routing and session event broadcasts.
+- Handlers receive already validated/normalized `params` and `ctx`
+  (`connectionId`, `remoteAddress`, `sessionId`, `server`) and return the
+  documented `data` object, or throw `HostError(code, message, data?)` from the
+  frozen code list. Returned results must match the shapes in section 9;
+  malformed results are reported as `bad-request` (`Internal host error.`).
+- Handlers that need to push live data call `host.publish(sessionId, event)`
+  (events from section 10 except `session` and `error`) or
+  `host.publishError({ code, message, sessionId?, data? })`. The shared server
+  validates events, routes them to opened sessions and alert subscribers, and
+  attaches session summaries for alert copies using `getSessionSummary`.
+- `saveUpload` receives the authenticated session id, kind, sanitized-by-host
+  input filename, MIME type, bytes and form fields, and returns an Attachment.
+  `writeUploadFile` stores bytes as `<directory>/<uploadId>-<sanitized name>`
+  with mode 0600 and returns `{ id, name, mime, kind, size, sha256, localPath,
+  relativePath? }`.
+- `alertsSnapshot` returns pending interactions and active runs for
+  `alerts.watch` snapshots. `getSessionSummary` is synchronous and used to
+  enrich alert copies and `session` events.
+- `InteractionStore` (`hosts/shared/src/interactions.js`) tracks pending
+  approvals/questions: `add(interaction, { sessionId })`,
+  `answer({ sessionId, interactionId, answer, answeredBy? })`,
+  `resolve(interactionId, { status: 'expired' | 'cancelled' })`,
+  `cancelSession(sessionId)`, `pendingInteractions(sessionId)`,
+  `listPending()`. `answer()` throws `not-found` / `interaction-closed` /
+  `bad-request` as specified and returns the settled interaction to publish as
+  a resolved `interaction` event.
+- `createWorkspaceBrowser({ roots, home })` enforces path boundaries and lists
+  folders for `workspace.browse`; `resolveWorkspace` validates a folder for
+  `sessions.create`. Hosts MUST use it (or equivalent checks) so browsing and
+  uploads stay inside allowed roots.
+- DSH: keeps its web UI and adds a helper plugin/host; the loopback pairing
+  page is served through `handleHttp` and restricted to loopback peers.
+- Pi: owns live Pi sessions (one Pi RPC child per live session, multiplexed to
+  all clients), default port 7691, and a loopback-only desktop page using this
+  same protocol. Pi uploads of general files go into a host-managed folder in
+  the selected workspace and are referenced by `workspacePath`.
+
+---
+
+## 13. Conformance checklist
+
+A host or client conforms to v1 when:
+
+- [ ] mDNS advertises `_agentlan._tcp` with TXT `version=1`, `harness`, `name`
+      and answers PTR/SRV/TXT/A queries; goodbye uses TTL 0.
+- [ ] PIN file is mode 0600 in a 0700 directory; PIN is never logged.
+- [ ] Private-LAN peer guard rejects public, CGNAT and unparseable peers on
+      HTTP and WebSocket upgrades.
+- [ ] `/agentlan/v1/info`, `/agentlan/v1/login`, `/agentlan/v1/logout`,
+      `/agentlan/v1/upload`, `/agentlan/v1/ws` behave as specified.
+- [ ] Login failures and general requests are rate limited; lockout and
+      general limits return `429 unauthorized` with `Retry-After`.
+- [ ] WebSocket upgrade requires the session cookie; `hello` is first with
+      protocol, harness, name, version, capabilities, models, thinking.
+- [ ] Every command in section 9 is implemented or returns `not-supported`;
+      every error uses one of the eight frozen codes.
+- [ ] Capability gating precedes parameter validation; disabled features return
+      `Not supported yet: ...` messages.
+- [ ] Opened sessions receive all events; alert subscribers receive only
+      interaction, terminal run and error events with a `session` summary.
+- [ ] Uploads are authenticated multipart uploads with kind, size and count
+      limits; Pi general files land in the workspace.
+- [ ] `sessions.open` and `alerts.watch` snapshots are sufficient for reconnect
+      resync without duplicate prompts or lost resolutions.
+- [ ] Workspace browsing and workspace selection stay inside allowed roots,
+      including symlink checks.
+
+---
+
+## 14. Versioning
+
+- The protocol version is `1`, carried in mDNS TXT `version`, `/info.protocol`,
+  `hello.protocol` and pairing `v`. All four MUST agree.
+- Backward-incompatible changes require protocol version `2`; v1 hosts and
+  clients are frozen to this document.
+- Additive optional fields are allowed within v1: senders may add fields that
+  v1 receivers ignore, and receivers MUST ignore unknown fields.
+- New harness adapters use new `harness` identifiers and the existing
+  capability/command/event set. Clients that do not know the harness show a
+  clear "not supported yet" message; hosts of unknown harnesses still serve
+  `/info`, mDNS and `hello` so the client can identify them.
+- The eight error codes, sixteen commands, eighteen capability keys and event
+  types in this document are frozen for v1.

@@ -1,0 +1,384 @@
+# AgentLAN DSH host (`@agentlan/dsh-host`)
+
+The DSH helper host. It is a **DSH plugin** loaded into the DSH `web` profile:
+inside the `dsh web` process it reads DSH host services (sessions, history,
+prompts, models, workspaces, uploads, approvals and user questions) and exposes
+them to the AgentLAN Android app on the local network using the AgentLAN host
+protocol
+([`docs/host-protocol.md`](../../docs/host-protocol.md)).
+
+The plugin row requires the DSH services mounted by the web profile
+(`sessionController`, `workspaceRegistry`, `agents`, plus the optional
+`sessionQuery`, `sessionTitle`, `fileUploads`, `directoryPickerController` and
+`agentDefaultModel`). It does not start, stop or restart DSH, and it does not
+replace the DSH web UI:
+DSH keeps its web UI and shared sessions, while the phone gets native AgentLAN
+chat on default port **3083**.
+
+## What it advertises
+
+| Capability | Value | Notes |
+| --- | --- | --- |
+| `rename`, `pin`, `archive` | `true` | Uses DSH `sessionController.rename` and `workspaceRegistry` archive/pin. Archive is DSH's "hide" operation. |
+| `delete` | `false` | DSH host services expose no session-deletion seam; `sessions.delete` returns `Not supported yet: deleting chats.` |
+| `search`, `create` | `true` | Session title + message search, new chats in a workspace. DSH full-text search is used when its session-query index is enabled; otherwise message search falls back to a literal event scan (see "Search and folder browse fallbacks"). |
+| `browse` | `true` | Folder browse inside allowed roots. Uses DSH `directoryPickerController.list` when the composed picker serves `browse`; when it serves `native`, a host-side bounds-safe browser over `roots` is used (see "Search and folder browse fallbacks"). |
+| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog; thinking levels come from the models' reasoning efforts. |
+| `images`, `files` | `true` when the DSH services exist | Images become DSH image prompt parts; general files become DSH upload receipts. |
+| `editMessage`, `retryMessage` | `false` | Not exposed by the DSH host controller. |
+| `stop`, `alerts`, `liveFollow` | `true` | Stop cancels the active DSH turn; alert subscribers get run finished/stopped/error events. |
+| `interactions` | `true` | DSH approvals become `confirm` interactions; DSH user questions become `choice`, text, editor or question batches (plan review is a generic question batch). Any attached client can answer; the first accepted answer settles the interaction. |
+| `deliveryTicks` | `false` | Pi-only ticks (Sent/Read). |
+
+Other DSH-specific behavior:
+
+- **No queue or steer.** While a DSH turn is running, `session.prompt` is
+  rejected with `busy`; Stop must be used first.
+- **Live follow.** Open sessions receive normalized `assistant`, `thinking`,
+  `tool`, `transcript` and `run` events. DSH durable events and transient
+  `agent/assistant-stream` deltas are normalized into stable item ids
+  (`user_*`, `think_<turn>_<step>`, `asst_<turn>_<step>`, `tool_<callId>`).
+- **Known live-follow limitation:** if the phone opens a chat while a DSH step
+  is already streaming, text produced before the open appears when that step's
+  `assistant/message` commits; later steps stream live.
+
+## Search and folder browse fallbacks
+
+DSH 0.2.1-rc.2 ships its web profile with two host features that AgentLAN's
+phone cannot use directly; the helper keeps `search` and `browse` working
+without changing DSH's configuration:
+
+- **Message search** prefers `ctx.sessionController.search`. The shipped web
+  profile mounts `session-query-sqlite` with `openAt: "never"` and
+  `path: ":memory:"`, so DSH full-text search is disabled and the controller
+  fails with `gateway/internal` (`SESSION_QUERY_SEARCH_DISABLED`). In that case
+  the helper scans `ctx.sessionQuery.filterEvents` documents (current
+  `user/message` and `assistant/message` text) for every visible non-subagent
+  session using literal, case-insensitive, whitespace-flexible matching and
+  returns bounded snippets. Title matches are still merged by the adapter.
+  The scan is bounded to 200 sessions, 4 concurrent reads and 20 content hits;
+  the controller path stays preferred whenever DSH search works.
+- **Folder browsing** prefers `ctx.directoryPickerController.list`, but DSH's
+  adaptive picker resolves to `native` on an attended desktop host (an OS
+  chooser on that host's display, with no listing API for remote clients), and
+  `list` refuses with `directory-picker/unavailable`. The helper then uses its
+  own bounds-safe folder browser over the configured `roots` (directories only,
+  dot-folders hidden, symlinks resolved and kept inside the roots), returning
+  the same listing shape. The host-side browser also serves browse when the
+  helper starts before DSH mounts its directory-picker controller (an optional,
+  timing-dependent service observed in an isolated real-DSH host), so `browse`
+  does not depend on that controller being present at plugin init. Capabilities
+  stay accurate: `browse` is false only when neither the DSH browse picker nor
+  a bounded host browser is available, and `search` is false when the
+  session-query service is not mounted.
+
+## Approvals and questions
+
+The helper registers prepended, global Cordis waterfall listeners for
+`approval/request` and `user-questions/request`. The DSH web bridge stays
+downstream, so the DSH web UI keeps working; AgentLAN and the desktop can both
+answer the same request.
+
+- **Approvals** (`approval/request`) become a `confirm` interaction with
+  `allow`/`deny` options. The answer resolves the DSH waterfall as
+  `allowed-once` or `rejected`.
+- **User questions** (`user-questions/request`) become `choice` (single-select
+  options), `text` (free-form, optionally with option labels for multi-select),
+  `editor` (free-form with `detail` content) or a `questions` batch when DSH
+  sends several questions. A `plan-review` intent is a generic one-question
+  `questions` batch with the plan in `detail`.
+- **First accepted answer settles.** Any attached client or the DSH web UI can
+  answer; the first accepted answer wins, later answers get
+  `interaction-closed`, and exactly one `interaction` `resolved` event is
+  published (`answeredBy: "agentlan"` for phone answers, `"dsh"` for web or
+  durable-reply answers). Answering does not wait for the other side.
+- **Web copy cleanup.** When AgentLAN answers first, the forwarded DSH web
+  pending request is cancelled through the guarded
+  `typertGateway.cancelRemoteEvent` path (DSH 0.2.1-rc.2) so a stale approval
+  or question sheet closes on the desktop. The match is conservative (event,
+  agent, tool name, call id, or question ids); if the gateway or a unique
+  match is unavailable the answer still settles and the web sheet is left to
+  DSH's own request lifecycle. Pending web copies are also cancelled when the
+  helper stops.
+- **Timed questions.** `ask_user_question` with a timed wait keeps the DSH
+  question answerable after the foreground wait ends. When DSH reports
+  `ASK_TIMED_OUT`, the interaction stays pending as a continued question; a
+  phone answer goes through `ctx.userQuestions.answer` and is settled by the
+  durable `user-question-reply` message. `REPLY_QUEUED` maps to
+  `interaction-closed` (reason `reply-queued`); a rejected continued answer
+  (`false`) withdraws the pending interaction.
+- **Pending snapshots and relinking.** Pending interactions are part of
+  `sessions.open.pendingInteractions`, `sessions.list`'s
+  `pendingInteractions` count and the `alerts.watch` snapshot (`pending` with
+  session summaries), so reconnecting devices and alert subscribers relink to
+  an outstanding approval or question. Durable `approval/asked`,
+  `approval/decided` and `user-question-reply` session events never create a
+  second prompt; they only settle an interaction that already exists.
+- **Fail closed.** With no attached AgentLAN client and no web answerer, an
+  approval resolves `unavailable` and a question rejects `NO_PROVIDER` instead
+  of hanging. With a client attached, the interaction waits for its answer.
+
+## Install, start and stop
+
+The helper runs inside `dsh web`; there is no separate daemon. Installing
+writes under `~/.dsh` and activates with the DSH profile's patch reload (or on
+the next `dsh --profile web` start). **Do not restart a running `dsh web` just
+to install this** if a session you care about is active: a restart ends that
+session. The helper never restarts DSH itself.
+
+From the AgentLAN checkout, one command links the package and appends the
+plugin row:
+
+```sh
+bash hosts/dsh/scripts/install-into-profile.sh
+```
+
+`DSH_HOME` (default `~/.dsh`) and `DSH_PROFILE` (default `web`) override the
+target. The equivalent manual steps are:
+
+```sh
+DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
+PROFILE_DIR="$DSH_HOME/profiles/web"
+
+# 1. Link the plugin package into the DSH local plugins directory.
+mkdir -p "$DSH_HOME/local-plugins"
+ln -sfn "$PWD/hosts/dsh" "$DSH_HOME/local-plugins/agentlan-dsh-host"
+
+# 2. Add the linked package to the web profile (pnpm workspace add).
+(cd "$PROFILE_DIR" && pnpm add -w "link:$DSH_HOME/local-plugins/agentlan-dsh-host")
+
+# 3. Add the plugin row to the profile patch (copy the rows from cordis.patch.yml).
+#    Append to $PROFILE_DIR/cordis.patch.yml if not already present:
+#      - insert:
+#          - id: agentlan-dsh-host
+#            name: '@agentlan/dsh-host'
+#            config:
+#              port: 3083
+```
+
+The profile uses `patchReload: live`; the running `dsh web` may pick the row
+up immediately. If it does not, the plugin becomes active the next time
+`dsh --profile web` starts (restarting DSH is the user's decision; it ends any
+active DSH sessions).
+
+**Start / activate:** start `dsh web` normally (`dsh --profile web`), or let
+the live patch reload load the new row.
+
+**Verify from the computer** (the PIN is read from its file, not echoed by the
+check command):
+
+```sh
+curl -s http://127.0.0.1:3083/agentlan/v1/info
+PIN=$(tr -d '\r\n' < "$HOME/.config/agentlan/dsh/pin")
+curl -s -X POST http://127.0.0.1:3083/agentlan/v1/login \
+  -H 'Content-Type: application/json' -d "{\"pin\":\"$PIN\"}" -i | head -1
+```
+
+Open the pairing page on the computer: `http://127.0.0.1:3083/pair`
+(loopback only). The same pairing info, including the PIN, pairing URI and QR
+fields, is printed to the DSH console when the helper starts.
+
+**Stop:** stop `dsh web` (stops the listener with the DSH process), or remove
+the plugin row from the profile patch to have patch reload unload it.
+
+**Uninstall:**
+
+```sh
+DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
+PROFILE_DIR="$DSH_HOME/profiles/web"
+
+# 1. Remove the - insert block for id: agentlan-dsh-host from
+#    $PROFILE_DIR/cordis.patch.yml.
+# 2. Remove the package from the profile and the local plugin link.
+(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host)
+rm -f "$DSH_HOME/local-plugins/agentlan-dsh-host"
+# 3. Optional: remove the helper's PIN and staged uploads.
+rm -rf "$HOME/.config/agentlan/dsh"
+```
+
+The AgentLAN helper does not change DSH settings, sessions or the DSH web UI.
+Removing it leaves DSH sessions intact.
+
+**Reloading helper code without restarting DSH:** the profile links
+`hosts/dsh` as a symlinked package. DSH's HMR watches the profile patch and
+reconciles modules on a content change: after editing files under `hosts/dsh`,
+make a real content change to `~/.dsh/profiles/web/cordis.patch.yml` (for
+example add or remove a comment in the `agentlan-dsh-host` row). HMR then
+compares the loaded helper modules with disk and replaces the changed ones,
+restarting only the AgentLAN plugin entry; no DSH restart is needed. Limits:
+
+- HMR watches the linked `hosts/dsh` package directory only. Files under
+  `hosts/shared` are outside every profile root, so changes there (including
+  host-server fixes) are **not** hot-reloaded; they need a DSH restart.
+- Plugin unload is bounded: the helper waits up to 3 seconds for the shared
+  host server to stop, then force-closes its transport (HTTP, WebSocket and
+  upgraded sockets) and returns, so a slow or stuck transport can never wedge
+  DSH's HMR reload queue. The shared server also destroys the socket of a
+  WebSocket client that vanished without a close frame, and `host.stop()`
+  destroys remaining upgraded sockets before waiting on `server.close()`.
+- If DSH reports that changed modules keep running previous code until a
+  restart, or HMR is disabled, restart `dsh --profile web` at a safe time. Do
+  not restart DSH while a run you care about is active.
+- If an older helper build ever leaves the plugin entry stuck in DSH's
+  "unloading" phase (its `server.close()` waiting on an abandoned socket), the
+  HMR queue is wedged and further profile changes do not take effect; restart
+  the DSH web process once at a safe time to load the fixed helper.
+
+## Configuration
+
+Plugin row config in the DSH profile (`cordis.patch.yml`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `port` | `3083` | AgentLAN protocol HTTP/WebSocket port (0 picks an ephemeral port, for tests). |
+| `bind` | `0.0.0.0` | Listen address; peer guard still rejects non-LAN peers. |
+| `name` | `os.hostname()` | Display name in mDNS, `hello` and the pairing page. |
+| `pinFile` | `~/.config/agentlan/dsh/pin` | Six-digit PIN file, created mode `0600` in a `0700` directory. |
+| `dataDir` | `~/.config/agentlan/dsh` | Helper data; `uploads/` holds staged images for prompts. |
+| `roots` | `[home]` | Folders allowed for `workspace.browse` and for new workspaces. Existing DSH workspaces are always listed. |
+| `pairingPage` | `true` | Serve the loopback pairing page at `/pair`. |
+| `printPairing` | `true` | Print pairing info (including PIN) to the DSH console on start. Logs stay redacted. |
+| `mdns` | `true` | Advertise `_agentlan._tcp` with TXT `version=1`, `harness=dsh`, `name=<name>`. |
+| `capabilities` | `{}` | Capability overrides (booleans); catalog-dependent flags still follow the catalog. |
+| `logLevel` | `info` | `debug`, `info`, `warn`, `error` or `silent` for the AgentLAN logger. |
+| `httpRateLimit` | shared default (300/min) | Per-IP HTTP/upgrade limit, for example `{ limit: 600, windowMs: 60000 }`. |
+| `upload` | shared default | Upload limits (`maxFileBytes`, `maxFiles`, `maxRequestBytes`). |
+| `allowLoopback` | `true` | Accept loopback peers (desktop/tests). |
+
+Environment overrides: `AGENTLAN_DSH_PORT`, `AGENTLAN_DSH_BIND`,
+`AGENTLAN_DSH_NAME`, `AGENTLAN_DSH_PIN_FILE`, `AGENTLAN_DSH_DATA_DIR`.
+
+## Pairing and security
+
+- **PIN:** six digits in `~/.config/agentlan/dsh/pin` (mode `0600`). The PIN is
+  printed to the console pairing block and shown on the loopback pairing page;
+  it is never written to logs, `hello`, `/info` or error messages.
+- **Pairing page:** `GET http://127.0.0.1:3083/pair` responds only to loopback
+  peers; LAN peers receive `403` with no PIN. The page shows name, harness,
+  LAN address/port rows, PIN, the `agentlan://pair?...` pairing URI (the QR
+  payload) and the QR fields (`host`, `port`, `pin`, `harness`, `name`). This
+  host does not render a QR bitmap; the pairing page for Pi is the QR-displaying
+  desktop page.
+- **Peer guard:** HTTP and WebSocket peers must be private LAN or loopback
+  addresses; public and overlay (CGNAT) addresses are refused.
+- **Auth:** `POST /agentlan/v1/login` exchanges the PIN for an HttpOnly,
+  SameSite=Strict `agentlan_session` cookie; sessions are in memory and lost on
+  restart (the app re-logins with its stored PIN). Login failures and HTTP
+  requests are rate limited by the shared host server.
+- **Logs:** the AgentLAN logger redacts PIN values, cookies and credential
+  patterns; the host never logs prompt text, upload bytes or session cookies.
+
+## DSH host services used
+
+`src/cordis-services.js` binds the `DshServices` seam to the DSH Cordis
+services mounted by the web profile (`@deepseek-ai/dsh` 0.2.1-rc.2). It imports
+no DSH package; services are resolved from the Cordis context by name.
+
+| Seam method | DSH host service |
+| --- | --- |
+| `listSessions`, `getSession` | `ctx.sessionController.list` (summaries, running/blank/projection hints) + `ctx.sessionQuery.listSessions` (createdAt headers) + `ctx.workspaceRegistry` (`archivedSessionIds`, `pinnedSessionIds`, workspace paths) + title projection / `ctx.sessionQuery.readTitleSnapshots`; subagent sessions are filtered out. |
+| `searchSessions` | `ctx.sessionController.search` (message content; title matches are merged by the adapter). If that fails with `gateway/internal` (the shipped web profile mounts `session-query-sqlite` with `openAt: "never"`, so FTS search throws `SESSION_QUERY_SEARCH_DISABLED`), falls back to `ctx.sessionQuery.listSessions` + `ctx.sessionQuery.filterEvents` literal scans over `user/message`/`assistant/message` documents. |
+| `createSession` | `ctx.sessionController.create` with a DSH workspace id, then `rename`/`selectModel` when requested. |
+| `readSessionEvents` | `ctx.sessionQuery.readSession` (complete durable log, cold or live). |
+| `prompt`, `cancel`, `renameSession`, `selectModel`, `modelCatalog` | `ctx.sessionController.prompt` (`mode: 'queue'`, request id from the adapter), `.cancel`, `.rename`, `.selectModel`, `.modelCatalog`; `cancel` checks `ctx.agents.get(id).status === 'running'`. |
+| `archiveSession`, `pinSession`, `listWorkspaces`, `resolveWorkspace` | `ctx.workspaceRegistry.list/resolveByPath/create/archiveSession/unarchiveSession/pinSession/unpinSession`; archive passes `stopActivity: true`. |
+| `browseDirectories` | `ctx.directoryPickerController.list` when `ctx.directoryPicker.capability().kind` is `browse` (or the seam is absent, as in the fake). When the composed picker serves `native` (an OS chooser on the host display that a phone cannot drive), or `list` throws `directory-picker/unavailable`, falls back to `createWorkspaceBrowser({ roots, home })` from the shared package (directories only, bounds-safe, dot-folders hidden). |
+| `saveUpload`, `buildPromptContent` | Images are staged by `writeUploadFile` under `<dataDir>/uploads/<session hash>/` and sent as DSH image prompt parts; files go through `ctx.fileUploads.uploadStream` and are sent as DSH file-receipt prompt parts. |
+| `subscribe` | Cordis events `session/event` (durable events), `agent/assistant-stream` (transient text/reasoning deltas), `agent/status` (running state). |
+| `subscribeInteractions` | Prepend/global Cordis waterfall listeners for `approval/request` and `user-questions/request`; returns an unsubscribe function used on stop. |
+| `cancelForwardedInteraction` | Guarded `ctx.typertGateway.pendingRemoteEvents` + `cancelRemoteEvent` (DSH 0.2.1-rc.2) to close the DSH web pending copy after an AgentLAN answer; returns `false` when the gateway or a unique exact match is unavailable. |
+| `answerContinuedQuestion` | `ctx.userQuestions.answer(agent, callId, answer)` for continued timed questions; `REPLY_QUEUED` → `interaction-closed` (`reason: "reply-queued"`), `BAD_ANSWER` → `bad-request`, `CALLER_NOT_LIVE`/`DELEGATED_CALLER` → `interaction-closed`. |
+
+The `DshServices` seam contract (also implemented by the test fixture in
+`test-support/fixtures.js`):
+
+- `listSessions({ signal? })` → rows `{ sessionId, title, cwd, workspaceId, workspacePath, workspaceTitle, createdAt, updatedAt, running, pinned, archived, blank, selectedModel? }`
+- `getSession(sessionId, { signal? })` → row or `null`
+- `searchSessions(query)` → `[{ sessionId, snippet }]` (DSH full-text search when enabled, otherwise the literal event scan; never throws for a disabled index)
+- `createSession({ workspaceId?, cwd?, selection? })` → `{ sessionId }` (`selection` is `{ provider, model, reasoningEffort? }`)
+- `readSessionEvents(sessionId)` → `{ events: DshEvent[] }` (DSH session event log)
+- `prompt(sessionId, { requestId, content })` → `{ accepted: true }` (content is DSH `PromptContentPart[]`)
+- `cancel(sessionId)` → `{ stopped: boolean }`
+- `renameSession(sessionId, title)` → `{ title }`
+- `archiveSession(sessionId, archived)`, `pinSession(sessionId, pinned)` → `{ archived }` / `{ pinned }`
+- `isRunning(sessionId)` → boolean
+- `modelCatalog()` → DSH `ModelCatalog` (`{ default, groups: [{ id, name, models: [{ id, name, reasoning?: { efforts, defaultEffort } }] }] }`)
+- `selectModel({ sessionId, provider, model, reasoningEffort? })` → `{ selected }`
+- `listWorkspaces()` → `[{ id, path, title }]`
+- `browseDirectories(path?)` → `{ path, home, crumbs, entries: [{ name, path, hidden }], truncated }` (DSH browse picker or the host-side bounds-safe browser; `roots`/`home` options bound the latter)
+- `resolveWorkspace(path)` → `{ workspaceId, path, title }` (creates the DSH workspace record for a valid folder)
+- `saveUpload({ sessionId, kind, filename, mime, data })` → `{ attachment, ref }` (opaque `ref` for the prompt)
+- `buildPromptContent({ sessionId, text, refs })` → DSH `PromptContentPart[]`
+- `subscribe({ onSessionEvent, onAssistantStream, onAgentStatus, onError })` → unsubscribe function
+- `subscribeInteractions({ onApprovalRequest, onQuestionRequest })` → unsubscribe function (each handler receives `(request, next)` and returns the DSH waterfall result)
+- `cancelForwardedInteraction({ event, request })` → boolean (best-effort close of the forwarded DSH web pending copy; never throws)
+- `answerContinuedQuestion({ sessionId, callId, answer })` → `true` when accepted, `false` when the question is no longer answerable; throws protocol `HostError`s for `REPLY_QUEUED`/`BAD_ANSWER`/`CALLER_NOT_LIVE`
+- `available` → optional booleans (`rename`, `workspace`, `browse`, `files`, `images`, `uploads`, `search`, `interactions`) used to disable capabilities whose DSH services are not mounted.
+
+Expected failures are translated in `mapDshError` (`session/not-found` →
+`not-found`, `session/agent-busy` → `busy`, workspace errors →
+`workspace-invalid`/`not-found`, `agent-preset/*`/model/title/attachment
+errors → `bad-request`); unexpected errors surface as the protocol's
+`Internal host error.` without leaking details.
+
+## Source layout
+
+| File | Purpose |
+| --- | --- |
+| `src/config.js` | Defaults, env/config resolution, DSH capability defaults and availability merging. |
+| `src/transcript.js` | DSH session events + assistant stream frames → normalized transcript items and AgentLAN events. |
+| `src/interactions.js` | DSH approvals and user questions → normalized `confirm`/`choice`/`text`/`editor`/`questions` interactions and answers in both directions; plan-review and continued-reply parsing. |
+| `src/adapter.js` | AgentLAN host adapter over the `DshServices` seam: commands, live follow, runs, uploads, workspace boundaries, interaction lifecycle, alerts. |
+| `src/cordis-services.js` | Real DSH Cordis service binding and DSH error translation. |
+| `src/pairing.js` | Pairing info, loopback pairing page HTML/handler, console pairing block. |
+| `src/host.js` | Composes adapter + shared AgentLAN host server + pairing page + console output. |
+| `src/plugin.js` | Cordis plugin entry (`name`, `inject`, `apply`). |
+| `src/index.js` | Package entry; exports the plugin and library surface. |
+| `cordis.patch.yml` | Bundle patch fragment inserting the plugin row into a DSH profile. |
+| `scripts/install-into-profile.sh` | Links the package into a DSH profile and adds the plugin row without restarting DSH. |
+
+## Tests
+
+```sh
+cd hosts/dsh
+node --test
+```
+
+No live DSH, no model and no install are needed. `test/` covers transcript
+normalization round-trips, the adapter over fixture DSH services through the
+real shared HTTP/WebSocket server, interaction normalization and the
+interaction lifecycle (approval/question kinds, concurrent answers, web
+answers, timeouts and continued questions, reconnect snapshots and capability
+gates), the Cordis service binding over a fake DSH Cordis context (including
+the fake DSH waterfall/gateway and plugin disposal), the live DSH service shapes
+from DSH 0.2.1-rc.2 (search with `SESSION_QUERY_SEARCH_DISABLED` and a `native`
+directory picker, end-to-end through the plugin), helper unload/reload after an
+abandoned WebSocket client (bounded stop, port released, same-port restart),
+the plugin entry, the pairing page/handler, configuration and the
+documentation/package contract.
+
+## Known limitations
+
+- No permanent chat deletion (`delete` is not advertised): DSH host services
+  offer archive/hide, not deletion. `sessions.delete` returns `not-supported`
+  and the helper never deletes DSH session files.
+- No message edit or retry (`editMessage`/`retryMessage` false).
+- No queue/steer: prompts while running are rejected as `busy`.
+- When DSH full-text search is disabled (the shipped `openAt: "never"` web
+  profile), message search is a literal scan of up to 200 visible sessions and
+  returns up to 20 content hits; it is not FTS-ranked and can be slower on very
+  large histories. Enabling DSH's session-query index (`openAt: "first-search"`
+  or `"startup"` with a durable `path` in the user's DSH profile) switches the
+  helper back to DSH's ranked search automatically.
+- With DSH's `native` directory picker, folder browsing is served by the
+  helper's host-side browser under the configured `roots`; the DSH desktop OS
+  chooser itself cannot be driven from the phone.
+- Immediate desktop sheet cleanup after a phone answer relies on the guarded
+  DSH gateway internal `typertGateway.cancelRemoteEvent` (DSH 0.2.1-rc.2). If a
+  future DSH version changes that internal, the answer still settles and the
+  web copy closes through DSH's own request lifecycle; ambiguous duplicate
+  pending requests are left untouched rather than guessing.
+- Streaming text for a step already in flight when the phone opens the chat
+  appears at commit rather than mid-step (see Live follow above).
+- The pairing page shows the pairing URI and QR fields, not a rendered QR
+  bitmap.

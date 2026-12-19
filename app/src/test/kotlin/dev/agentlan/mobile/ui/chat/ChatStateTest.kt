@@ -1,0 +1,334 @@
+package dev.agentlan.mobile.ui.chat
+
+import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.proto.Capabilities
+import dev.agentlan.mobile.proto.DeliveryEvent
+import dev.agentlan.mobile.proto.DeliveryState
+import dev.agentlan.mobile.proto.Interaction
+import dev.agentlan.mobile.proto.InteractionOption
+import dev.agentlan.mobile.proto.InteractionQuestion
+import dev.agentlan.mobile.proto.ModelOption
+import dev.agentlan.mobile.proto.QuestionAnswer
+import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.ThinkingOption
+import dev.agentlan.mobile.proto.ToolState
+import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.support.TestCapabilities
+import dev.agentlan.mobile.ui.chats.ChatConnectionUi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatStateTest {
+
+    private fun state(
+        capabilities: Capabilities = TestCapabilities.full,
+        connection: ChatConnectionUi = ChatConnectionUi.Online,
+        composer: ComposerState = ComposerState(),
+        activeRun: ActiveRun? = null,
+        sessionDeleted: Boolean = false,
+        stopping: Boolean = false,
+        session: SessionSummary? = null,
+        models: List<ModelOption> = emptyList(),
+        thinking: List<ThinkingOption> = emptyList(),
+        defaultModel: String? = null,
+        defaultThinking: String? = null,
+    ) = ChatUiState(
+        sessionId = "s1",
+        connectionName = "Desk Host",
+        session = session,
+        capabilities = capabilities,
+        models = models,
+        thinking = thinking,
+        defaultModel = defaultModel,
+        defaultThinking = defaultThinking,
+        connection = connection,
+        composer = composer,
+        activeRun = activeRun,
+        sessionDeleted = sessionDeleted,
+        stopping = stopping,
+    )
+
+    private fun attachment(
+        id: String = "a1",
+        status: AttachmentStatus = AttachmentStatus.Ready,
+        uploadId: String? = "up_1",
+    ) = ComposerAttachment(
+        localId = id,
+        name = "file.txt",
+        mime = "text/plain",
+        kind = "file",
+        size = 3,
+        status = status,
+        uploadId = uploadId,
+    )
+
+    private fun item(
+        id: String,
+        text: String = "text",
+        role: String = "assistant",
+        kind: String = "message",
+        createdAt: Long = 1,
+        tool: ToolState? = null,
+    ) = TranscriptItem(id = id, role = role, kind = kind, text = text, createdAt = createdAt, tool = tool)
+
+    @Test
+    fun deliveryMergesKeepTheStrongestStateAndNeverDowngrade() {
+        val sent = DeliveryState(sentAt = 10)
+        val read = DeliveryState(readAt = 20)
+        val failed = DeliveryState(failedAt = 30, error = "Nope")
+
+        assertEquals(DeliveryState(sentAt = 10, readAt = 20), mergeDelivery(sent, read))
+        val sentAfterRead = mergeDelivery(DeliveryState(sentAt = 10, readAt = 20), sent)
+        assertEquals(DeliveryState(sentAt = 10, readAt = 20), sentAfterRead)
+        assertNull(sentAfterRead!!.failedAt)
+
+        val failedAfterSent = mergeDelivery(sent, failed)
+        assertEquals(DeliveryState(sentAt = 10, failedAt = 30, error = "Nope"), failedAfterSent)
+        val sentAfterFailed = mergeDelivery(failedAfterSent, sent)
+        assertEquals(DeliveryState(sentAt = 10, failedAt = 30, error = "Nope"), sentAfterFailed)
+
+        // A read item stays read even if a failure or another sent arrives later.
+        assertEquals(
+            DeliveryState(sentAt = 10, readAt = 20),
+            mergeDelivery(DeliveryState(sentAt = 10, readAt = 20), failed),
+        )
+        assertEquals(sent, mergeDelivery(null, sent))
+        assertEquals(sent, mergeDelivery(sent, null))
+        assertNull(mergeDelivery(null, null))
+    }
+
+    @Test
+    fun deliveryEventsConvertToDeliveryStates() {
+        assertEquals(DeliveryState(sentAt = 5), deliveryFromEvent(DeliveryEvent("s1", "u1", phase = "sent", at = 5)))
+        assertEquals(DeliveryState(readAt = 7), deliveryFromEvent(DeliveryEvent("s1", "u1", phase = "read", at = 7)))
+        assertEquals(
+            DeliveryState(failedAt = 9, error = "lost"),
+            deliveryFromEvent(DeliveryEvent("s1", "u1", phase = "failed", at = 9, error = "lost")),
+        )
+        assertEquals(DeliveryState(), deliveryFromEvent(DeliveryEvent("s1", "u1", phase = "unknown", at = 1)))
+    }
+
+    @Test
+    fun effectiveDeliveryCombinesTheItemSnapshotWithLiveState() {
+        val withSent = item("u1", role = "user").copy(delivery = DeliveryState(sentAt = 1))
+        assertEquals(DeliveryState(sentAt = 1), effectiveDelivery(withSent, emptyMap()))
+        val liveRead = mapOf("u1" to DeliveryState(readAt = 5))
+        assertEquals(DeliveryState(sentAt = 1, readAt = 5), effectiveDelivery(withSent, liveRead))
+        val liveFailed = mapOf("u1" to DeliveryState(failedAt = 6, error = "boom"))
+        assertEquals(DeliveryState(sentAt = 1, failedAt = 6, error = "boom"), effectiveDelivery(withSent, liveFailed))
+        val withNothing = item("u2", role = "user")
+        assertNull(effectiveDelivery(withNothing, emptyMap()))
+    }
+
+    @Test
+    fun transcriptSortIsStableByCreatedAt() {
+        val items = listOf(
+            item("c", createdAt = 30),
+            item("a", createdAt = 10),
+            item("b1", createdAt = 20),
+            item("b2", createdAt = 20),
+        )
+        assertEquals(listOf("a", "b1", "b2", "c"), sortTranscript(items).map { it.id })
+    }
+
+    @Test
+    fun copyableTextFallsBackToToolOutput() {
+        assertEquals("hello", copyableText(item("m1", text = "hello")))
+        assertEquals(
+            "output",
+            copyableText(item("m2", text = "  ", kind = "tool", tool = ToolState(name = "bash", output = "output"))),
+        )
+        assertEquals("", copyableText(item("m3", text = "")))
+    }
+
+    @Test
+    fun interactionOptionFallbacksAreYesNoForConfirmAndEmptyForChoice() {
+        val confirm = Interaction(id = "i1", kind = "confirm")
+        assertEquals(listOf("yes", "no"), interactionOptions(confirm).map { it.id })
+        assertEquals(listOf("Yes", "No"), interactionOptions(confirm).map { it.label })
+
+        val labeled = Interaction(
+            id = "i2",
+            kind = "confirm",
+            options = listOf(InteractionOption("allow", "Allow"), InteractionOption("deny", "Deny")),
+        )
+        assertEquals(listOf("allow", "deny"), interactionOptions(labeled).map { it.id })
+
+        assertEquals(emptyList<InteractionOption>(), interactionOptions(Interaction(id = "i3", kind = "choice")))
+
+        val nestedConfirm = InteractionQuestion(id = "q1", prompt = "Ok?", kind = "confirm")
+        assertEquals(listOf("yes", "no"), questionOptions(nestedConfirm).map { it.id })
+        val nestedChoice = InteractionQuestion(
+            id = "q2",
+            prompt = "Pick",
+            kind = "choice",
+            options = listOf(InteractionOption("a", "A")),
+        )
+        assertEquals(listOf("a"), questionOptions(nestedChoice).map { it.id })
+    }
+
+    @Test
+    fun defaultInteractionTitlesCoverEveryKind() {
+        assertEquals("Approval needed", defaultInteractionTitle("confirm"))
+        assertEquals("Choose an option", defaultInteractionTitle("choice"))
+        assertEquals("Enter a value", defaultInteractionTitle("text"))
+        assertEquals("Edit content", defaultInteractionTitle("editor"))
+        assertEquals("Questions", defaultInteractionTitle("questions"))
+        assertEquals("Request", defaultInteractionTitle("future-kind"))
+    }
+
+    @Test
+    fun remainingTimeFormatsAsMinutesAndSeconds() {
+        assertEquals("0:00", formatRemaining(0))
+        assertEquals("0:00", formatRemaining(-100))
+        assertEquals("0:01", formatRemaining(1))
+        assertEquals("0:42", formatRemaining(42_000))
+        assertEquals("1:00", formatRemaining(60_000))
+        assertEquals("1:05", formatRemaining(65_000))
+        assertEquals("10:00", formatRemaining(600_000))
+    }
+
+    @Test
+    fun titleModelAndThinkingSelectionUseSessionThenDefaults() {
+        val base = state(
+            models = listOf(ModelOption(id = "m1", label = "Model One"), ModelOption(id = "m2", label = "Model Two")),
+            thinking = listOf(ThinkingOption(id = "low", label = "Low"), ThinkingOption(id = "high", label = "High")),
+            defaultModel = "m1",
+            defaultThinking = "low",
+        )
+        assertEquals("Chat", base.title)
+        assertEquals("m1", base.currentModelId)
+        assertEquals("Model One", base.currentModelLabel)
+        assertEquals("Low", base.currentThinkingLabel)
+        assertTrue(base.showModelPicker)
+        assertTrue(base.showThinkingPicker)
+
+        val withSession = base.copy(
+            session = SessionSummary(id = "s1", title = "Fix login", model = "m2", thinking = "high", createdAt = 1, updatedAt = 2),
+        )
+        assertEquals("Fix login", withSession.title)
+        assertEquals("m2", withSession.currentModelId)
+        assertEquals("Model Two", withSession.currentModelLabel)
+        assertEquals("High", withSession.currentThinkingLabel)
+
+        // Unknown ids still show something sensible.
+        val unknown = base.copy(session = SessionSummary(id = "s1", title = "X", model = "zzz", thinking = "zzz", createdAt = 1, updatedAt = 2))
+        assertEquals("zzz", unknown.currentModelLabel)
+        assertEquals("zzz", unknown.currentThinkingLabel)
+
+        // Pickers require both the capability and a non-empty catalog.
+        assertFalse(base.copy(capabilities = TestCapabilities.full.copy(modelPicker = false)).showModelPicker)
+        assertFalse(base.copy(capabilities = TestCapabilities.full.copy(thinkingPicker = false)).showThinkingPicker)
+        assertFalse(base.copy(models = emptyList()).showModelPicker)
+        assertFalse(base.copy(thinking = emptyList()).showThinkingPicker)
+    }
+
+    @Test
+    fun canSendRequiresOnlineTextOrReadyAttachmentAndNoRunOrUpload() {
+        assertTrue(state(composer = ComposerState(text = "hello")).canSend)
+        assertFalse(state(composer = ComposerState(text = "   ")).canSend)
+        assertTrue(
+            state(composer = ComposerState(text = "", attachments = listOf(attachment()))).canSend,
+        )
+        assertFalse(
+            "uploading attachments block send",
+            state(composer = ComposerState(text = "hi", attachments = listOf(attachment(status = AttachmentStatus.Uploading)))).canSend,
+        )
+        assertFalse(
+            "failed attachments block send",
+            state(composer = ComposerState(text = "hi", attachments = listOf(attachment(status = AttachmentStatus.Failed("boom"), uploadId = null)))).canSend,
+        )
+        assertFalse(
+            "offline disables send",
+            state(connection = ChatConnectionUi.Offline("No route"), composer = ComposerState(text = "hi")).canSend,
+        )
+        assertFalse(
+            "an active run disables send (no queue/steer)",
+            state(composer = ComposerState(text = "hi"), activeRun = ActiveRun("r1", 1)).canSend,
+        )
+        assertFalse(
+            "a send in flight disables send",
+            state(composer = ComposerState(text = "hi", sending = true)).canSend,
+        )
+        assertFalse(
+            "a deleted chat cannot be written to",
+            state(composer = ComposerState(text = "hi"), sessionDeleted = true).canSend,
+        )
+        assertTrue(state(connection = ChatConnectionUi.Connecting, composer = ComposerState(text = "draft")).composer.text == "draft")
+    }
+
+    @Test
+    fun canStopAndAttachReflectConnectionRunAndCount() {
+        assertFalse(state().canStop)
+        assertTrue(state(activeRun = ActiveRun("r1", 1)).canStop)
+        assertFalse(state(activeRun = ActiveRun("r1", 1), stopping = true).canStop)
+        assertFalse(state(connection = ChatConnectionUi.Offline("x"), activeRun = ActiveRun("r1", 1)).canStop)
+
+        assertTrue(state().canAttach)
+        assertFalse(state(connection = ChatConnectionUi.Offline("x")).canAttach)
+        assertFalse(state(composer = ComposerState(sending = true)).canAttach)
+        val full = ComposerState(attachments = (1..MAX_CHAT_ATTACHMENTS).map { attachment("a$it") })
+        assertFalse(state(composer = full).canAttach)
+    }
+
+    @Test
+    fun readyAttachmentIdsSkipUnreadyItems() {
+        val composer = ComposerState(
+            attachments = listOf(
+                attachment("a1", AttachmentStatus.Ready, "up_1"),
+                attachment("a2", AttachmentStatus.Uploading, null),
+                attachment("a3", AttachmentStatus.Failed("e"), null),
+                attachment("a4", AttachmentStatus.Ready, "up_4"),
+            ),
+        )
+        assertEquals(listOf("up_1", "up_4"), state(composer = composer).readyAttachmentIds)
+        assertTrue(state(composer = composer).hasUploadingAttachment)
+        assertTrue(state(composer = composer).hasFailedAttachment)
+    }
+
+    @Test
+    fun questionBatchAnswersEnforceRequiredAndOptionalRules() {
+        val questions = listOf(
+            InteractionQuestion(id = "q1", prompt = "Pick", kind = "choice", options = listOf(InteractionOption("a", "A"), InteractionOption("b", "B"))),
+            InteractionQuestion(id = "q2", prompt = "Notes", kind = "text", required = false, allowEmpty = true),
+            InteractionQuestion(id = "q3", prompt = "Editor", kind = "editor", allowEmpty = false),
+            InteractionQuestion(id = "q4", prompt = "Confirm", kind = "confirm"),
+        )
+
+        // Required choice missing.
+        assertNull(buildQuestionAnswers(questions, emptyMap(), emptyMap()))
+        // Required editor and confirm missing even when choice selected.
+        assertNull(buildQuestionAnswers(questions, mapOf("q1" to "a"), emptyMap()))
+
+        val selections = mapOf("q1" to "a", "q4" to "no")
+        // Editor still required.
+        assertNull(buildQuestionAnswers(questions, selections, emptyMap()))
+        // Required editor blank text is invalid.
+        assertNull(buildQuestionAnswers(questions, selections, mapOf("q3" to "   ")))
+
+        val answers = buildQuestionAnswers(questions, selections, mapOf("q3" to "content"))
+        assertEquals(
+            listOf(
+                QuestionAnswer(questionId = "q1", optionId = "a"),
+                QuestionAnswer(questionId = "q4", optionId = "no"),
+                QuestionAnswer(questionId = "q3", text = "content"),
+            ).sortedBy { it.questionId },
+            answers!!.sortedBy { it.questionId },
+        )
+        assertNull(answers.firstOrNull { it.questionId == "q2" })
+
+        // Optional answers are included when supplied.
+        val withOptional = buildQuestionAnswers(questions, selections, mapOf("q3" to "content", "q2" to "note"))
+        assertEquals("note", withOptional!!.first { it.questionId == "q2" }.text)
+
+        // Required empty allowed only with allowEmpty = true.
+        val allowEmpty = listOf(InteractionQuestion(id = "q5", prompt = "Empty ok?", kind = "text", allowEmpty = true))
+        assertEquals(listOf(QuestionAnswer(questionId = "q5", text = "")), buildQuestionAnswers(allowEmpty, emptyMap(), emptyMap()))
+
+        // No questions yields an empty (valid) answer list.
+        assertEquals(emptyList<QuestionAnswer>(), buildQuestionAnswers(emptyList(), emptyMap(), emptyMap()))
+    }
+}

@@ -1,0 +1,560 @@
+/**
+ * Normalized AgentLAN transcript built from DSH session events.
+ *
+ * DSH records every model-visible fact as a typed session event in an
+ * append-only log (`user/message`, `assistant/message`, `tool/call`,
+ * `tool/result`, `turn/start`, `turn/end`, ...), and streams transient model
+ * deltas as `agent/assistant-stream` frames. This module turns that stream into
+ * the normalized TranscriptItem list and AgentLAN events defined by
+ * docs/host-protocol.md.
+ *
+ * Item ids are deterministic so a transcript rebuilt from the durable log
+ * matches live updates:
+ *   user_<rpcId|messageId>   user prompts
+ *   think_<turn>_<step>      reasoning/thinking of one assistant step
+ *   asst_<turn>_<step>       assistant text of one assistant step
+ *   tool_<callId>            one tool call and its result
+ */
+
+function compact(object) {
+  const output = {};
+  for (const [key, value] of Object.entries(object)) {
+    if (value !== undefined) output[key] = value;
+  }
+  return output;
+}
+
+/** Concatenate the text blocks of a DSH message/content list. */
+export function joinTextBlocks(content) {
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+}
+
+/** Concatenate the reasoning blocks of a DSH message/content list. */
+export function joinReasoningBlocks(content) {
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((block) => block && block.type === 'reasoning' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('');
+}
+
+/** Deterministic user item id for one request id minted by the host. */
+export function userItemIdForRequest(requestId) {
+  return `user_${requestId}`;
+}
+
+function userItemIdForMessage(message, seq) {
+  const rpcId = message?.source?.rpcId;
+  if (typeof rpcId === 'string' && rpcId.length > 0) return `user_${rpcId}`;
+  if (typeof message?.id === 'string' && message.id.length > 0) return `user_${message.id}`;
+  return `user_evt_${seq}`;
+}
+
+function attachmentsFromContent(content) {
+  if (!Array.isArray(content)) return undefined;
+  const attachments = [];
+  let index = 0;
+  for (const block of content) {
+    if (!block || !block.attachment) continue;
+    if (block.type === 'image') {
+      const ref = block.attachment;
+      attachments.push({
+        id: typeof ref.attachmentId === 'string' && ref.attachmentId.length > 0 ? ref.attachmentId : `img_${index}`,
+        name: typeof ref.name === 'string' && ref.name.length > 0 ? ref.name : 'image',
+        mime: typeof ref.mediaType === 'string' && ref.mediaType.length > 0 ? ref.mediaType : 'image/*',
+        size: Number.isFinite(ref.bytes) ? ref.bytes : 0,
+        kind: 'image',
+      });
+      index += 1;
+    } else if (block.type === 'file') {
+      const ref = block.attachment;
+      attachments.push({
+        id: typeof ref.attachmentId === 'string' && ref.attachmentId.length > 0 ? ref.attachmentId : `file_${index}`,
+        name: typeof ref.name === 'string' && ref.name.length > 0 ? ref.name : 'file',
+        mime: 'application/octet-stream',
+        size: Number.isFinite(ref.bytes) ? ref.bytes : 0,
+        kind: 'file',
+      });
+      index += 1;
+    }
+  }
+  return attachments.length > 0 ? attachments : undefined;
+}
+
+function parseToolInput(args) {
+  if (typeof args !== 'string' || args.trim().length === 0) return undefined;
+  try {
+    return JSON.parse(args);
+  } catch {
+    return args;
+  }
+}
+
+const APPROVED_ITEM_STATUSES = new Set(['streaming', 'complete', 'failed', 'stopped']);
+
+/** Map a DSH turn end reason to the AgentLAN terminal run status and error. */
+export function mapTurnEndReason(reason) {
+  const kind = reason?.kind;
+  switch (kind) {
+    case 'completed':
+    case 'max-tokens':
+    case 'blocked':
+    case 'forked':
+      return { status: 'finished' };
+    case 'aborted':
+      return { status: 'stopped' };
+    case 'interrupted':
+      return { status: 'stopped' };
+    case 'error': {
+      const failure = reason?.error;
+      const message =
+        typeof failure?.message === 'string' && failure.message.trim().length > 0
+          ? failure.message
+          : 'The DSH run failed.';
+      return { status: 'error', error: { code: 'bad-request', message } };
+    }
+    default:
+      return { status: 'finished' };
+  }
+}
+
+/** Map a DSH turn end reason to the status of unfinished transcript items. */
+export function itemStatusForTurnEnd(reason) {
+  switch (reason?.kind) {
+    case 'aborted':
+    case 'interrupted':
+      return 'stopped';
+    case 'error':
+      return 'failed';
+    default:
+      return 'complete';
+  }
+}
+
+/**
+ * Mutable transcript state for one session. Handles durable DSH events and
+ * transient assistant stream frames, and produces AgentLAN events for live
+ * publishing.
+ */
+export class TranscriptState {
+  /**
+   * @param {string} sessionId
+   * @param {{ now?: () => number, runIdForTurn?: (turn: number) => string }} [options]
+   */
+  constructor(sessionId, { now = Date.now, runIdForTurn } = {}) {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) throw new TypeError('sessionId is required');
+    this.sessionId = sessionId;
+    this.now = now;
+    this.runIdForTurn = typeof runIdForTurn === 'function' ? runIdForTurn : (turn) => `run_turn_${turn}`;
+    this.items = new Map();
+    this.order = [];
+    this.turnOfItem = new Map();
+    this.attempts = new Map();
+    this.lastSeq = -1;
+    this.currentTurn = null;
+  }
+
+  /** Build a transcript from a complete durable event log (cold or live). */
+  static fromEvents(sessionId, events, options = {}) {
+    const state = new TranscriptState(sessionId, options);
+    for (const event of Array.isArray(events) ? events : []) {
+      state.ingestDurable(event, { live: false });
+    }
+    return state;
+  }
+
+  /** Current normalized transcript items in display order. */
+  snapshot() {
+    return this.order.map((id) => this.items.get(id)).filter(Boolean);
+  }
+
+  /** Current item text (used for delta computation). */
+  textOf(itemId) {
+    return this.items.get(itemId)?.text ?? '';
+  }
+
+  touch(item) {
+    if (!this.items.has(item.id)) this.order.push(item.id);
+    this.items.set(item.id, item);
+  }
+
+  remove(itemId) {
+    if (!this.items.has(itemId)) return;
+    this.items.delete(itemId);
+    this.turnOfItem.delete(itemId);
+    const index = this.order.indexOf(itemId);
+    if (index !== -1) this.order.splice(index, 1);
+  }
+
+  forgetAttempts(turn, step) {
+    for (const [attemptId, attempt] of this.attempts) {
+      if (attempt.turn === turn && attempt.step === step) this.attempts.delete(attemptId);
+    }
+  }
+
+  /**
+   * Apply one durable DSH session event.
+   *
+   * @param {object} event DSH wire event: { type, seq, time, data, surfaceOp? }
+   * @param {{ live?: boolean }} [options]
+   * @returns {object[]} AgentLAN events to publish when live
+   */
+  ingestDurable(event, { live = false } = {}) {
+    if (!event || typeof event !== 'object' || typeof event.type !== 'string') return [];
+    if (typeof event.seq === 'number') {
+      if (event.seq <= this.lastSeq) return [];
+      this.lastSeq = event.seq;
+    }
+    // Surface replacements (compaction, pruning) change only the model-visible
+    // view; the chat transcript keeps the original messages.
+    if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return [];
+
+    const data = event.data;
+    switch (event.type) {
+      case 'turn/start':
+        if (typeof data?.turn === 'number') this.currentTurn = data.turn;
+        return [];
+      case 'turn/end': {
+        const events = this.finalizeTurn(data?.turn, itemStatusForTurnEnd(data?.reason));
+        return live ? events : [];
+      }
+      case 'user/message':
+        return this.handleUserMessage(event, live);
+      case 'assistant/message':
+        return this.handleAssistantMessage(event, live);
+      case 'assistant/attempt':
+        return this.handleAssistantAttempt(event, live);
+      case 'tool/call':
+        return this.handleToolCall(event, live);
+      case 'tool/result':
+        return this.handleToolResult(event, live);
+      default:
+        return [];
+    }
+  }
+
+  handleUserMessage(event, emit = true) {
+    const message = event.data;
+    if (!message || typeof message !== 'object' || message.role !== 'user') return [];
+    if (message.source?.kind !== 'user') return [];
+    const id = userItemIdForMessage(message, event.seq);
+    if (this.items.has(id)) return [];
+    const text = joinTextBlocks(message.content);
+    const attachments = attachmentsFromContent(message.content);
+    const turn = this.currentTurn;
+    const item = compact({
+      id,
+      role: 'user',
+      kind: 'message',
+      text,
+      createdAt: typeof event.time === 'number' ? event.time : this.now(),
+      status: 'complete',
+      runId: turn === null ? undefined : this.runIdForTurn(turn),
+      attachments,
+    });
+    this.touch(item);
+    return emit ? [{ type: 'transcript', sessionId: this.sessionId, items: this.snapshot() }] : [];
+  }
+
+  handleAssistantMessage(event, emit = true) {
+    const data = event.data ?? {};
+    const message = data.message;
+    const turn = data.turn;
+    const step = data.step;
+    if (!message || typeof message !== 'object' || !Number.isFinite(turn) || !Number.isFinite(step)) return [];
+    const time = typeof event.time === 'number' ? event.time : this.now();
+    const runId = this.runIdForTurn(turn);
+    const status = data.interrupted === true || message.interrupted === true ? 'stopped' : 'complete';
+    const text = joinTextBlocks(message.content);
+    const reasoning = joinReasoningBlocks(message.content);
+    const model = typeof message.source?.model === 'string' ? message.source.model : undefined;
+    const events = [];
+
+    const thinkingId = `think_${turn}_${step}`;
+    const textId = `asst_${turn}_${step}`;
+    const existingThinking = this.items.get(thinkingId);
+    if (reasoning.length > 0 || existingThinking) {
+      const previousText = existingThinking?.text ?? '';
+      const delta = reasoning.startsWith(previousText) ? reasoning.slice(previousText.length) : reasoning;
+      const item = compact({
+        ...(existingThinking ?? {}),
+        id: thinkingId,
+        role: 'assistant',
+        kind: 'thinking',
+        text: reasoning,
+        createdAt: time,
+        updatedAt: time,
+        status,
+        runId: existingThinking?.runId ?? runId,
+        model: existingThinking?.model ?? model,
+      });
+      this.touch(item);
+      this.turnOfItem.set(thinkingId, turn);
+      if (!existingThinking && this.items.has(textId)) {
+        // A step's thinking item is shown before its answer even when only the
+        // answer streamed before the commit.
+        const thinkingIndex = this.order.indexOf(thinkingId);
+        const textIndex = this.order.indexOf(textId);
+        if (thinkingIndex > textIndex && textIndex !== -1) {
+          this.order.splice(thinkingIndex, 1);
+          this.order.splice(textIndex, 0, thinkingId);
+        }
+      }
+      if (emit) events.push({
+        type: 'thinking',
+        sessionId: this.sessionId,
+        itemId: thinkingId,
+        runId: item.runId,
+        item,
+        delta,
+        done: true,
+      });
+    }
+
+    const existingText = this.items.get(textId);
+    if (text.length > 0 || existingText) {
+      const previousText = existingText?.text ?? '';
+      const delta = text.startsWith(previousText) ? text.slice(previousText.length) : text;
+      const item = compact({
+        ...(existingText ?? {}),
+        id: textId,
+        role: 'assistant',
+        kind: 'message',
+        text,
+        createdAt: time,
+        updatedAt: time,
+        status,
+        runId: existingText?.runId ?? runId,
+        model,
+      });
+      this.touch(item);
+      this.turnOfItem.set(textId, turn);
+      if (emit) events.push({
+        type: 'assistant',
+        sessionId: this.sessionId,
+        itemId: textId,
+        runId: item.runId,
+        item,
+        delta,
+        done: true,
+      });
+    }
+
+    this.forgetAttempts(turn, step);
+    return events;
+  }
+
+  handleAssistantAttempt(event, emit = true) {
+    const data = event.data ?? {};
+    const turn = data.turn;
+    const step = data.step;
+    if (!Number.isFinite(turn) || !Number.isFinite(step)) return [];
+    const time = typeof event.time === 'number' ? event.time : this.now();
+    const events = [];
+    for (const [itemId, kind] of [
+      [`think_${turn}_${step}`, 'thinking'],
+      [`asst_${turn}_${step}`, 'assistant'],
+    ]) {
+      const existing = this.items.get(itemId);
+      if (!existing || existing.status !== 'streaming') continue;
+      const item = { ...existing, status: 'failed', updatedAt: time };
+      this.touch(item);
+      if (emit) events.push({ type: kind, sessionId: this.sessionId, itemId, runId: item.runId, item, delta: '', done: true });
+    }
+    this.forgetAttempts(turn, step);
+    return events;
+  }
+
+  handleToolCall(event, emit = true) {
+    const data = event.data ?? {};
+    const callId = data.callId;
+    if (typeof callId !== 'string' || callId.length === 0) return [];
+    const time = typeof event.time === 'number' ? event.time : this.now();
+    const turn = Number.isFinite(data.turn) ? data.turn : this.currentTurn;
+    const id = `tool_${callId}`;
+    const existing = this.items.get(id);
+    const tool = compact({
+      callId,
+      name: typeof data.name === 'string' && data.name.length > 0 ? data.name : 'tool',
+      input: parseToolInput(data.arguments),
+      status: 'running',
+    });
+    const item = compact({
+      id,
+      role: 'assistant',
+      kind: 'tool',
+      text: '',
+      createdAt: existing?.createdAt ?? time,
+      updatedAt: time,
+      status: 'streaming',
+      runId: existing?.runId ?? (Number.isFinite(turn) ? this.runIdForTurn(turn) : undefined),
+      tool,
+    });
+    this.touch(item);
+    if (Number.isFinite(turn)) this.turnOfItem.set(id, turn);
+    return emit ? [{ type: 'tool', sessionId: this.sessionId, itemId: id, runId: item.runId, item, delta: '', done: false }] : [];
+  }
+
+  handleToolResult(event, emit = true) {
+    const data = event.data ?? {};
+    const message = data.message;
+    const callId = typeof message?.toolCallId === 'string' ? message.toolCallId : data.callId;
+    if (typeof callId !== 'string' || callId.length === 0) return [];
+    const time = typeof event.time === 'number' ? event.time : this.now();
+    const id = `tool_${callId}`;
+    const existing = this.items.get(id);
+    const knownTurn = this.turnOfItem.get(id);
+    const turn = Number.isFinite(data.turn) ? data.turn : knownTurn ?? this.currentTurn;
+    const output = joinTextBlocks(message?.content);
+    const isError = message?.isError === true || data.error !== undefined;
+    const tool = compact({
+      callId,
+      name: existing?.tool?.name ?? 'tool',
+      input: existing?.tool?.input,
+      output,
+      status: isError ? 'error' : 'completed',
+    });
+    const item = compact({
+      id,
+      role: 'assistant',
+      kind: 'tool',
+      text: output,
+      createdAt: existing?.createdAt ?? time,
+      updatedAt: time,
+      status: isError ? 'failed' : 'complete',
+      runId: existing?.runId ?? (Number.isFinite(turn) ? this.runIdForTurn(turn) : undefined),
+      tool,
+    });
+    this.touch(item);
+    if (Number.isFinite(turn)) this.turnOfItem.set(id, turn);
+    const previousText = existing?.text ?? '';
+    const delta = output.startsWith(previousText) ? output.slice(previousText.length) : output;
+    return emit ? [{ type: 'tool', sessionId: this.sessionId, itemId: id, runId: item.runId, item, delta, done: true }] : [];
+  }
+
+  /**
+   * Apply one transient assistant-stream frame (start/chunk/end) from DSH.
+   * Streaming text and reasoning become assistant/thinking item events; tool
+   * call items are driven by the durable tool/call and tool/result events.
+   */
+  handleStreamFrame(frame) {
+    if (!frame || typeof frame !== 'object') return [];
+    if (frame.type === 'start') {
+      if (typeof frame.attemptId === 'string' || typeof frame.attemptId === 'number') {
+        this.attempts.set(String(frame.attemptId), { turn: frame.turn, step: frame.step });
+      }
+      return [];
+    }
+    if (frame.type !== 'chunk') return [];
+    const attempt = this.attempts.get(String(frame.attemptId));
+    const chunk = frame.chunk;
+    if (!attempt || !chunk || typeof chunk !== 'object') return [];
+    const turn = attempt.turn;
+    const step = attempt.step;
+    if (!Number.isFinite(turn) || !Number.isFinite(step)) return [];
+    const time = typeof frame.time === 'number' ? frame.time : this.now();
+
+    if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
+      const text = typeof chunk.text === 'string' ? chunk.text : '';
+      if (text.length === 0) return [];
+      const isThinking = chunk.type === 'reasoning-delta';
+      const itemId = isThinking ? `think_${turn}_${step}` : `asst_${turn}_${step}`;
+      let existing = this.items.get(itemId);
+      if (existing && existing.status !== 'streaming') existing = undefined;
+      const runId = existing?.runId ?? this.runIdForTurn(turn);
+      const item = compact({
+        ...(existing ?? {}),
+        id: itemId,
+        role: 'assistant',
+        kind: isThinking ? 'thinking' : 'message',
+        text: `${existing?.text ?? ''}${text}`,
+        createdAt: existing?.createdAt ?? time,
+        updatedAt: time,
+        status: 'streaming',
+        runId,
+      });
+      this.touch(item);
+      this.turnOfItem.set(itemId, turn);
+      return [
+        {
+          type: isThinking ? 'thinking' : 'assistant',
+          sessionId: this.sessionId,
+          itemId,
+          runId,
+          item,
+          delta: text,
+          done: false,
+        },
+      ];
+    }
+    return [];
+  }
+
+  /**
+   * Close every streaming item belonging to a turn (turn end, cancellation or
+   * abrupt stop). Returns AgentLAN item events so clients receive done frames
+   * before the terminal run event.
+   */
+  finalizeTurn(turn, status) {
+    if (!Number.isFinite(turn)) return [];
+    const finalStatus = APPROVED_ITEM_STATUSES.has(status) ? status : 'complete';
+    const time = this.now();
+    const events = [];
+    for (const itemId of [...this.order]) {
+      const existing = this.items.get(itemId);
+      if (!existing || existing.status !== 'streaming') continue;
+      if (this.turnOfItem.get(itemId) !== turn) continue;
+      let item;
+      if (existing.kind === 'tool') {
+        item = {
+          ...existing,
+          updatedAt: time,
+          status: finalStatus === 'stopped' ? 'stopped' : 'failed',
+          tool: { ...(existing.tool ?? { callId: itemId, name: 'tool' }), status: 'error' },
+        };
+        this.touch(item);
+        events.push({ type: 'tool', sessionId: this.sessionId, itemId, runId: item.runId, item, delta: '', done: true });
+      } else {
+        item = { ...existing, updatedAt: time, status: finalStatus };
+        this.touch(item);
+        events.push({
+          type: existing.kind === 'thinking' ? 'thinking' : 'assistant',
+          sessionId: this.sessionId,
+          itemId,
+          runId: item.runId,
+          item,
+          delta: '',
+          done: true,
+        });
+      }
+    }
+    return events;
+  }
+}
+
+/** Find the open turn in a DSH event log (a turn/start without a matching turn/end). */
+export function openTurnFromEvents(events) {
+  let open = null;
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.type === 'turn/start' && typeof event.data?.turn === 'number') {
+      open = { turn: event.data.turn, startedAt: typeof event.time === 'number' ? event.time : undefined };
+    } else if (event.type === 'turn/end' && open && event.data?.turn === open.turn) {
+      open = null;
+    }
+  }
+  return open;
+}
+
+/** Highest event sequence number in a DSH event log, or -1 for an empty log. */
+export function maxEventSeq(events) {
+  let max = -1;
+  for (const event of Array.isArray(events) ? events : []) {
+    if (typeof event?.seq === 'number' && event.seq > max) max = event.seq;
+  }
+  return max;
+}

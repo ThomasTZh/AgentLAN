@@ -1,0 +1,371 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  TranscriptState,
+  itemStatusForTurnEnd,
+  joinReasoningBlocks,
+  joinTextBlocks,
+  mapTurnEndReason,
+  maxEventSeq,
+  openTurnFromEvents,
+  userItemIdForRequest,
+} from '../src/transcript.js';
+
+const T0 = 1_700_000_000_000;
+
+function ev(type, seq, data, time = T0 + seq * 100) {
+  return { type, seq, time, data };
+}
+
+function userMessage(seq, { id = `u${seq}`, rpcId, text = 'Hello', source = { kind: 'user' }, content } = {}) {
+  return ev('user/message', seq, {
+    id,
+    role: 'user',
+    source: { ...source, ...(rpcId ? { rpcId } : {}) },
+    content: content ?? [{ type: 'text', text }],
+  });
+}
+
+function assistantMessage(seq, { turn = 1, step = 1, text = 'Hi', reasoning = '', toolCalls = [], model = 'deepseek-flash', provider = 'deepseek-official', interrupted = false, id = `a_${turn}_${step}` } = {}) {
+  const content = [];
+  if (reasoning) content.push({ type: 'reasoning', text: reasoning });
+  if (text) content.push({ type: 'text', text });
+  for (const call of toolCalls) content.push({ type: 'tool-call', id: call.callId, name: call.name, arguments: call.arguments ?? '{}' });
+  return ev('assistant/message', seq, {
+    turn,
+    step,
+    message: { id, role: 'assistant', source: { kind: 'model', provider, model }, content },
+    stream: [],
+    ...(interrupted ? { interrupted: true } : {}),
+  });
+}
+
+function toolCall(seq, { turn = 1, step = 1, callId = 'call_1', name = 'bash', args = '{"cmd":"ls"}' } = {}) {
+  return ev('tool/call', seq, { turn, step, callId, name, arguments: args });
+}
+
+function toolResult(seq, { turn = 1, step = 1, callId = 'call_1', output = 'file.txt', isError = false } = {}) {
+  return ev('tool/result', seq, {
+    turn,
+    step,
+    message: { id: `tr_${callId}`, role: 'tool', toolCallId: callId, ...(isError ? { isError: true } : {}), content: [{ type: 'text', text: output }] },
+  });
+}
+
+function turnStart(seq, turn = 1) {
+  return ev('turn/start', seq, { turn });
+}
+
+function turnEnd(seq, turn = 1, reason = { kind: 'completed' }) {
+  return ev('turn/end', seq, { turn, reason });
+}
+
+function streamFrames(attemptId, turn, step, { reasoning = [], text = [] } = {}) {
+  const frames = [{ type: 'start', attemptId, revision: 1, startedAfterSeq: -1, turn, step }];
+  let index = 0;
+  for (const chunk of reasoning) {
+    frames.push({ type: 'chunk', attemptId, revision: 1, index: index++, time: T0, chunk });
+  }
+  for (const chunk of text) {
+    frames.push({ type: 'chunk', attemptId, revision: 1, index: index++, time: T0, chunk });
+  }
+  frames.push({ type: 'end', attemptId, revision: 1, index, outcome: { kind: 'committed', eventType: 'assistant/message', seq: 0 } });
+  return frames;
+}
+
+/** Minimal client-side transcript reducer matching the AgentLAN protocol. */
+function createClientTranscript() {
+  const items = new Map();
+  let order = [];
+  return {
+    apply(event) {
+      if (event.type === 'transcript') {
+        items.clear();
+        order = [];
+        for (const item of event.items) {
+          items.set(item.id, item);
+          order.push(item.id);
+        }
+        return;
+      }
+      if (event.type === 'assistant' || event.type === 'thinking' || event.type === 'tool') {
+        if (!items.has(event.itemId)) order.push(event.itemId);
+        items.set(event.itemId, event.item);
+      }
+    },
+    snapshot() {
+      return order.map((id) => items.get(id));
+    },
+  };
+}
+
+test('content helpers join text and reasoning blocks', () => {
+  assert.equal(joinTextBlocks([{ type: 'text', text: 'a' }, { type: 'reasoning', text: 'r' }, { type: 'text', text: 'b' }]), 'ab');
+  assert.equal(joinReasoningBlocks([{ type: 'text', text: 'a' }, { type: 'reasoning', text: 'r1' }, { type: 'reasoning', text: 'r2' }]), 'r1r2');
+  assert.equal(joinTextBlocks(undefined), '');
+  assert.equal(joinReasoningBlocks('nope'), '');
+  assert.equal(userItemIdForRequest('req_abc'), 'user_req_abc');
+});
+
+test('historical transcript normalizes user, thinking, assistant, tool and error items', () => {
+  const events = [
+    turnStart(0, 1),
+    // Injected context user messages and system/developer events are not chat items.
+    ev('system/message', 1, { turn: 1, step: 1, message: { id: 's1', role: 'system', content: [{ type: 'text', text: 'system' }], source: { kind: 'system-prompt' } } }),
+    ev('user/message', 2, { id: 'ctx1', role: 'user', source: { kind: 'instructions', form: 'instructions' }, content: [{ type: 'text', text: 'AGENTS.md content' }] }),
+    userMessage(3, { id: 'msg_u1', rpcId: 'req_1', text: 'List files' }),
+    assistantMessage(4, { turn: 1, step: 1, reasoning: 'Need the directory listing.', text: 'Sure, listing now.', toolCalls: [{ callId: 'call_1', name: 'bash', arguments: '{"cmd":"ls"}' }] }),
+    toolCall(5, { turn: 1, step: 1, callId: 'call_1', name: 'bash', args: '{"cmd":"ls"}' }),
+    toolResult(6, { turn: 1, step: 1, callId: 'call_1', output: 'file.txt' }),
+    assistantMessage(7, { turn: 1, step: 2, text: 'Done: file.txt.' }),
+    turnEnd(8, 1),
+    // Compaction replacement events must not duplicate the original messages.
+    ev('assistant/message', 9, { turn: 1, step: 1, message: { id: 'compact', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: 'summary' }] }, stream: [] }, T0 + 900),
+    // Second turn with an error tool result.
+    turnStart(10, 2),
+    userMessage(11, { id: 'msg_u2', text: 'Run failing tool', source: { kind: 'user', rpcId: 'req_2' } }),
+    toolCall(12, { turn: 2, step: 1, callId: 'call_2', name: 'fs_read', args: 'not-json' }),
+    toolResult(13, { turn: 2, step: 1, callId: 'call_2', output: 'Permission denied', isError: true }),
+    turnEnd(14, 2, { kind: 'error', error: { message: 'boom' } }),
+  ];
+  events[9].surfaceOp = { op: 'replace', startSeq: 4, endSeq: 4 };
+
+  const state = TranscriptState.fromEvents('sess_1', events, { runIdForTurn: (turn) => `run_turn_${turn}` });
+  const items = state.snapshot();
+  assert.deepEqual(
+    items.map((item) => [item.id, item.role, item.kind, item.status]),
+    [
+      ['user_req_1', 'user', 'message', 'complete'],
+      ['think_1_1', 'assistant', 'thinking', 'complete'],
+      ['asst_1_1', 'assistant', 'message', 'complete'],
+      ['tool_call_1', 'assistant', 'tool', 'complete'],
+      ['asst_1_2', 'assistant', 'message', 'complete'],
+      ['user_req_2', 'user', 'message', 'complete'],
+      ['tool_call_2', 'assistant', 'tool', 'failed'],
+    ],
+  );
+  const [user1, think1, asst1, tool1, asst2, user2, tool2] = items;
+  assert.equal(user1.text, 'List files');
+  assert.equal(user1.runId, 'run_turn_1');
+  assert.equal(think1.text, 'Need the directory listing.');
+  assert.equal(asst1.text, 'Sure, listing now.');
+  assert.equal(asst1.model, 'deepseek-flash');
+  assert.deepEqual(tool1.tool, { callId: 'call_1', name: 'bash', input: { cmd: 'ls' }, output: 'file.txt', status: 'completed' });
+  assert.equal(tool1.text, 'file.txt');
+  assert.equal(asst2.text, 'Done: file.txt.');
+  assert.equal(user2.text, 'Run failing tool');
+  assert.equal(tool2.text, 'Permission denied');
+  assert.equal(tool2.status, 'failed');
+  assert.deepEqual(tool2.tool, { callId: 'call_2', name: 'fs_read', input: 'not-json', output: 'Permission denied', status: 'error' });
+  assert.equal(state.lastSeq, 14);
+});
+
+test('user messages carry attachment descriptors and stable ids', () => {
+  const events = [
+    turnStart(0, 1),
+    ev('user/message', 1, {
+      id: 'msg_u1',
+      role: 'user',
+      source: { kind: 'user', rpcId: 'req_attach' },
+      content: [
+        { type: 'text', text: 'Look at these' },
+        { type: 'image', attachment: { attachmentId: 'att_img', mediaType: 'image/png', bytes: 123, width: 10, height: 10, name: 'photo.png' } },
+        { type: 'file', attachment: { attachmentId: 'att_file', name: 'report.pdf', bytes: 456 } },
+      ],
+    }),
+    turnEnd(2, 1),
+  ];
+  const items = TranscriptState.fromEvents('s1', events).snapshot();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, 'user_req_attach');
+  assert.deepEqual(items[0].attachments, [
+    { id: 'att_img', name: 'photo.png', mime: 'image/png', size: 123, kind: 'image' },
+    { id: 'att_file', name: 'report.pdf', mime: 'application/octet-stream', size: 456, kind: 'file' },
+  ]);
+  const plain = TranscriptState.fromEvents('s1', [turnStart(0, 1), userMessage(1, { id: 'msg_plain', text: 'no rpc' }), turnEnd(2, 1)]).snapshot();
+  assert.equal(plain[0].id, 'user_msg_plain');
+  assert.equal(plain[0].attachments, undefined);
+});
+
+test('live event flow emits transcript, assistant, thinking and tool events', () => {
+  const state = new TranscriptState('s1', { now: () => T0 + 9999 });
+  state.ingestDurable(turnStart(0, 1));
+  const userEvents = state.ingestDurable(userMessage(1, { rpcId: 'req_live', text: 'Hi there' }), { live: true });
+  assert.equal(userEvents.length, 1);
+  assert.equal(userEvents[0].type, 'transcript');
+  assert.deepEqual(userEvents[0].items.map((item) => item.id), ['user_req_live']);
+  // Replayed durable events are ignored by seq.
+  assert.deepEqual(state.ingestDurable(userMessage(1, { rpcId: 'req_live', text: 'duplicate' }), { live: true }), []);
+
+  const frames = [
+    ...streamFrames('att_1', 1, 1, {
+      reasoning: [{ type: 'block-start', index: 0, blockType: 'reasoning' }, { type: 'reasoning-delta', index: 0, text: 'Thinking ' }, { type: 'reasoning-delta', index: 0, text: 'hard' }],
+      text: [{ type: 'block-start', index: 1, blockType: 'text' }, { type: 'text-delta', index: 1, text: 'Hel' }, { type: 'text-delta', index: 1, text: 'lo' }],
+    }),
+  ];
+  const streamed = frames.flatMap((frame) => state.handleStreamFrame(frame));
+  assert.deepEqual(
+    streamed.map((event) => [event.type, event.itemId, event.delta, event.done]),
+    [
+      ['thinking', 'think_1_1', 'Thinking ', false],
+      ['thinking', 'think_1_1', 'hard', false],
+      ['assistant', 'asst_1_1', 'Hel', false],
+      ['assistant', 'asst_1_1', 'lo', false],
+    ],
+  );
+  assert.equal(streamed.at(-1).item.text, 'Hello');
+
+  const committed = state.ingestDurable(assistantMessage(2, { turn: 1, step: 1, reasoning: 'Thinking hard', text: 'Hello', toolCalls: [{ callId: 'call_1', name: 'bash' }] }), { live: true });
+  assert.deepEqual(committed.map((event) => [event.type, event.delta, event.done, event.item.status]), [
+    ['thinking', '', true, 'complete'],
+    ['assistant', '', true, 'complete'],
+  ]);
+
+  const callEvents = state.ingestDurable(toolCall(3, { callId: 'call_1', name: 'bash', args: '{"cmd":"pwd"}' }), { live: true });
+  assert.equal(callEvents.length, 1);
+  assert.equal(callEvents[0].type, 'tool');
+  assert.equal(callEvents[0].done, false);
+  assert.equal(callEvents[0].delta, '');
+  assert.equal(callEvents[0].item.status, 'streaming');
+  assert.deepEqual(callEvents[0].item.tool, { callId: 'call_1', name: 'bash', input: { cmd: 'pwd' }, status: 'running' });
+
+  const resultEvents = state.ingestDurable(toolResult(4, { callId: 'call_1', output: '/home/me' }), { live: true });
+  assert.equal(resultEvents.length, 1);
+  assert.equal(resultEvents[0].done, true);
+  assert.equal(resultEvents[0].delta, '/home/me');
+  assert.equal(resultEvents[0].item.status, 'complete');
+  assert.equal(resultEvents[0].item.tool.output, '/home/me');
+  assert.equal(resultEvents[0].item.tool.status, 'completed');
+
+  const endEvents = state.ingestDurable(turnEnd(5, 1), { live: true });
+  assert.deepEqual(endEvents, []);
+  assert.deepEqual(state.snapshot().map((item) => item.id), ['user_req_live', 'think_1_1', 'asst_1_1', 'tool_call_1']);
+});
+
+test('aborted turns and failed attempts close open streaming items', () => {
+  const state = new TranscriptState('s1', { now: () => T0 + 500 });
+  state.ingestDurable(turnStart(0, 1));
+  state.ingestDurable(userMessage(1, { rpcId: 'req_x', text: 'go' }), { live: true });
+  const frames = streamFrames('att_a', 1, 1, { text: [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'text-delta', index: 0, text: 'Partial' }] });
+  for (const frame of frames) state.handleStreamFrame(frame);
+  const aborted = state.ingestDurable(turnEnd(2, 1, { kind: 'aborted', reason: { kind: 'user' } }), { live: true });
+  assert.equal(aborted.length, 1);
+  assert.equal(aborted[0].type, 'assistant');
+  assert.equal(aborted[0].done, true);
+  assert.equal(aborted[0].item.status, 'stopped');
+  assert.equal(aborted[0].item.text, 'Partial');
+
+  // A failed attempt marks its open streaming item failed; a later retry may reuse the item id.
+  const retry = new TranscriptState('s1', { now: () => T0 });
+  retry.ingestDurable(turnStart(0, 1));
+  for (const frame of streamFrames('att_b', 1, 1, { text: [{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'text-delta', index: 0, text: 'Draft' }] })) retry.handleStreamFrame(frame);
+  const failed = retry.ingestDurable(ev('assistant/attempt', 1, { turn: 1, step: 1, stream: [] }), { live: true });
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].done, true);
+  assert.equal(failed[0].item.status, 'failed');
+  assert.equal(failed[0].delta, '');
+  // New attempt for the same step resets the stale failed text when streaming restarts.
+  retry.handleStreamFrame({ type: 'start', attemptId: 'att_c', revision: 1, turn: 1, step: 1 });
+  const restarted = retry.handleStreamFrame({ type: 'chunk', attemptId: 'att_c', revision: 1, index: 0, time: T0, chunk: { type: 'text-delta', index: 0, text: 'Fresh' } });
+  assert.equal(restarted[0].item.text, 'Fresh');
+  assert.equal(restarted[0].item.status, 'streaming');
+  // Turn ends with an error: remaining streaming items fail.
+  const endFail = retry.ingestDurable(turnEnd(2, 1, { kind: 'error', error: { message: 'nope' } }), { live: true });
+  assert.equal(endFail.length, 1);
+  assert.equal(endFail[0].item.status, 'failed');
+});
+
+test('stream frames for unknown attempts and non-delta chunks are ignored', () => {
+  const state = new TranscriptState('s1');
+  assert.deepEqual(state.handleStreamFrame(null), []);
+  assert.deepEqual(state.handleStreamFrame({ type: 'start', attemptId: 'a', turn: 1, step: 1 }), []);
+  assert.deepEqual(state.handleStreamFrame({ type: 'chunk', attemptId: 'unknown', revision: 1, index: 0, time: T0, chunk: { type: 'text-delta', index: 0, text: 'x' } }), []);
+  assert.deepEqual(
+    state.handleStreamFrame({ type: 'chunk', attemptId: 'a', revision: 1, index: 0, time: T0, chunk: { type: 'text-delta', index: 0, text: '' } }),
+    [],
+  );
+  assert.deepEqual(
+    state.handleStreamFrame({ type: 'chunk', attemptId: 'a', revision: 1, index: 1, time: T0, chunk: { type: 'tool-call-delta', index: 1, id: 'c1', argumentsDelta: '{}' } }),
+    [],
+  );
+  assert.deepEqual(state.handleStreamFrame({ type: 'end', attemptId: 'a', revision: 1, index: 2, outcome: { kind: 'abandoned' } }), []);
+  assert.equal(state.snapshot().length, 0);
+});
+
+test('turn-end reason mapping, open turn detection and max seq', () => {
+  assert.deepEqual(mapTurnEndReason({ kind: 'completed' }), { status: 'finished' });
+  assert.deepEqual(mapTurnEndReason({ kind: 'max-tokens' }), { status: 'finished' });
+  assert.deepEqual(mapTurnEndReason({ kind: 'blocked' }), { status: 'finished' });
+  assert.deepEqual(mapTurnEndReason({ kind: 'aborted', reason: { kind: 'user' } }), { status: 'stopped' });
+  assert.deepEqual(mapTurnEndReason({ kind: 'interrupted' }), { status: 'stopped' });
+  assert.deepEqual(mapTurnEndReason({ kind: 'error', error: { message: 'provider down' } }), {
+    status: 'error',
+    error: { code: 'bad-request', message: 'provider down' },
+  });
+  assert.deepEqual(mapTurnEndReason({ kind: 'error' }), { status: 'error', error: { code: 'bad-request', message: 'The DSH run failed.' } });
+  assert.deepEqual(mapTurnEndReason(undefined), { status: 'finished' });
+
+  assert.equal(itemStatusForTurnEnd({ kind: 'aborted' }), 'stopped');
+  assert.equal(itemStatusForTurnEnd({ kind: 'error' }), 'failed');
+  assert.equal(itemStatusForTurnEnd({ kind: 'completed' }), 'complete');
+
+  assert.equal(openTurnFromEvents([turnStart(0, 1), turnEnd(1, 1)]), null);
+  const open = openTurnFromEvents([turnStart(0, 1), turnEnd(1, 1), turnStart(2, 2), userMessage(3), turnStart(4, 2.5)]);
+  assert.equal(open.turn, 2.5);
+  assert.equal(open.startedAt, T0 + 400);
+  assert.equal(openTurnFromEvents([turnStart(0, 3), ev('turn/end', 1, { turn: 2, reason: { kind: 'completed' } })]).turn, 3);
+  assert.equal(maxEventSeq([]), -1);
+  assert.equal(maxEventSeq([{ seq: 2 }, { seq: 9 }, { seq: 4 }]), 9);
+});
+
+test('live replay round-trips to the historical transcript (normalized events round-trip)', () => {
+  const historyBeforeTurn2Answer = [
+    turnStart(0, 1),
+    userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'Please check the folder' }),
+    assistantMessage(2, { turn: 1, step: 1, reasoning: 'I should inspect it first.', text: 'Sure.', toolCalls: [{ callId: 'call_1', name: 'bash', arguments: '{"cmd":"ls"}' }] }),
+    toolCall(3, { turn: 1, step: 1, callId: 'call_1', name: 'bash', args: '{"cmd":"ls"}' }),
+    toolResult(4, { turn: 1, step: 1, callId: 'call_1', output: 'one.txt\ntwo.txt' }),
+    assistantMessage(5, { turn: 1, step: 2, text: 'There are two files: one.txt and two.txt.' }),
+    turnEnd(6, 1, { kind: 'completed' }),
+    turnStart(7, 2),
+    userMessage(8, { id: 'msg_u2', rpcId: 'req_2', text: 'Now a long streamed answer' }),
+  ];
+  // Turn 2's answer arrives through streaming frames followed by the durable commit.
+  const frames = streamFrames('att_2', 2, 1, {
+    reasoning: [{ type: 'block-start', index: 0, blockType: 'reasoning' }, { type: 'reasoning-delta', index: 0, text: 'planning ' }, { type: 'reasoning-delta', index: 0, text: 'answer' }],
+    text: [{ type: 'block-start', index: 1, blockType: 'text' }, { type: 'text-delta', index: 1, text: 'Streamed ' }, { type: 'text-delta', index: 1, text: 'answer' }],
+  });
+  const fullEvents = [
+    ...historyBeforeTurn2Answer,
+    assistantMessage(9, { turn: 2, step: 1, reasoning: 'planning answer', text: 'Streamed answer' }),
+    turnEnd(10, 2, { kind: 'completed' }),
+  ];
+  const historical = TranscriptState.fromEvents('s1', fullEvents, { runIdForTurn: (turn) => `run_turn_${turn}` }).snapshot();
+
+  const live = new TranscriptState('s1', { now: () => T0 + 5000, runIdForTurn: (turn) => `run_turn_${turn}` });
+  const client = createClientTranscript();
+  for (const event of fullEvents) {
+    if (event.type === 'assistant/message' && event.data.turn === 2) {
+      for (const frame of frames) {
+        for (const outgoing of live.handleStreamFrame(frame)) client.apply(outgoing);
+      }
+    }
+    for (const outgoing of live.ingestDurable(event, { live: true })) client.apply(outgoing);
+  }
+  assert.deepEqual(client.snapshot(), historical);
+  assert.deepEqual(live.snapshot(), historical);
+  assert.equal(historical.length, 8);
+  assert.deepEqual(
+    historical.map((item) => [item.id, item.kind]),
+    [
+      ['user_req_1', 'message'],
+      ['think_1_1', 'thinking'],
+      ['asst_1_1', 'message'],
+      ['tool_call_1', 'tool'],
+      ['asst_1_2', 'message'],
+      ['user_req_2', 'message'],
+      ['think_2_1', 'thinking'],
+      ['asst_2_1', 'message'],
+    ],
+  );
+});

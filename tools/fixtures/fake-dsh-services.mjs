@@ -1,0 +1,756 @@
+/**
+ * Independent fake DshServices for the cross-host conformance suite.
+ *
+ * Implements the documented DshServices seam (hosts/dsh/README.md) over an
+ * in-memory session store and a real temporary workspace tree. The real
+ * hosts/dsh adapter runs on top of it and is reached only through HTTP and
+ * WebSocket by the conformance tests.
+ *
+ * The fixture is intentionally independent from hosts/dsh/test-support: a fake
+ * written against the seam (not the host's own test helper) checks the host
+ * where a shared helper could mask a wiring defect.
+ *
+ * Scripted prompt markers (prefix of the prompt text):
+ *   "[hold]"  -> starts a turn and leaves it running until finishHeld()/cancel()
+ *   "[error]" -> starts a turn and ends it with an error reason
+ *   default   -> streaming frames + thinking + assistant text + tool call/result + completed turn
+ */
+
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { HostError } from '../../hosts/shared/src/index.js';
+
+export { encodeDshModelId, decodeDshModelId } from '../../hosts/dsh/src/index.js';
+
+const BASE_TIME = 1_700_000_000_000;
+
+const MODEL_CATALOG = Object.freeze({
+  default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+  groups: [
+    {
+      id: 'deepseek-official',
+      name: 'DeepSeek',
+      models: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek Flash',
+          reasoning: {
+            efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+            defaultEffort: 'low',
+          },
+        },
+        {
+          id: 'deepseek-pro',
+          name: 'DeepSeek Pro',
+          reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' },
+        },
+      ],
+    },
+  ],
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function cloneCatalog() {
+  return JSON.parse(JSON.stringify(MODEL_CATALOG));
+}
+
+function textParts(content) {
+  return (Array.isArray(content) ? content : [])
+    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('');
+}
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+export async function createFakeDshServices({ keep = false } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agentlan-conformance-dsh-'));
+  const home = root;
+  const projectA = path.join(root, 'proj-a');
+  const projectB = path.join(root, 'proj-b');
+  const hidden = path.join(root, '.hidden');
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'agentlan-conformance-outside-'));
+  await mkdir(path.join(projectA, 'docs'), { recursive: true });
+  await mkdir(path.join(projectA, 'nested', 'deeper'), { recursive: true });
+  await mkdir(projectB, { recursive: true });
+  await mkdir(hidden, { recursive: true });
+  await mkdir(path.join(outside, 'secret'), { recursive: true });
+  await symlink(path.join(outside, 'secret'), path.join(root, 'escape-link')).catch(() => {});
+
+  const sessions = new Map();
+  const workspaces = new Map();
+  const subscribers = new Set();
+  const interactionHandlers = new Set();
+  const calls = {
+    listSessions: 0,
+    searchSessions: [],
+    createSession: [],
+    prompt: [],
+    cancel: [],
+    renameSession: [],
+    archiveSession: [],
+    pinSession: [],
+    selectModel: [],
+    saveUpload: [],
+    buildPromptContent: [],
+    browseDirectories: [],
+  };
+  let sessionSeq = 0;
+  let workspaceSeq = 0;
+  let uploadSeq = 0;
+  let receiptSeq = 0;
+  let replySeq = 0;
+  const held = new Map(); // sessionId -> active held turn
+  let disposed = false;
+
+  function registerWorkspace(workspacePath, title) {
+    const resolved = path.resolve(workspacePath);
+    for (const workspace of workspaces.values()) {
+      if (path.resolve(workspace.path) === resolved) return workspace;
+    }
+    workspaceSeq += 1;
+    const workspace = { id: `ws_${workspaceSeq}`, path: resolved, title: title ?? path.basename(resolved) };
+    workspaces.set(workspace.id, workspace);
+    return workspace;
+  }
+
+  function nextTurn(sessionId) {
+    const row = rowOf(sessionId);
+    let turn = 0;
+    for (const event of row.events) {
+      if (event.type === 'turn/start' && typeof event.data?.turn === 'number') {
+        turn = Math.max(turn, event.data.turn);
+      }
+    }
+    return turn + 1;
+  }
+
+  function lastSeq(sessionId) {
+    const row = sessions.get(sessionId);
+    return row ? row.seq : -1;
+  }
+
+  function notify(sessionId, event) {
+    for (const handlers of [...subscribers]) {
+      try {
+        handlers.onSessionEvent?.(sessionId, event);
+      } catch {
+        // adapter callbacks report their own failures
+      }
+    }
+  }
+
+  function emit(sessionId, type, data, { time, notify: shouldNotify = true } = {}) {
+    const row = sessions.get(sessionId);
+    if (!row) throw new Error(`fixture: unknown session ${sessionId}`);
+    row.seq += 1;
+    row.time = Math.max(row.time + 1, typeof time === 'number' ? time : 0);
+    const event = { type, seq: row.seq, time: typeof time === 'number' ? time : row.time, data };
+    row.events.push(event);
+    row.updatedAt = Math.max(row.updatedAt, event.time);
+    if (shouldNotify) notify(sessionId, event);
+    return event;
+  }
+
+  function emitStream(sessionId, frame) {
+    for (const handlers of [...subscribers]) {
+      try {
+        handlers.onAssistantStream?.(sessionId, frame);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function rowOf(sessionId) {
+    const row = sessions.get(sessionId);
+    if (!row) throw new HostError('not-found', 'Chat not found.');
+    return row;
+  }
+
+  function setRunning(sessionId, running) {
+    const row = sessions.get(sessionId);
+    if (!row) return;
+    row.running = running === true;
+    for (const handlers of [...subscribers]) {
+      try {
+        handlers.onAgentStatus?.(sessionId, row.running);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function publicRow(row) {
+    const { events: _events, seq: _seq, time: _time, ...rest } = row;
+    return { ...rest };
+  }
+
+  function addSession({ sessionId, title = '', workspacePath = projectA, createdAt, updatedAt, pinned = false, archived = false, events = [] } = {}) {
+    sessionSeq += 1;
+    const id = sessionId ?? `s_${sessionSeq}`;
+    const workspace = registerWorkspace(workspacePath);
+    const row = {
+      sessionId: id,
+      title,
+      cwd: workspace.path,
+      workspaceId: workspace.id,
+      workspacePath: workspace.path,
+      workspaceTitle: workspace.title,
+      createdAt: createdAt ?? BASE_TIME,
+      updatedAt: updatedAt ?? BASE_TIME,
+      running: false,
+      pinned,
+      archived,
+      blank: false,
+      selectedModel: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+      events: [],
+      seq: -1,
+      time: BASE_TIME,
+    };
+    sessions.set(id, row);
+    for (const event of events) {
+      emit(id, event.type, event.data, { time: event.time, notify: false });
+    }
+    return row;
+  }
+
+  function dispatchInteraction(eventName, request) {
+    const callbacks = [];
+    for (const handlers of interactionHandlers) {
+      const fn = eventName === 'approval/request' ? handlers.onApprovalRequest : handlers.onQuestionRequest;
+      if (typeof fn === 'function') callbacks.push(fn);
+    }
+    const next = () => {
+      const callback = callbacks.shift();
+      if (callback) return Promise.resolve().then(() => callback(request, next));
+      return Promise.resolve(eventName === 'approval/request' ? 'unavailable' : undefined);
+    };
+    return next();
+  }
+
+  // ---------------------------------------------------------------- seeding
+
+  registerWorkspace(projectA, 'proj-a');
+  registerWorkspace(projectB, 'proj-b');
+  addSession({
+    sessionId: 's1',
+    title: 'Release checklist',
+    workspacePath: projectA,
+    createdAt: BASE_TIME,
+    updatedAt: BASE_TIME + 5000,
+    events: [
+      { type: 'turn/start', data: { turn: 1 }, time: BASE_TIME + 10 },
+      {
+        type: 'user/message',
+        data: {
+          id: 'msg_user_seed',
+          role: 'user',
+          source: { kind: 'user', rpcId: 'seed' },
+          content: [{ type: 'text', text: 'Please check the release checklist' }],
+        },
+        time: BASE_TIME + 20,
+      },
+      {
+        type: 'assistant/message',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: 'msg_asst_seed',
+            role: 'assistant',
+            source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
+            content: [{ type: 'text', text: 'The release checklist looks good.' }],
+          },
+          stream: [],
+        },
+        time: BASE_TIME + 30,
+      },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, time: BASE_TIME + 40 },
+    ],
+  });
+  addSession({
+    sessionId: 's2',
+    title: 'Fix login bug',
+    workspacePath: projectB,
+    createdAt: BASE_TIME + 1000,
+    updatedAt: BASE_TIME + 6000,
+    events: [
+      { type: 'turn/start', data: { turn: 1 }, time: BASE_TIME + 1010 },
+      {
+        type: 'user/message',
+        data: { id: 'msg_user_s2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Where is the banana?' }] },
+        time: BASE_TIME + 1020,
+      },
+      {
+        type: 'assistant/message',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: 'msg_asst_s2',
+            role: 'assistant',
+            source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-flash' },
+            content: [{ type: 'text', text: 'In the fruit bowl.' }],
+          },
+          stream: [],
+        },
+        time: BASE_TIME + 1030,
+      },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, time: BASE_TIME + 1040 },
+    ],
+  });
+  addSession({
+    sessionId: 's3',
+    title: 'Old prototype notes',
+    workspacePath: projectA,
+    createdAt: BASE_TIME + 2000,
+    updatedAt: BASE_TIME + 3000,
+    archived: true,
+  });
+
+  // ------------------------------------------------------------ seam methods
+
+  const services = {
+    available: {
+      rename: true,
+      workspace: true,
+      browse: true,
+      files: true,
+      images: true,
+      uploads: true,
+      search: true,
+      interactions: true,
+    },
+
+    async listSessions() {
+      calls.listSessions += 1;
+      return [...sessions.values()].map(publicRow);
+    },
+
+    async getSession(sessionId) {
+      const row = sessions.get(sessionId);
+      return row ? publicRow(row) : null;
+    },
+
+    async searchSessions(query) {
+      calls.searchSessions.push(query);
+      const needle = String(query ?? '').toLowerCase();
+      if (needle.length === 0) return [];
+      const hits = [];
+      for (const row of sessions.values()) {
+        for (const event of row.events) {
+          let text;
+          if (event.type === 'user/message') text = textParts(event.data?.content);
+          else if (event.type === 'assistant/message') text = textParts(event.data?.message?.content);
+          else continue;
+          const index = text.toLowerCase().indexOf(needle);
+          if (index === -1) continue;
+          hits.push({ sessionId: row.sessionId, snippet: text.slice(Math.max(0, index - 20), index + needle.length + 40) });
+          break;
+        }
+      }
+      return hits;
+    },
+
+    async createSession({ workspaceId, cwd, selection } = {}) {
+      calls.createSession.push({ workspaceId, cwd, selection });
+      let workspace;
+      if (workspaceId) {
+        workspace = workspaces.get(workspaceId);
+        if (!workspace) throw new HostError('not-found', 'That workspace no longer exists.');
+      } else if (cwd) {
+        for (const candidate of workspaces.values()) {
+          if (path.resolve(candidate.path) === path.resolve(cwd)) workspace = candidate;
+        }
+        if (!workspace) workspace = registerWorkspace(cwd);
+      } else {
+        throw new HostError('workspace-invalid', 'A workspace is required.');
+      }
+      const sessionId = `s_${sessionSeq + 1}`;
+      const row = addSession({ sessionId, title: '', workspacePath: workspace.path, createdAt: Date.now(), updatedAt: Date.now() });
+      row.blank = true;
+      if (selection) row.selectedModel = { ...selection };
+      return { sessionId };
+    },
+
+    async readSessionEvents(sessionId) {
+      const row = rowOf(sessionId);
+      return { events: row.events.map((event) => ({ ...event })) };
+    },
+
+    async prompt(sessionId, { requestId, content }) {
+      const row = rowOf(sessionId);
+      calls.prompt.push({ sessionId, requestId, content });
+      const text = textParts(content).trim();
+      setImmediate(() => {
+        if (disposed) return;
+        const run = text.startsWith('[hold]')
+          ? holdRun(sessionId, requestId, text)
+          : text.startsWith('[error]')
+            ? errorRun(sessionId, requestId, text)
+            : defaultRun(sessionId, requestId, text);
+        run.catch(() => {});
+      });
+      void row;
+      return { accepted: true };
+    },
+
+    async cancel(sessionId) {
+      calls.cancel.push(sessionId);
+      const row = rowOf(sessionId);
+      if (held.has(sessionId)) {
+        const turn = held.get(sessionId);
+        held.delete(sessionId);
+        endTurn(sessionId, { turn, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+        return { stopped: true };
+      }
+      return { stopped: row.running === true };
+    },
+
+    async renameSession(sessionId, title) {
+      calls.renameSession.push({ sessionId, title });
+      const row = rowOf(sessionId);
+      const normalized = String(title ?? '').trim();
+      if (normalized.length === 0) throw new HostError('bad-request', 'title must not be empty');
+      row.title = normalized;
+      emit(sessionId, 'session/title', { title: normalized, messageSeqs: [], source: 'user' });
+      return { title: normalized };
+    },
+
+    async archiveSession(sessionId, archived) {
+      calls.archiveSession.push({ sessionId, archived });
+      const row = rowOf(sessionId);
+      row.archived = archived === true;
+      if (row.archived) row.pinned = false;
+      return { archived: row.archived };
+    },
+
+    async pinSession(sessionId, pinned) {
+      calls.pinSession.push({ sessionId, pinned });
+      const row = rowOf(sessionId);
+      if (pinned && row.archived) throw new HostError('bad-request', 'Archived chats cannot be pinned.');
+      row.pinned = pinned === true;
+      return { pinned: row.pinned };
+    },
+
+    isRunning(sessionId) {
+      return sessions.get(sessionId)?.running === true;
+    },
+
+    async modelCatalog() {
+      return cloneCatalog();
+    },
+
+    async selectModel({ sessionId, provider, model, reasoningEffort }) {
+      calls.selectModel.push({ sessionId, provider, model, reasoningEffort });
+      const row = rowOf(sessionId);
+      const group = MODEL_CATALOG.groups.find((entry) => entry.id === provider);
+      const entry = group?.models.find((candidate) => candidate.id === model);
+      if (!entry) throw new HostError('bad-request', `Unknown model: ${provider}/${model}`);
+      if (reasoningEffort !== undefined && !(entry.reasoning?.efforts ?? []).some((effort) => effort.id === reasoningEffort)) {
+        throw new HostError('bad-request', `Unknown thinking level: ${reasoningEffort}`);
+      }
+      const selected = {
+        provider,
+        model,
+        ...(reasoningEffort ?? entry.reasoning?.defaultEffort ? { reasoningEffort: reasoningEffort ?? entry.reasoning?.defaultEffort } : {}),
+      };
+      row.selectedModel = { ...selected };
+      return { selected: { ...selected } };
+    },
+
+    async listWorkspaces() {
+      return [...workspaces.values()].map((workspace) => ({ ...workspace }));
+    },
+
+    async browseDirectories(requestedPath) {
+      calls.browseDirectories.push(requestedPath);
+      const lexical = path.resolve(requestedPath ?? home);
+      let target;
+      let info;
+      try {
+        info = await stat(lexical);
+        if (!info.isDirectory()) throw new HostError('workspace-invalid', 'That path is not a folder.');
+        // A DSH folder picker reports the resolved folder it actually lists.
+        target = await realpath(lexical);
+      } catch (error) {
+        if (error instanceof HostError) throw error;
+        if (error?.code === 'ENOTDIR') throw new HostError('workspace-invalid', 'That path is not a folder.');
+        if (error?.code === 'EINVAL' || error?.code === 'ELOOP') throw new HostError('workspace-invalid', 'That folder cannot be opened.');
+        throw new HostError('not-found', 'That folder does not exist.');
+      }
+      const entries = [];
+      for (const entry of await readdir(target, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        entries.push({ name: entry.name, path: path.join(target, entry.name), hidden: entry.name.startsWith('.') });
+      }
+      entries.sort((left, right) => left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }));
+      const crumbs = [];
+      let current = target;
+      for (;;) {
+        crumbs.unshift({ name: path.basename(current) || current, path: current, hidden: false });
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+      return { path: target, home, crumbs, entries, truncated: false };
+    },
+
+    async resolveWorkspace(workspacePath) {
+      const resolved = path.resolve(workspacePath);
+      let info;
+      try {
+        info = await stat(resolved);
+      } catch {
+        throw new HostError('not-found', 'That folder does not exist.');
+      }
+      if (!info.isDirectory()) throw new HostError('workspace-invalid', 'That path is not a folder.');
+      let workspace;
+      for (const candidate of workspaces.values()) {
+        if (path.resolve(candidate.path) === resolved) workspace = candidate;
+      }
+      if (!workspace) workspace = registerWorkspace(resolved);
+      return { workspaceId: workspace.id, path: workspace.path, title: workspace.title };
+    },
+
+    async saveUpload({ sessionId, kind, filename, mime, data }) {
+      rowOf(sessionId);
+      calls.saveUpload.push({ sessionId, kind, filename, mime, size: data.length });
+      uploadSeq += 1;
+      const id = `up_conformance_${uploadSeq}`;
+      const name = path.basename(filename || 'file');
+      const attachment = {
+        id,
+        name,
+        mime: mime || (kind === 'image' ? 'image/png' : 'application/octet-stream'),
+        size: data.length,
+        kind,
+        sha256: sha256(data),
+      };
+      if (kind === 'image') {
+        return {
+          attachment,
+          ref: { type: 'image', data: data.toString('base64'), mediaType: attachment.mime, name },
+        };
+      }
+      receiptSeq += 1;
+      return { attachment, ref: { type: 'file', receiptId: `rcpt_${receiptSeq}` } };
+    },
+
+    async buildPromptContent({ sessionId, text, refs }) {
+      rowOf(sessionId);
+      calls.buildPromptContent.push({ sessionId, text, refs });
+      const parts = [];
+      if (typeof text === 'string' && text.trim().length > 0) parts.push({ type: 'text', text });
+      for (const ref of refs ?? []) {
+        if (ref.type === 'image') parts.push({ type: 'image', mediaType: ref.mediaType, data: ref.data, name: ref.name });
+        else if (ref.type === 'file') parts.push({ type: 'file', receiptId: ref.receiptId });
+      }
+      return parts;
+    },
+
+    subscribe(handlers) {
+      subscribers.add(handlers);
+      return () => {
+        subscribers.delete(handlers);
+      };
+    },
+
+    subscribeInteractions(handlers) {
+      interactionHandlers.add(handlers);
+      return () => {
+        interactionHandlers.delete(handlers);
+      };
+    },
+
+    cancelForwardedInteraction() {
+      return false;
+    },
+
+    async answerContinuedQuestion() {
+      return true;
+    },
+  };
+
+  // ------------------------------------------------------- run script helpers
+
+  function beginTurn(sessionId, { turn, rpcId, text = '', attachments, time } = {}) {
+    setRunning(sessionId, true);
+    emit(sessionId, 'turn/start', { turn });
+    const content = [];
+    if (text) content.push({ type: 'text', text });
+    for (const attachment of attachments ?? []) content.push(attachment);
+    emit(sessionId, 'user/message', {
+      id: `msg_user_${turn}_${randomBytes(4).toString('hex')}`,
+      role: 'user',
+      source: { kind: 'user', ...(rpcId ? { rpcId } : {}) },
+      content,
+    }, time !== undefined ? { time } : undefined);
+  }
+
+  function appendAssistant(sessionId, { turn, step, messageId, text = '', reasoning = '', toolCalls = [], provider = 'deepseek-official', model = 'deepseek-flash', interrupted = false } = {}) {
+    const content = [];
+    if (reasoning) content.push({ type: 'reasoning', text: reasoning });
+    if (text) content.push({ type: 'text', text });
+    for (const call of toolCalls) {
+      content.push({ type: 'tool-call', id: call.callId, name: call.name, arguments: call.arguments });
+    }
+    return emit(sessionId, 'assistant/message', {
+      turn,
+      step,
+      message: {
+        id: messageId ?? `msg_asst_${turn}_${step}`,
+        role: 'assistant',
+        source: { kind: 'model', provider, model },
+        content,
+      },
+      stream: [],
+      ...(interrupted ? { interrupted: true } : {}),
+    });
+  }
+
+  function appendToolCall(sessionId, { turn, step, callId, name, args = '{}' } = {}) {
+    return emit(sessionId, 'tool/call', { turn, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
+  }
+
+  function appendToolResult(sessionId, { turn, step, callId, output = '', isError = false } = {}) {
+    return emit(sessionId, 'tool/result', {
+      turn,
+      step,
+      message: {
+        id: `msg_tool_${callId}`,
+        role: 'tool',
+        toolCallId: callId,
+        ...(isError ? { isError: true } : {}),
+        content: [{ type: 'text', text: output }],
+      },
+    });
+  }
+
+  function endTurn(sessionId, { turn, reason = { kind: 'completed' } } = {}) {
+    setRunning(sessionId, false);
+    return emit(sessionId, 'turn/end', { turn, reason });
+  }
+
+  async function defaultRun(sessionId, requestId, text) {
+    const turn = nextTurn(sessionId);
+    beginTurn(sessionId, { turn, rpcId: requestId, text });
+    await sleep(5);
+    const attemptId = `att_${turn}_${randomBytes(3).toString('hex')}`;
+    const base = BASE_TIME + 100_000;
+    emitStream(sessionId, { type: 'start', attemptId, revision: 1, turn, step: 1, startedAfterSeq: lastSeq(sessionId) });
+    emitStream(sessionId, { type: 'chunk', attemptId, revision: 1, index: 0, time: base, chunk: { type: 'block-start', index: 0, blockType: 'text' } });
+    emitStream(sessionId, { type: 'chunk', attemptId, revision: 1, index: 1, time: base + 1, chunk: { type: 'text-delta', index: 0, text: 'Echo: ' } });
+    emitStream(sessionId, { type: 'chunk', attemptId, revision: 1, index: 2, time: base + 2, chunk: { type: 'text-delta', index: 0, text } });
+    emitStream(sessionId, {
+      type: 'end',
+      attemptId,
+      revision: 1,
+      index: 3,
+      outcome: { kind: 'committed', eventType: 'assistant/message', seq: lastSeq(sessionId) + 1 },
+    });
+    await sleep(5);
+    appendAssistant(sessionId, { turn, step: 1, reasoning: 'Considering the request.', text: `Echo: ${text}` });
+    await sleep(5);
+    appendToolCall(sessionId, { turn, step: 1, callId: `call_${turn}`, name: 'bash', args: { command: 'ls' } });
+    await sleep(5);
+    appendToolResult(sessionId, { turn, step: 1, callId: `call_${turn}`, output: 'file.txt' });
+    await sleep(5);
+    endTurn(sessionId, { turn, reason: { kind: 'completed' } });
+  }
+
+  async function holdRun(sessionId, requestId, text) {
+    const turn = nextTurn(sessionId);
+    beginTurn(sessionId, { turn, rpcId: requestId, text });
+    held.set(sessionId, turn);
+    void requestId;
+  }
+
+  async function errorRun(sessionId, requestId, text) {
+    const turn = nextTurn(sessionId);
+    beginTurn(sessionId, { turn, rpcId: requestId, text });
+    await sleep(5);
+    endTurn(sessionId, { turn, reason: { kind: 'error', error: { message: 'Provider failed.' } } });
+  }
+
+  // ------------------------------------------------------- fixture-only API
+
+  const fixture = {
+    home,
+    root,
+    projectA,
+    projectB,
+    outside,
+    hidden,
+    baseTime: BASE_TIME,
+    sessions,
+    workspaces,
+    calls,
+    services,
+    payload: textParts,
+    emit,
+    emitStream,
+    setRunning,
+    beginTurn,
+    appendAssistant,
+    appendToolCall,
+    appendToolResult,
+    endTurn,
+    requestApproval({ sessionId = 's1', toolName = 'bash', callId = 'call_approval', reason = 'Allow bash to run ls?' } = {}) {
+      rowOf(sessionId);
+      const request = { agent: { id: sessionId, session: { id: sessionId } }, toolName, callId, reason };
+      return dispatchInteraction('approval/request', request);
+    },
+    requestQuestion({
+      sessionId = 's1',
+      callId = 'call_question',
+      questions = [
+        { id: 'q1', header: 'Release', question: 'Which channel should ship first?', options: [{ label: 'Stable' }, { label: 'Beta' }] },
+        { id: 'q2', question: 'Add a note for the release?' },
+      ],
+    } = {}) {
+      rowOf(sessionId);
+      const request = { questions, agent: { id: sessionId, session: { id: sessionId } }, wait: { callId, timed: false } };
+      return dispatchInteraction('user-questions/request', request);
+    },
+    async requestQuestionReply({ sessionId = 's1', callId = 'call_question', answers = [] } = {}) {
+      rowOf(sessionId);
+      replySeq += 1;
+      return emit(sessionId, 'user/message', {
+        id: `msg_reply_${replySeq}`,
+        role: 'user',
+        source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user_question', callId, questions: [], answers }),
+          },
+        ],
+      });
+    },
+    holds(sessionId) {
+      return held.has(sessionId);
+    },
+    finishHeld(sessionId, reason = { kind: 'completed' }) {
+      if (!held.has(sessionId)) return false;
+      const turn = held.get(sessionId);
+      held.delete(sessionId);
+      endTurn(sessionId, { turn, reason });
+      return true;
+    },
+    async cleanup() {
+      disposed = true;
+      if (keep) return;
+      await rm(root, { recursive: true, force: true }).catch(() => {});
+      await rm(outside, { recursive: true, force: true }).catch(() => {});
+    },
+  };
+
+  return fixture;
+}

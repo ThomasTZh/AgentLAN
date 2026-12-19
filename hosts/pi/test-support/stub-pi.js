@@ -1,0 +1,730 @@
+#!/usr/bin/env node
+/**
+ * Stub Pi RPC process for AgentLAN Pi host tests.
+ *
+ * Speaks the public Pi RPC JSONL protocol (commands/responses/events and
+ * extension_ui dialogs) without ever loading a model or calling the network.
+ * Prompt text can contain TRIGGER_* markers to select a scripted behavior.
+ *
+ * Test-only environment:
+ *   STUB_PI_LOG             JSONL file receiving spawn/command/ui records.
+ *   STUB_PI_SESSION_DIR     Directory where scripted session files are written.
+ *   STUB_PI_LOAD_MS         Delay before the assistant stream starts (default 15).
+ *   STUB_PI_STEP_MS         Delay between scripted stream events (default 5).
+ *   STUB_PI_HOLD_MS         Safety timeout for a held prompt (default 30000).
+ *   STUB_PI_MODELS          JSON array of available models.
+ *   STUB_PI_THINKING        JSON array of thinking levels.
+ */
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import process from 'node:process';
+import { StringDecoder } from 'node:string_decoder';
+
+const argv = process.argv.slice(2);
+const LOG_PATH = process.env.STUB_PI_LOG || '';
+const LOAD_MS = Number.isInteger(Number(process.env.STUB_PI_LOAD_MS)) && process.env.STUB_PI_LOAD_MS !== undefined
+  ? Number(process.env.STUB_PI_LOAD_MS)
+  : 15;
+const STEP_MS = Number.isInteger(Number(process.env.STUB_PI_STEP_MS)) && process.env.STUB_PI_STEP_MS !== undefined
+  ? Number(process.env.STUB_PI_STEP_MS)
+  : 5;
+const HOLD_MS = Number.isInteger(Number(process.env.STUB_PI_HOLD_MS)) && process.env.STUB_PI_HOLD_MS !== undefined
+  ? Number(process.env.STUB_PI_HOLD_MS)
+  : 30_000;
+
+function log(record) {
+  if (!LOG_PATH) return;
+  try {
+    appendFileSync(LOG_PATH, `${JSON.stringify(record)}\n`);
+  } catch {
+    // tests should not fail the stub because of logging
+  }
+}
+
+function argValue(name) {
+  const index = argv.indexOf(name);
+  if (index !== -1 && index + 1 < argv.length) return argv[index + 1];
+  const prefixed = argv.find((arg) => arg.startsWith(`${name}=`));
+  if (prefixed) return prefixed.slice(name.length + 1);
+  return undefined;
+}
+
+function readJsonEnv(name, fallback) {
+  try {
+    const raw = process.env[name];
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const delay = (ms) => (ms > 0 ? sleep(ms) : Promise.resolve());
+
+function emit(record) {
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+function respond(id, command, data) {
+  const record = { type: 'response', id, command, success: true };
+  if (data !== undefined) record.data = data;
+  emit(record);
+}
+
+function respondError(id, command, message) {
+  emit({ type: 'response', id, command, success: false, error: message });
+}
+
+function randomId() {
+  return randomBytes(4).toString('hex');
+}
+
+// ------------------------------------------------------------ session store
+
+function resolvedSessionDir() {
+  return argValue('--session-dir') || process.env.STUB_PI_SESSION_DIR || null;
+}
+
+function fileTimestamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function readSessionFile(filePath) {
+  const entries = [];
+  let header = null;
+  let lastId = null;
+  let name;
+  try {
+    const text = readFileSync(filePath, 'utf8');
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (line.trim().length === 0) continue;
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!header && record.type === 'session') {
+        header = record;
+        continue;
+      }
+      if (typeof record.id === 'string') lastId = record.id;
+      if (record.type === 'session_info') name = typeof record.name === 'string' ? record.name : undefined;
+      entries.push(record);
+    }
+  } catch {
+    return { header: null, entries: [], lastId: null, name: undefined };
+  }
+  return { header, entries, lastId, name };
+}
+
+const models = readJsonEnv('STUB_PI_MODELS', [
+  { id: 'stub-model', name: 'Stub Model', provider: 'stub', reasoning: true, input: ['text', 'image'] },
+]);
+const thinkingLevels = readJsonEnv('STUB_PI_THINKING', ['off', 'low', 'medium', 'high']);
+const stateModel = readJsonEnv('STUB_PI_STATE_MODEL', models[0] ?? null);
+
+const noSession = argv.includes('--no-session');
+const sessionIdArg = argValue('--session-id');
+const sessionFileArg = argValue('--session');
+const nameArg = argValue('--name');
+
+const sessionDir = resolvedSessionDir();
+
+const state = {
+  probe: noSession,
+  sessionId: null,
+  sessionFile: null,
+  sessionName: nameArg,
+  cwd: process.cwd(),
+  lastEntryId: null,
+  header: null,
+  activeRun: null,
+  abortRequested: false,
+  model: stateModel ? { ...stateModel } : null,
+  thinkingLevel: 'low',
+  sessionInfoWritten: false,
+  uiCounter: 0,
+  pendingUi: new Map(),
+};
+
+function initializeSession() {
+  if (noSession) {
+    state.sessionId = 'stub-probe';
+    return;
+  }
+  if (sessionFileArg) {
+    const existing = readSessionFile(sessionFileArg);
+    state.sessionFile = sessionFileArg;
+    state.header = existing.header ?? {
+      type: 'session',
+      version: 3,
+      id: existing.header?.id ?? randomId(),
+      timestamp: new Date().toISOString(),
+      cwd: process.cwd(),
+    };
+    state.sessionId = state.header.id;
+    state.cwd = state.header.cwd ?? process.cwd();
+    state.lastEntryId = existing.lastId;
+    state.sessionName = nameArg ?? existing.name;
+    state.sessionInfoWritten = existing.entries.some((entry) => entry.type === 'session_info');
+    return;
+  }
+  let sessionId = sessionIdArg;
+  if (!sessionId) sessionId = randomId();
+  if (sessionDir) {
+    // Match Pi's --session-id behavior: reuse a project session with this id.
+    let found = null;
+    try {
+      const dirEntries = existsSync(sessionDir) ? readdirSync(sessionDir) : [];
+      for (const name of dirEntries) {
+        if (!name.endsWith('.jsonl')) continue;
+        const candidate = path.join(sessionDir, name);
+        const parsed = readSessionFile(candidate);
+        if (parsed.header?.id === sessionId) {
+          found = candidate;
+          break;
+        }
+      }
+    } catch {
+      found = null;
+    }
+    if (found) {
+      const existing = readSessionFile(found);
+      state.sessionFile = found;
+      state.header = existing.header;
+      state.sessionId = sessionId;
+      state.cwd = existing.header?.cwd ?? process.cwd();
+      state.lastEntryId = existing.lastId;
+      state.sessionName = nameArg ?? existing.name;
+      state.sessionInfoWritten = existing.entries.some((entry) => entry.type === 'session_info');
+      return;
+    }
+    state.sessionId = sessionId;
+    state.cwd = process.cwd();
+    state.sessionFile = path.join(sessionDir, `${fileTimestamp()}_${sessionId}.jsonl`);
+    state.header = {
+      type: 'session',
+      version: 3,
+      id: sessionId,
+      timestamp: new Date().toISOString(),
+      cwd: state.cwd,
+    };
+    return;
+  }
+  state.sessionId = sessionId;
+  state.cwd = process.cwd();
+}
+
+function ensureDirectory(dir) {
+  if (!dir) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // ignore
+  }
+}
+
+function writeNewSessionFile() {
+  if (noSession || !state.sessionFile || existsSync(state.sessionFile)) return;
+  ensureDirectory(path.dirname(state.sessionFile));
+  const lines = [JSON.stringify(state.header)];
+  if (state.sessionName) {
+    state.lastEntryId = randomId();
+    lines.push(JSON.stringify({
+      type: 'session_info',
+      id: state.lastEntryId,
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      name: state.sessionName,
+    }));
+    state.sessionInfoWritten = true;
+  }
+  writeFileSync(state.sessionFile, `${lines.join('\n')}\n`, 'utf8');
+}
+
+function appendSessionEntries(entryFields) {
+  if (noSession || !state.sessionFile) return;
+  writeNewSessionFile();
+  if (!existsSync(state.sessionFile)) return;
+  const lines = [];
+  for (const fields of entryFields) {
+    const id = randomId();
+    const entry = {
+      type: fields.type,
+      id,
+      parentId: state.lastEntryId,
+      timestamp: new Date().toISOString(),
+      ...fields,
+    };
+    state.lastEntryId = id;
+    lines.push(JSON.stringify(entry));
+  }
+  try {
+    appendFileSync(state.sessionFile, `${lines.join('\n')}\n`, 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function appendSessionInfo(name) {
+  state.sessionName = name;
+  if (noSession || !state.sessionFile || !existsSync(state.sessionFile)) return;
+  appendSessionEntries([{ type: 'session_info', name }]);
+  state.sessionInfoWritten = true;
+}
+
+initializeSession();
+
+const spawnRecord = {
+  event: 'spawn',
+  pid: process.pid,
+  argv,
+  cwd: process.cwd(),
+  probe: noSession,
+  sessionId: state.sessionId,
+  sessionFile: state.sessionFile,
+  sessionDir,
+};
+log(spawnRecord);
+
+// --------------------------------------------------------------- run logic
+
+function uiRequest(method, fields) {
+  state.uiCounter += 1;
+  const id = `ui-${method}-${state.uiCounter}`;
+  return new Promise((resolve) => {
+    state.pendingUi.set(id, resolve);
+    emit({ type: 'extension_ui_request', id, method, ...fields });
+  });
+}
+
+async function waitForAbortOr(ms) {
+  const deadline = Date.now() + Math.max(0, ms);
+  while (!state.abortRequested && Date.now() < deadline) {
+    await sleep(Math.min(10, Math.max(1, deadline - Date.now())));
+  }
+}
+
+function userMessageRecord(text, images = []) {
+  const content = [{ type: 'text', text }];
+  for (const image of images) content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+  return {
+    role: 'user',
+    content,
+    timestamp: Date.now(),
+  };
+}
+
+async function defaultRun(prompt, command) {
+  const startedAt = Date.now();
+  const trigger = prompt.message ?? '';
+  const images = Array.isArray(command.images) ? command.images : [];
+  emit({ type: 'agent_start' });
+  emit({ type: 'turn_start' });
+  const userMessage = userMessageRecord(trigger, images);
+  emit({ type: 'message_start', message: userMessage });
+  emit({ type: 'message_end', message: userMessage });
+  await delay(LOAD_MS);
+  if (state.abortRequested) return finishAborted();
+  const assistantPending = {
+    role: 'assistant',
+    content: [],
+    api: 'stub',
+    provider: state.model?.provider ?? 'stub',
+    model: state.model?.id ?? 'stub-model',
+    stopReason: 'pending',
+    timestamp: Date.now(),
+  };
+  emit({ type: 'message_start', message: assistantPending });
+  if (trigger.includes('TRIGGER_ERROR')) {
+    await delay(STEP_MS);
+    const errorMessage = 'Simulated provider failure.';
+    const failed = {
+      role: 'assistant',
+      content: [],
+      api: 'stub',
+      provider: state.model?.provider ?? 'stub',
+      model: state.model?.id ?? 'stub-model',
+      stopReason: 'error',
+      errorMessage,
+      timestamp: Date.now(),
+    };
+    emit({ type: 'message_end', message: failed });
+    emit({ type: 'turn_end', message: failed, toolResults: [] });
+    emit({ type: 'agent_end', messages: [failed], willRetry: false });
+    emit({ type: 'agent_settled', aborted: false });
+    appendSessionEntries([{ type: 'message', message: failed }]);
+    log({ event: 'run_end', kind: 'error', message: errorMessage, sessionId: state.sessionId });
+    void startedAt;
+    return;
+  }
+
+  let uiAnswerText = '';
+  const uiTimeout = trigger.includes('TRIGGER_INTERACTION_TIMEOUT') ? { timeout: 80 } : {};
+  const uiRequestFor = (method, fields, transform) => uiRequest(method, fields).then((response) => {
+    log({ event: 'extension_ui_response_received', method, id: response.id, response });
+    return transform(response);
+  });
+
+  if (trigger.includes('TRIGGER_INTERACTION_CONFIRM')) {
+    const result = await uiRequestFor('confirm', { title: 'Allow tool?', message: 'Run a dangerous command?', ...uiTimeout }, (r) => (r.cancelled ? 'cancelled' : r.confirmed ? 'allowed' : 'denied'));
+    uiAnswerText = `decision:${result}`;
+  } else if (trigger.includes('TRIGGER_INTERACTION_SELECT')) {
+    const result = await uiRequestFor('select', { title: 'Choose one', options: ['Alpha', 'Beta'], ...uiTimeout }, (r) => (r.cancelled ? 'cancelled' : String(r.value)));
+    uiAnswerText = `selected:${result}`;
+  } else if (trigger.includes('TRIGGER_INTERACTION_INPUT')) {
+    const result = await uiRequestFor('input', { title: 'Your name', placeholder: 'type here', ...uiTimeout }, (r) => (r.cancelled ? 'cancelled' : String(r.value)));
+    uiAnswerText = `input:${result}`;
+  } else if (trigger.includes('TRIGGER_INTERACTION_EDITOR')) {
+    const result = await uiRequestFor('editor', { title: 'Edit notes', prefill: 'initial', ...uiTimeout }, (r) => (r.cancelled ? 'cancelled' : String(r.value)));
+    uiAnswerText = `edited:${result}`;
+  }
+  if (state.abortRequested) return finishAborted();
+
+  const thinkingText = 'Thinking...';
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: thinkingText } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: thinkingText } });
+  await delay(STEP_MS);
+  if (state.abortRequested) return finishAborted();
+
+  const text1 = uiAnswerText.length > 0 ? `Echo: ${uiAnswerText}` : 'Hello ';
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_start', contentIndex: 1 } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: text1 } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_end', contentIndex: 1, content: text1 } });
+  await delay(STEP_MS);
+  if (state.abortRequested) return finishAborted();
+
+  const argsText = '{"command":"ls -la"}';
+  emit({
+    type: 'message_update',
+    usage: {},
+    assistantMessageEvent: { type: 'toolcall_start', contentIndex: 2, id: 'call_1', toolName: 'bash' },
+  });
+  await delay(STEP_MS);
+  emit({
+    type: 'message_update',
+    usage: {},
+    assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 2, delta: argsText },
+  });
+  await delay(STEP_MS);
+  emit({
+    type: 'message_update',
+    usage: {},
+    assistantMessageEvent: {
+      type: 'toolcall_end',
+      contentIndex: 2,
+      toolCall: { id: 'call_1', name: 'bash', arguments: { command: 'ls -la' } },
+    },
+  });
+  await delay(STEP_MS);
+
+  const firstAssistant = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: thinkingText },
+      { type: 'text', text: text1 },
+      { type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'ls -la' } },
+    ],
+    api: 'stub',
+    provider: state.model?.provider ?? 'stub',
+    model: state.model?.id ?? 'stub-model',
+    stopReason: 'toolUse',
+    timestamp: Date.now(),
+  };
+  emit({ type: 'message_end', message: firstAssistant });
+  emit({ type: 'turn_end', message: firstAssistant, toolResults: [] });
+  await delay(STEP_MS);
+  if (state.abortRequested) return finishAborted();
+
+  emit({
+    type: 'tool_execution_start',
+    toolCallId: 'call_1',
+    toolName: 'bash',
+    args: { command: 'ls -la' },
+  });
+  await delay(STEP_MS);
+  emit({
+    type: 'tool_execution_update',
+    toolCallId: 'call_1',
+    toolName: 'bash',
+    args: { command: 'ls -la' },
+    partialResult: { content: [{ type: 'text', text: 'file1\n' }], details: {} },
+  });
+  await delay(STEP_MS);
+  emit({
+    type: 'tool_execution_update',
+    toolCallId: 'call_1',
+    toolName: 'bash',
+    args: { command: 'ls -la' },
+    partialResult: { content: [{ type: 'text', text: 'file1\nfile2\n' }], details: {} },
+  });
+  await delay(STEP_MS);
+  const toolOutput = 'file1\nfile2\n';
+  const toolResult = {
+    role: 'toolResult',
+    toolCallId: 'call_1',
+    toolName: 'bash',
+    content: [{ type: 'text', text: toolOutput }],
+    isError: false,
+    timestamp: Date.now(),
+  };
+  emit({
+    type: 'tool_execution_end',
+    toolCallId: 'call_1',
+    toolName: 'bash',
+    result: { content: [{ type: 'text', text: toolOutput }], details: {} },
+    isError: false,
+    durationMs: 3,
+  });
+  emit({ type: 'message_start', message: toolResult });
+  emit({ type: 'message_end', message: toolResult });
+  await delay(STEP_MS);
+  if (state.abortRequested) return finishAborted();
+
+  const secondPending = {
+    role: 'assistant',
+    content: [],
+    api: 'stub',
+    provider: state.model?.provider ?? 'stub',
+    model: state.model?.id ?? 'stub-model',
+    stopReason: 'pending',
+    timestamp: Date.now(),
+  };
+  emit({ type: 'turn_start' });
+  emit({ type: 'message_start', message: secondPending });
+  await delay(STEP_MS);
+  const finalText = 'Done.';
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_start', contentIndex: 0 } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: finalText } });
+  await delay(STEP_MS);
+  emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: finalText } });
+  await delay(STEP_MS);
+  const finalAssistant = {
+    role: 'assistant',
+    content: [{ type: 'text', text: finalText }],
+    api: 'stub',
+    provider: state.model?.provider ?? 'stub',
+    model: state.model?.id ?? 'stub-model',
+    stopReason: 'stop',
+    timestamp: Date.now(),
+  };
+  emit({ type: 'message_end', message: finalAssistant });
+  emit({ type: 'turn_end', message: finalAssistant, toolResults: [] });
+  emit({ type: 'agent_end', messages: [finalAssistant], willRetry: false });
+  emit({ type: 'agent_settled', aborted: false });
+  appendSessionEntries([
+    { type: 'message', message: userMessage },
+    { type: 'message', message: firstAssistant },
+    { type: 'message', message: toolResult },
+    { type: 'message', message: finalAssistant },
+  ]);
+  log({ event: 'run_end', kind: 'completed', sessionId: state.sessionId });
+  void startedAt;
+}
+
+function finishAborted() {
+  emit({ type: 'agent_end', messages: [], willRetry: false });
+  emit({ type: 'agent_settled', aborted: true });
+  log({ event: 'run_end', kind: 'aborted', sessionId: state.sessionId });
+}
+
+async function holdRun(prompt, command) {
+  emit({ type: 'agent_start' });
+  emit({ type: 'turn_start' });
+  const userMessage = userMessageRecord(prompt.message ?? '', Array.isArray(command.images) ? command.images : []);
+  emit({ type: 'message_start', message: userMessage });
+  emit({ type: 'message_end', message: userMessage });
+  log({ event: 'run_held', sessionId: state.sessionId });
+  const deadline = Date.now() + HOLD_MS;
+  while (!state.abortRequested && Date.now() < deadline) {
+    await sleep(10);
+  }
+  appendSessionEntries([{ type: 'message', message: userMessage }]);
+  finishAborted();
+}
+
+async function handlePrompt(command) {
+  const prompt = { message: typeof command.message === 'string' ? command.message : '' };
+  if (state.activeRun !== null) {
+    respondError(command.id, 'prompt', 'Agent is already processing. Specify streamingBehavior.');
+    return;
+  }
+  log({
+    event: 'command',
+    command: 'prompt',
+    id: command.id,
+    message: prompt.message,
+    messageLength: prompt.message.length,
+    imageCount: Array.isArray(command.images) ? command.images.length : 0,
+    images: Array.isArray(command.images)
+      ? command.images.map((image) => ({ mimeType: image.mimeType, dataLength: typeof image.data === 'string' ? image.data.length : 0 }))
+      : [],
+    streamingBehavior: command.streamingBehavior,
+    sessionId: state.sessionId,
+  });
+  state.abortRequested = false;
+  let settle;
+  const runPromise = (async () => {
+    if (prompt.message.includes('TRIGGER_HOLD')) {
+      await holdRun(prompt, command);
+    } else {
+      await defaultRun(prompt, command);
+    }
+  })();
+  state.activeRun = { promise: runPromise, settle };
+  // The prompt response is emitted after preflight acceptance, before events.
+  respond(command.id, 'prompt', { disposition: 'started' });
+  try {
+    await runPromise;
+  } finally {
+    state.activeRun = null;
+    state.abortRequested = false;
+  }
+}
+
+async function handleCommand(command) {
+  const type = command.type;
+  switch (type) {
+    case 'get_state':
+      log({ event: 'command', command: 'get_state', id: command.id, sessionId: state.sessionId });
+      respond(command.id, 'get_state', {
+        model: state.model,
+        thinkingLevel: state.thinkingLevel,
+        isStreaming: state.activeRun !== null,
+        isCompacting: false,
+        steeringMode: 'one-at-a-time',
+        followUpMode: 'one-at-a-time',
+        sessionFile: state.sessionFile,
+        sessionId: state.sessionId,
+        sessionName: state.sessionName,
+        autoCompactionEnabled: true,
+        messageCount: 0,
+        pendingMessageCount: 0,
+      });
+      return;
+    case 'get_available_models':
+      log({ event: 'command', command: 'get_available_models', id: command.id });
+      respond(command.id, 'get_available_models', { models });
+      return;
+    case 'get_available_thinking_levels':
+      log({ event: 'command', command: 'get_available_thinking_levels', id: command.id });
+      respond(command.id, 'get_available_thinking_levels', { levels: thinkingLevels });
+      return;
+    case 'get_messages':
+      log({ event: 'command', command: 'get_messages', id: command.id });
+      respond(command.id, 'get_messages', { messages: [] });
+      return;
+    case 'prompt':
+      void handlePrompt(command).catch((error) => {
+        respondError(command.id, 'prompt', error?.message ?? String(error));
+      });
+      return;
+    case 'abort': {
+      log({ event: 'command', command: 'abort', id: command.id, sessionId: state.sessionId });
+      state.abortRequested = true;
+      if (state.activeRun) {
+        try {
+          await state.activeRun.promise;
+        } catch {
+          // ignore
+        }
+      }
+      respond(command.id, 'abort', undefined);
+      return;
+    }
+    case 'set_model': {
+      log({ event: 'command', command: 'set_model', id: command.id, provider: command.provider, modelId: command.modelId });
+      const found = Array.isArray(models)
+        ? models.find((model) => model.id === command.modelId && (!command.provider || model.provider === command.provider))
+        : null;
+      if (!found) {
+        respondError(command.id, 'set_model', `Model not found: ${command.provider ?? ''}/${command.modelId ?? ''}`);
+        return;
+      }
+      state.model = { ...found };
+      respond(command.id, 'set_model', state.model);
+      return;
+    }
+    case 'set_thinking_level': {
+      log({ event: 'command', command: 'set_thinking_level', id: command.id, level: command.level });
+      if (!thinkingLevels.includes(command.level)) {
+        respondError(command.id, 'set_thinking_level', `Thinking level not supported: ${command.level}`);
+        return;
+      }
+      state.thinkingLevel = command.level;
+      emit({ type: 'thinking_level_changed', level: command.level });
+      respond(command.id, 'set_thinking_level', undefined);
+      return;
+    }
+    case 'set_session_name': {
+      log({ event: 'command', command: 'set_session_name', id: command.id, name: command.name });
+      appendSessionInfo(command.name);
+      emit({ type: 'session_info_changed', name: command.name });
+      respond(command.id, 'set_session_name', undefined);
+      return;
+    }
+    case 'extension_ui_response': {
+      log({ event: 'extension_ui_response', response: command });
+      const pending = state.pendingUi.get(command.id);
+      if (pending) {
+        state.pendingUi.delete(command.id);
+        pending(command);
+      }
+      return;
+    }
+    default:
+      log({ event: 'command', command: type, id: command.id });
+      respondError(command.id, type, `Unsupported stub command: ${type}`);
+  }
+}
+
+// --------------------------------------------------------------- stdin loop
+
+const decoder = new StringDecoder('utf8');
+let buffer = '';
+process.stdin.on('data', (chunk) => {
+  buffer += decoder.write(chunk);
+  let index = buffer.indexOf('\n');
+  while (index !== -1) {
+    let line = buffer.slice(0, index);
+    buffer = buffer.slice(index + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (line.trim().length > 0) {
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        respondError(undefined, 'parse', 'Failed to parse command');
+        record = null;
+      }
+      if (record && typeof record === 'object') {
+        if (record.type === 'extension_ui_response') {
+          void handleCommand(record);
+        } else {
+          void handleCommand(record).catch((error) => {
+            respondError(record.id, record.type, error?.message ?? String(error));
+          });
+        }
+      }
+    }
+    index = buffer.indexOf('\n');
+  }
+});
+process.stdin.on('end', () => {
+  process.exit(0);
+});
+process.stdin.on('error', () => {
+  process.exit(0);
+});

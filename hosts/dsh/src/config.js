@@ -1,0 +1,159 @@
+/**
+ * Hosts/dsh configuration defaults and capability resolution.
+ *
+ * The DSH helper is a DSH plugin loaded into the web profile. It runs the
+ * AgentLAN protocol on port 3083 with its own six-digit PIN file and mDNS
+ * advertisement. Values come from the plugin row in the DSH profile
+ * (cordis.patch.yml), then environment overrides, then these defaults.
+ */
+
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_PORTS, expandHome, isPlainObject, normalizeCapabilities } from '../../shared/src/index.js';
+
+/** Harness identifier advertised by this host. */
+export const DSH_HARNESS = 'dsh';
+
+/** Host version reported in hello/info (AgentLAN DSH helper version). */
+export const DSH_HOST_VERSION = '0.1.0';
+
+/**
+ * Capabilities advertised by the DSH helper.
+ *
+ * - `delete` stays false: DSH host services expose no session deletion seam
+ *   (archive/hide is the supported operation).
+ * - `editMessage` / `retryMessage` stay false: editing and retrying DSH
+ *   messages is not exposed by the host controller.
+ * - `interactions` is true: DSH approvals (`approval/request`) and user
+ *   questions (`user-questions/request`) are normalized into interactions.
+ */
+export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
+  rename: true,
+  delete: false,
+  pin: true,
+  archive: true,
+  search: true,
+  create: true,
+  browse: true,
+  modelPicker: true,
+  thinkingPicker: true,
+  images: true,
+  files: true,
+  editMessage: false,
+  retryMessage: false,
+  stop: true,
+  interactions: true,
+  alerts: true,
+  deliveryTicks: false,
+  liveFollow: true,
+});
+
+/** Default data directory and PIN file paths under the user's home. */
+export function defaultDshPaths(homeDir = os.homedir()) {
+  const dataDir = path.join(homeDir, '.config', 'agentlan', 'dsh');
+  return {
+    dataDir,
+    pinFile: path.join(dataDir, 'pin'),
+    uploadsDir: path.join(dataDir, 'uploads'),
+  };
+}
+
+function pickText(...candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+  }
+  return undefined;
+}
+
+function parsePort(value) {
+  const numeric = typeof value === 'string' && /^\d{1,5}$/.test(value.trim()) ? Number(value.trim()) : value;
+  if (!Number.isInteger(numeric) || numeric < 0 || numeric > 65535) {
+    throw new TypeError('agentlan dsh port must be an integer between 0 and 65535');
+  }
+  return numeric;
+}
+
+/**
+ * Resolve the DSH helper configuration.
+ *
+ * @param {object} [raw] plugin row config from the DSH profile
+ * @param {NodeJS.ProcessEnv} [env] environment overrides
+ */
+export function resolveDshConfig(raw = {}, env = process.env) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('DSH helper config must be an object');
+  }
+  const homeDir = pickText(raw.home) ? path.resolve(expandHome(raw.home, os.homedir())) : os.homedir();
+  const paths = defaultDshPaths(homeDir);
+  const portInput =
+    raw.port !== undefined && raw.port !== null
+      ? raw.port
+      : env.AGENTLAN_DSH_PORT !== undefined && env.AGENTLAN_DSH_PORT !== ''
+        ? env.AGENTLAN_DSH_PORT
+        : DEFAULT_PORTS.dsh;
+  const port = parsePort(portInput);
+  const bind = pickText(raw.bind, env.AGENTLAN_DSH_BIND) ?? '0.0.0.0';
+  const name = pickText(raw.name, env.AGENTLAN_DSH_NAME) ?? os.hostname();
+  const pinFile = path.resolve(expandHome(pickText(raw.pinFile, env.AGENTLAN_DSH_PIN_FILE) ?? paths.pinFile, homeDir));
+  const dataDir = path.resolve(expandHome(pickText(raw.dataDir, env.AGENTLAN_DSH_DATA_DIR) ?? paths.dataDir, homeDir));
+  const roots = Array.isArray(raw.roots) && raw.roots.length > 0
+    ? raw.roots.map((root) => {
+        if (typeof root !== 'string' || root.length === 0) throw new TypeError('roots entries must be non-empty strings');
+        return path.resolve(expandHome(root, homeDir));
+      })
+    : [homeDir];
+  const mdns = raw.mdns === false ? false : isPlainObject(raw.mdns) ? { ...raw.mdns } : true;
+  const upload = isPlainObject(raw.upload) ? { ...raw.upload } : undefined;
+  const httpRateLimit = raw.httpRateLimit === false || isPlainObject(raw.httpRateLimit) ? raw.httpRateLimit : undefined;
+  const logLevel = pickText(raw.logLevel) ?? 'info';
+  const hostVersion = pickText(raw.hostVersion) ?? DSH_HOST_VERSION;
+  const capabilities = isPlainObject(raw.capabilities) ? { ...raw.capabilities } : {};
+  return {
+    port,
+    bind,
+    name,
+    pinFile,
+    dataDir,
+    uploadsDir: path.join(dataDir, 'uploads'),
+    roots,
+    home: homeDir,
+    pairingPage: raw.pairingPage !== false,
+    printPairing: raw.printPairing !== false,
+    mdns,
+    upload,
+    httpRateLimit,
+    logLevel,
+    hostVersion,
+    allowLoopback: raw.allowLoopback !== false,
+    capabilities,
+  };
+}
+
+/**
+ * Merge default DSH capabilities, service availability and explicit overrides.
+ * Model and thinking pickers are disabled when the catalog is empty.
+ *
+ * @param {{ available?: object, capabilities?: object, models?: unknown[], thinking?: unknown[] }} input
+ */
+export function computeDshCapabilities({ available, capabilities, models, thinking } = {}) {
+  const base = { ...DSH_DEFAULT_CAPABILITIES };
+  const avail = isPlainObject(available) ? available : {};
+  if (avail.rename === false) base.rename = false;
+  if (avail.workspace === false) {
+    base.pin = false;
+    base.archive = false;
+  }
+  if (avail.browse === false) base.browse = false;
+  if (avail.files === false) base.files = false;
+  if (avail.images === false) base.images = false;
+  if (avail.search === false) base.search = false;
+  if (avail.uploads === false) {
+    base.images = false;
+    base.files = false;
+  }
+  if (avail.interactions === false) base.interactions = false;
+  const merged = { ...base, ...(isPlainObject(capabilities) ? capabilities : {}) };
+  if (!Array.isArray(models) || models.length === 0) merged.modelPicker = false;
+  if (!Array.isArray(thinking) || thinking.length === 0) merged.thinkingPicker = false;
+  return normalizeCapabilities(merged);
+}

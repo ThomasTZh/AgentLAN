@@ -1,0 +1,29 @@
+{
+  "name": "@agentlan/host-pi",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "AgentLAN Pi host: owns live Pi RPC sessions and exposes them over the AgentLAN host protocol.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./host": "./src/pi-host.js",
+    "./rpc": "./src/pi-rpc.js",
+    "./catalog": "./src/session-catalog.js",
+    "./normalize": "./src/normalize.js",
+    "./page": "./src/desktop-page.js",
+    "./qr": "./src/qr.js",
+    "./client": "./web/client.js"
+  },
+  "bin": {
+    "agentlan-pi": "./src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node ./src/cli.js"
+  }
+}

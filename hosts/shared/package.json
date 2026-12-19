@@ -1,0 +1,30 @@
+{
+  "name": "@agentlan/host-shared",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "AgentLAN host protocol and server toolkit: validation, auth, LAN guard, mDNS, WebSocket server and upload helpers.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./protocol": "./src/protocol.js",
+    "./models": "./src/models.js",
+    "./interactions": "./src/interactions.js",
+    "./auth": "./src/auth.js",
+    "./network": "./src/network.js",
+    "./pairing": "./src/pairing.js",
+    "./logger": "./src/logger.js",
+    "./upload": "./src/upload.js",
+    "./workspace": "./src/workspace.js",
+    "./mdns": "./src/mdns.js",
+    "./websocket": "./src/websocket.js",
+    "./server": "./src/server.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

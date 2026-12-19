@@ -1,0 +1,246 @@
+/**
+ * Contract checks: the frozen protocol document, the settled product brief and
+ * the shared package constants must describe the same protocol.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import {
+  CAPABILITY_KEYS,
+  COMMAND_CAPABILITIES,
+  COMMAND_METHODS,
+  COMMAND_NAMES,
+  ERROR_CODES,
+  EVENT_TYPES,
+  MDNS_SERVICE_NAME,
+  MDNS_SERVICE_TYPE,
+  MDNS_TXT_KEYS,
+  PAIRING_URI_SCHEME,
+  PATHS,
+  PROTOCOL_VERSION,
+  PUBLISHABLE_EVENT_TYPES,
+  SESSION_COOKIE,
+} from '../src/index.js';
+
+const protocolDocUrl = new URL('../../../docs/host-protocol.md', import.meta.url);
+const briefUrl = new URL('../../../docs/product-brief.md', import.meta.url);
+const readmeUrl = new URL('../README.md', import.meta.url);
+const packageUrl = new URL('../package.json', import.meta.url);
+
+async function loadDocs() {
+  const [protocolDoc, brief, readme, packageJson] = await Promise.all([
+    readFile(protocolDocUrl, 'utf8'),
+    readFile(briefUrl, 'utf8'),
+    readFile(readmeUrl, 'utf8'),
+    readFile(packageUrl, 'utf8'),
+  ]);
+  return { protocolDoc, brief, readme, packageJson: JSON.parse(packageJson) };
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function includesToken(doc, token) {
+  assert.ok(doc.includes(`\`${token}\``), `protocol doc must mention \`${token}\``);
+}
+
+function includesTableRow(doc, token) {
+  const pattern = new RegExp(`^\\| \`${escapeRegExp(token)}\` \\|`, 'm');
+  assert.match(doc, pattern, `protocol doc table must have a row for \`${token}\``);
+}
+
+function normalizeMarkdown(text) {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*`_]/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+test('protocol document documents every protocol constant', async () => {
+  const { protocolDoc } = await loadDocs();
+  assert.match(protocolDoc, /Status: \*\*frozen v1\*\* \(protocol version `1`\)/);
+  assert.equal(PROTOCOL_VERSION, 1);
+
+  for (const [name, route] of Object.entries(PATHS)) {
+    assert.ok(protocolDoc.includes(route), `protocol doc must mention ${name} path ${route}`);
+  }
+  includesToken(protocolDoc, SESSION_COOKIE);
+  includesToken(protocolDoc, MDNS_SERVICE_TYPE);
+  assert.ok(protocolDoc.includes(MDNS_SERVICE_NAME));
+  for (const key of MDNS_TXT_KEYS) assert.ok(protocolDoc.includes(`${key}=`), `protocol doc must document TXT ${key}=...`);
+  assert.ok(protocolDoc.includes(`${PAIRING_URI_SCHEME}://pair?`), 'protocol doc must show the pairing URI');
+  assert.ok(protocolDoc.includes('version=1'), 'protocol doc must define TXT version=1');
+});
+
+test('protocol document lists every command with a table row and body text', async () => {
+  const { protocolDoc } = await loadDocs();
+  for (const command of COMMAND_NAMES) {
+    includesToken(protocolDoc, command);
+    includesTableRow(protocolDoc, command);
+    const method = COMMAND_METHODS[command];
+    assert.ok(method, `command ${command} must have an adapter method`);
+    assert.ok(command in COMMAND_CAPABILITIES, `command ${command} must have a capability mapping`);
+  }
+  // Every adapter method is documented in the adapter contract section.
+  for (const command of COMMAND_NAMES) {
+    if (command === 'alerts.watch') continue;
+    assert.ok(protocolDoc.includes(`${COMMAND_METHODS[command]}(`), `protocol doc must show adapter method ${COMMAND_METHODS[command]}`);
+  }
+  assert.ok(protocolDoc.includes('`alerts.watch`'), 'alerts.watch is built into the shared server');
+});
+
+test('protocol document lists every error code, capability and event type', async () => {
+  const { protocolDoc } = await loadDocs();
+  for (const code of ERROR_CODES) {
+    includesToken(protocolDoc, code);
+    includesTableRow(protocolDoc, code);
+  }
+  for (const capability of CAPABILITY_KEYS) {
+    includesToken(protocolDoc, capability);
+    includesTableRow(protocolDoc, capability);
+  }
+  for (const eventType of EVENT_TYPES) includesToken(protocolDoc, eventType);
+  for (const eventType of PUBLISHABLE_EVENT_TYPES) includesToken(protocolDoc, eventType);
+  assert.ok(protocolDoc.includes('Not supported yet:'), 'protocol doc must define the not-supported message prefix');
+  assert.ok(protocolDoc.includes('Internal host error.'), 'protocol doc must define the unexpected failure message');
+});
+
+test('protocol document matches command capabilities and frozen transport details', async () => {
+  const { protocolDoc } = await loadDocs();
+  // Command to capability table rows match COMMAND_CAPABILITIES.
+  for (const command of COMMAND_NAMES) {
+    const capability = COMMAND_CAPABILITIES[command];
+    const pattern = capability
+      ? new RegExp(`^\\| \`${escapeRegExp(command)}\` \\| \`${capability}\``, 'm')
+      : new RegExp(`^\\| \`${escapeRegExp(command)}\` \\| none`, 'm');
+    assert.match(protocolDoc, pattern, `command ${command} capability row`);
+  }
+  // Transport and security facts present in both code defaults and doc.
+  for (const text of [
+    '3083',
+    '7691',
+    '26214400',
+    '100.64.0.0/10',
+    '169.254.0.0/16',
+    'fc00::/7',
+    'fe80::/10',
+    'Sec-WebSocket-Version',
+    '1002',
+    '1003',
+    '1007',
+    '1009',
+    '1001',
+    'Retry-After',
+    '5 failed attempts within 60 seconds',
+    '300 HTTP requests/upgrades within',
+    'mode `0600`',
+    '1 MiB',
+    '30 seconds',
+    'HttpOnly',
+    'SameSite=Strict',
+    '~/.config/agentlan/<harness>/pin',
+  ]) {
+    assert.ok(protocolDoc.includes(text), `protocol doc must state: ${text}`);
+  }
+});
+
+test('product brief records every settled v1 product decision', async () => {
+  const { brief } = await loadDocs();
+  const text = normalizeMarkdown(brief);
+  const phrases = [
+    'one local-network-only android chat app',
+    'replaces two separate apps',
+    'dsh mobile',
+    'pi mobile',
+    'future harnesses are added as host adapters',
+    'not supported yet',
+    'adding-harness guide',
+    'flat list of named entries',
+    'lan address and port',
+    'auto-detect',
+    'wi-fi discovery',
+    'typed address and pin',
+    'qr scan',
+    'chat list opens on launch',
+    "only the active connection's chats",
+    'message text',
+    'shared live sessions',
+    'same conversation history as the desktop',
+    'live-follow',
+    'standalone pi terminal',
+    'not live-followed',
+    'computer desktop page',
+    'helper plugin',
+    'no dsh web view',
+    'rename',
+    'delete',
+    'dsh yes, pi no',
+    'new chat always asks for a workspace',
+    'browse computer folders',
+    'compact model and thinking picker',
+    'gallery or camera',
+    'stop before send',
+    'no message queue',
+    'steer',
+    'no voice',
+    'action row sits under each message',
+    'edit and retry',
+    'code blocks',
+    "android's native text selection on selected text",
+    'prefill start',
+    'prefill ends',
+    'loading into memory',
+    'thumb-height bottom sheets',
+    'connection name',
+    'chat title',
+    'event kind',
+    'short preview',
+    'exact chat with the decision ready',
+    'last opened chats stay readable',
+    'drafts persist',
+    'send is disabled',
+    'auto-sends',
+    'follows the system theme',
+    'manual override',
+    'pure black',
+    'deep green',
+    '#c8e3ce',
+    'deepseek flash',
+    'explicit user approval',
+    'machine owner',
+  ];
+  for (const phrase of phrases) {
+    assert.ok(text.includes(phrase), `product brief must record: ${phrase}`);
+  }
+  assert.equal(text.includes('deepseek flash for dsh'), true);
+  assert.equal(text.includes('pi local llm'), true);
+});
+
+test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {
+  const { packageJson, readme } = await loadDocs();
+  assert.equal(packageJson.type, 'module');
+  assert.equal(packageJson.engines.node, '>=22');
+  assert.equal(packageJson.scripts.test, 'node --test');
+  assert.equal(packageJson.dependencies, undefined, 'hosts/shared must not have third-party dependencies');
+  for (const token of [
+    'createHostServer',
+    'createLogger',
+    'defaultPinPath',
+    'createWorkspaceBrowser',
+    'writeUploadFile',
+    'normalizeAttachment',
+    'alertsSnapshot',
+    'getSessionSummary',
+    'saveUpload',
+    'handleHttp',
+    'validateInteractionAnswer',
+    'InteractionStore',
+    'host.publish',
+    'publishError',
+  ]) {
+    assert.ok(readme.includes(token), `hosts/shared README must document ${token}`);
+  }
+});

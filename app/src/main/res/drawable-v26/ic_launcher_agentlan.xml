@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AgentLAN launcher icon: monochrome lazy-robot glyph (assets/icon,
+     monochrome/dark set). Foreground, background and monochrome are
+     density-specific bitmaps in drawable-<density>: the foreground is the mint
+     #57C896 glyph on transparency, the background is the solid dark surface
+     #0B1A14, and the monochrome layer is the white alpha glyph that Android 13+
+     launchers tint for themed icons. The glyph fits a 63dp circle inside the
+     66dp safe zone.
+
+     Only the dark-surface variant is wired: the launcher loads an app icon with
+     its own configuration and caches it, so night-qualified icon resources do
+     not follow the in-app Light/Dark override and are not a supported icon
+     theming mechanism; the light-surface set (assets/icon/monochrome/light)
+     stays an alternative asset. minSdk is 29, so every supported device
+     resolves this adaptive icon; no legacy bitmap fallback is needed. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_agentlan_background" />
+    <foreground android:drawable="@drawable/ic_launcher_agentlan_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_agentlan_monochrome" />
+</adaptive-icon>

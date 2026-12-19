@@ -1,0 +1,171 @@
+package dev.agentlan.mobile.proto
+
+import dev.agentlan.mobile.net.CommandTransport
+import dev.agentlan.mobile.net.HostResult
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+
+/**
+ * Typed front door for the sixteen v1 commands (docs/host-protocol.md
+ * section 9). Every method returns [HostResult]; protocol failures keep the
+ * frozen error code and the host's message so UI can show "Not supported yet"
+ * text directly. Repository and UI code should never hand-build command JSON.
+ */
+class HostCommands(private val transport: CommandTransport) : CommandTransport {
+
+    override suspend fun send(
+        command: String,
+        params: JsonObject?,
+        timeoutMs: Long,
+    ): HostResult<JsonObject> = transport.send(command, params, timeoutMs)
+
+    suspend fun sessionsList(
+        filter: String = "active",
+        limit: Int? = null,
+        cursor: String? = null,
+    ): HostResult<SessionsPage> = decode("sessions.list", buildJsonObject {
+        put("filter", filter)
+        if (limit != null) put("limit", limit)
+        if (cursor != null) put("cursor", cursor)
+    }) { data ->
+        ProtocolJson.decodeFromJsonElement(SessionsPage.serializer(), data)
+    }
+
+    suspend fun sessionsSearch(query: String, limit: Int? = null): HostResult<SearchResults> =
+        decode("sessions.search", buildJsonObject {
+            put("query", query)
+            if (limit != null) put("limit", limit)
+        }) { data ->
+            ProtocolJson.decodeFromJsonElement(SearchResults.serializer(), data)
+        }
+
+    suspend fun sessionsCreate(
+        workspaceId: String,
+        title: String? = null,
+        model: String? = null,
+        thinking: String? = null,
+    ): HostResult<SessionSummary> = decode("sessions.create", buildJsonObject {
+        put("workspaceId", workspaceId)
+        if (title != null) put("title", title)
+        if (model != null) put("model", model)
+        if (thinking != null) put("thinking", thinking)
+    }) { data -> sessionFrom(data) }
+
+    suspend fun sessionsOpen(sessionId: String): HostResult<SessionOpen> =
+        decode("sessions.open", buildJsonObject { put("sessionId", sessionId) }) { data ->
+            ProtocolJson.decodeFromJsonElement(SessionOpen.serializer(), data)
+        }
+
+    suspend fun sessionsRename(sessionId: String, title: String): HostResult<SessionSummary> =
+        decode("sessions.rename", buildJsonObject {
+            put("sessionId", sessionId)
+            put("title", title)
+        }) { data -> sessionFrom(data) }
+
+    suspend fun sessionsDelete(sessionId: String): HostResult<DeleteResult> =
+        decode("sessions.delete", buildJsonObject { put("sessionId", sessionId) }) { data ->
+            ProtocolJson.decodeFromJsonElement(DeleteResult.serializer(), data)
+        }
+
+    suspend fun sessionsArchive(sessionId: String, archived: Boolean): HostResult<SessionSummary> =
+        decode("sessions.archive", buildJsonObject {
+            put("sessionId", sessionId)
+            put("archived", archived)
+        }) { data -> sessionFrom(data) }
+
+    suspend fun sessionsPin(sessionId: String, pinned: Boolean): HostResult<SessionSummary> =
+        decode("sessions.pin", buildJsonObject {
+            put("sessionId", sessionId)
+            put("pinned", pinned)
+        }) { data -> sessionFrom(data) }
+
+    suspend fun sessionPrompt(
+        sessionId: String,
+        text: String? = null,
+        attachments: List<String> = emptyList(),
+        editOf: String? = null,
+        retryOf: String? = null,
+    ): HostResult<PromptResult> = decode("session.prompt", buildJsonObject {
+        put("sessionId", sessionId)
+        if (text != null) put("text", text)
+        if (attachments.isNotEmpty()) {
+            put(
+                "attachments",
+                JsonArray(attachments.map { uploadId -> buildJsonObject { put("uploadId", uploadId) } }),
+            )
+        }
+        if (editOf != null) put("editOf", editOf)
+        if (retryOf != null) put("retryOf", retryOf)
+    }) { data ->
+        ProtocolJson.decodeFromJsonElement(PromptResult.serializer(), data)
+    }
+
+    suspend fun sessionStop(sessionId: String): HostResult<StopResult> =
+        decode("session.stop", buildJsonObject { put("sessionId", sessionId) }) { data ->
+            ProtocolJson.decodeFromJsonElement(StopResult.serializer(), data)
+        }
+
+    suspend fun sessionSetModel(sessionId: String, model: String): HostResult<SessionSummary> =
+        decode("session.setModel", buildJsonObject {
+            put("sessionId", sessionId)
+            put("model", model)
+        }) { data -> sessionFrom(data) }
+
+    suspend fun sessionSetThinking(sessionId: String, thinking: String): HostResult<SessionSummary> =
+        decode("session.setThinking", buildJsonObject {
+            put("sessionId", sessionId)
+            put("thinking", thinking)
+        }) { data -> sessionFrom(data) }
+
+    suspend fun workspaceList(): HostResult<List<Workspace>> =
+        decode("workspace.list", null) { data ->
+            ProtocolJson.decodeFromJsonElement(WorkspaceList.serializer(), data).workspaces
+        }
+
+    suspend fun workspaceBrowse(path: String? = null): HostResult<BrowseResult> =
+        decode("workspace.browse", buildJsonObject {
+            if (path != null) put("path", path)
+        }) { data ->
+            ProtocolJson.decodeFromJsonElement(BrowseResult.serializer(), data)
+        }
+
+    suspend fun interactionsAnswer(
+        sessionId: String,
+        interactionId: String,
+        answer: InteractionAnswer,
+    ): HostResult<InteractionAnswerResult> = decode("interactions.answer", buildJsonObject {
+        put("sessionId", sessionId)
+        put("interactionId", interactionId)
+        put("answer", ProtocolJson.encodeToJsonElement(InteractionAnswer.serializer(), answer))
+    }) { data ->
+        ProtocolJson.decodeFromJsonElement(InteractionAnswerResult.serializer(), data)
+    }
+
+    suspend fun alertsWatch(enabled: Boolean = true): HostResult<AlertsSnapshot> =
+        decode("alerts.watch", buildJsonObject { put("enabled", enabled) }) { data ->
+            ProtocolJson.decodeFromJsonElement(AlertsSnapshot.serializer(), data)
+        }
+
+    private fun sessionFrom(data: JsonObject): SessionSummary {
+        val element = data["session"] ?: error("missing session")
+        return ProtocolJson.decodeFromJsonElement(SessionSummary.serializer(), element)
+    }
+
+    private suspend fun <T> decode(
+        command: String,
+        params: JsonObject?,
+        block: (JsonObject) -> T,
+    ): HostResult<T> {
+        return when (val raw = transport.send(command, params)) {
+            is HostResult.Err -> raw
+            is HostResult.Ok -> try {
+                HostResult.Ok(block(raw.value))
+            } catch (_: Exception) {
+                HostResult.Err("protocol", "The host sent an unexpected reply to $command.")
+            }
+        }
+    }
+}

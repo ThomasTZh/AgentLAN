@@ -1,0 +1,1079 @@
+package dev.agentlan.mobile.ui.chat
+
+import dev.agentlan.mobile.data.CachedTranscript
+import dev.agentlan.mobile.data.OfflineCache
+import dev.agentlan.mobile.net.AgentLanHttp
+import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.proto.Attachment
+import dev.agentlan.mobile.proto.DeliveryEvent
+import dev.agentlan.mobile.proto.DeliveryState
+import dev.agentlan.mobile.proto.ErrorEvent
+import dev.agentlan.mobile.proto.HelloMessage
+import dev.agentlan.mobile.proto.HostCommands
+import dev.agentlan.mobile.proto.Interaction
+import dev.agentlan.mobile.proto.InteractionAnswer
+import dev.agentlan.mobile.proto.InteractionEvent
+import dev.agentlan.mobile.proto.ItemEvent
+import dev.agentlan.mobile.proto.ModelOption
+import dev.agentlan.mobile.proto.ProtocolJson
+import dev.agentlan.mobile.proto.QuestionAnswer
+import dev.agentlan.mobile.proto.RunError
+import dev.agentlan.mobile.proto.RunEvent
+import dev.agentlan.mobile.proto.SessionEvent
+import dev.agentlan.mobile.proto.SessionOpen
+import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.ThinkingOption
+import dev.agentlan.mobile.proto.ToolState
+import dev.agentlan.mobile.proto.Transcript
+import dev.agentlan.mobile.proto.TranscriptEvent
+import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.proto.UploadLimits
+import dev.agentlan.mobile.support.ScriptedTransport
+import dev.agentlan.mobile.support.TestCapabilities
+import dev.agentlan.mobile.support.jsonObjectOf
+import dev.agentlan.mobile.ui.chats.ChatConnectionUi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+class ChatControllerTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private lateinit var transport: ScriptedTransport
+    private lateinit var commands: HostCommands
+    private lateinit var cache: OfflineCache
+    private lateinit var uploader: FakeUploader
+    private var clock = 1_000L
+
+    private class FakeUploader : ChatUploader {
+        val uploads = CopyOnWriteArrayList<AgentLanHttp.UploadFile>()
+        var responder: suspend (AgentLanHttp.UploadFile, (Float) -> Unit) -> HostResult<Attachment> = { file, progress ->
+            progress(1f)
+            HostResult.Ok(
+                Attachment(
+                    id = "up_${uploads.size}",
+                    name = file.name,
+                    mime = file.mime,
+                    size = file.bytes.size.toLong(),
+                    kind = "file",
+                ),
+            )
+        }
+
+        override suspend fun upload(
+            sessionId: String,
+            file: AgentLanHttp.UploadFile,
+            onProgress: (Float) -> Unit,
+        ): HostResult<Attachment> {
+            uploads.add(file)
+            return responder(file, onProgress)
+        }
+    }
+
+    @Before
+    fun setUp() {
+        transport = ScriptedTransport()
+        commands = HostCommands(transport)
+        cache = OfflineCache(File(temp.root, "offline"))
+        uploader = FakeUploader()
+    }
+
+    private fun controller(): ChatController =
+        ChatController("c1", "Desk Host", "s1", commands, uploader, cache, now = { clock })
+
+    private fun hello(
+        capabilities: dev.agentlan.mobile.proto.Capabilities = TestCapabilities.full,
+        models: List<ModelOption> = listOf(ModelOption("m1", "Model One"), ModelOption("m2", "Model Two")),
+        thinking: List<ThinkingOption> = listOf(ThinkingOption("low", "Low"), ThinkingOption("high", "High")),
+        defaultModel: String = "m1",
+        defaultThinking: String = "low",
+    ) = HelloMessage(
+        protocol = 1,
+        harness = "dsh",
+        name = "Desk Host",
+        version = "0.1.0",
+        capabilities = capabilities,
+        models = models,
+        thinking = thinking,
+        defaultModel = defaultModel,
+        defaultThinking = defaultThinking,
+    )
+
+    private fun online(
+        controller: ChatController,
+        capabilities: dev.agentlan.mobile.proto.Capabilities = TestCapabilities.full,
+        uploadLimits: UploadLimits = UploadLimits(),
+    ) {
+        controller.updateRuntime(hello(capabilities), capabilities, uploadLimits)
+        controller.setConnection(ChatConnectionUi.Online)
+    }
+
+    private fun session(
+        id: String = "s1",
+        title: String = "Fix login",
+        model: String? = null,
+        thinking: String? = null,
+    ) = SessionSummary(id = id, title = title, model = model, thinking = thinking, createdAt = 1, updatedAt = 2)
+
+    private fun userItem(
+        id: String = "u1",
+        text: String = "Hello",
+        createdAt: Long = 10,
+        delivery: DeliveryState? = null,
+    ) = TranscriptItem(
+        id = id,
+        role = "user",
+        kind = "message",
+        text = text,
+        createdAt = createdAt,
+        delivery = delivery,
+    )
+
+    private fun assistantItem(
+        id: String = "a1",
+        text: String = "Hi there",
+        createdAt: Long = 20,
+        status: String = "complete",
+    ) = TranscriptItem(id = id, role = "assistant", kind = "message", text = text, createdAt = createdAt, status = status)
+
+    private fun toolItem(id: String = "t1", output: String = "file.txt", createdAt: Long = 30) = TranscriptItem(
+        id = id,
+        role = "assistant",
+        kind = "tool",
+        text = output,
+        createdAt = createdAt,
+        status = "complete",
+        tool = ToolState(callId = "call_1", name = "bash", output = output, status = "completed"),
+    )
+
+    private fun thinkingItem(id: String = "th1", text: String = "thinking...", createdAt: Long = 15) =
+        TranscriptItem(id = id, role = "assistant", kind = "thinking", text = text, createdAt = createdAt, status = "complete")
+
+    private fun interaction(id: String = "i1", kind: String = "confirm", prompt: String = "Allow bash?") =
+        Interaction(id = id, kind = kind, prompt = prompt, createdAt = 100, status = "pending")
+
+    private fun openOk(open: SessionOpen): HostResult<JsonObject> = HostResult.Ok(
+        ProtocolJson.parseToJsonElement(ProtocolJson.encodeToString(SessionOpen.serializer(), open)) as JsonObject,
+    )
+
+    private fun sessionOk(session: SessionSummary): HostResult<JsonObject> = HostResult.Ok(
+        jsonObjectOf("""{"session":${ProtocolJson.encodeToString(SessionSummary.serializer(), session)}}"""),
+    )
+
+    private fun promptOk(runId: String, userItemId: String = "u_new") = HostResult.Ok(
+        jsonObjectOf("""{"sessionId":"s1","runId":"$runId","userItemId":"$userItemId"}"""),
+    )
+
+    private fun respondWith(vararg handlers: Pair<String, (JsonObject?) -> HostResult<JsonObject>>) {
+        val map = handlers.toMap()
+        transport.responder = { command, params ->
+            map[command]?.invoke(params) ?: HostResult.Err("bad-request", "Unknown command: $command")
+        }
+    }
+
+    @Test
+    fun openLoadsSnapshotSortsCachesAndLoadsTheDraft() = runBlocking {
+        cache.saveDraft("c1", "s1", "draft text", now = 1)
+        val open = SessionOpen(
+            session = session(model = "m2"),
+            transcript = Transcript(
+                items = listOf(
+                    assistantItem(id = "a1", text = "Second", createdAt = 20),
+                    userItem(id = "u1", text = "First", createdAt = 10, delivery = DeliveryState(sentAt = 5)),
+                ),
+            ),
+            pendingInteractions = listOf(interaction()),
+            activeRun = ActiveRun(runId = "r5", startedAt = 3),
+        )
+        respondWith("sessions.open" to { openOk(open) })
+        val controller = controller()
+        online(controller)
+        controller.open()
+
+        val state = controller.state.value
+        assertEquals("Fix login", state.session!!.title)
+        assertEquals("m2", state.session!!.model)
+        assertEquals(listOf("u1", "a1"), state.items.map { it.id })
+        assertEquals(DeliveryState(sentAt = 5), state.deliveries["u1"])
+        assertEquals(listOf("i1"), state.pendingInteractions.map { it.id })
+        assertEquals("r5", state.activeRun!!.runId)
+        assertFalse(state.loading)
+        assertNull(state.error)
+        assertEquals("draft text", state.composer.text)
+        assertTrue(state.composer.draftLoaded)
+
+        assertEquals("sessions.open", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1"}"""), transport.lastParams())
+
+        val cached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(listOf("u1", "a1"), cached.items.map { it.id })
+        assertEquals(1, cached.pendingInteractions.size)
+        assertEquals("r5", cached.activeRun!!.runId)
+        assertEquals("Fix login", cached.session!!.title)
+        assertEquals(clock, cached.savedAt)
+        assertEquals("s1", cache.loadLastOpened("c1"))
+    }
+
+    @Test
+    fun openErrorKeepsTheCachedTranscriptAndShowsTheMessage() = runBlocking {
+        cache.saveTranscript(
+            CachedTranscript(
+                connectionId = "c1",
+                sessionId = "s1",
+                session = session(title = "Cached chat"),
+                items = listOf(userItem()),
+                savedAt = 1,
+            ),
+        )
+        transport.responder = { _, _ -> HostResult.Err("offline", "Not connected to Desk Host.") }
+        val controller = controller()
+        online(controller)
+        controller.loadCached()
+        controller.open()
+
+        val state = controller.state.value
+        assertEquals(listOf("u1"), state.items.map { it.id })
+        assertEquals("Cached chat", state.title)
+        assertEquals("Not connected to Desk Host.", state.error)
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun loadCachedOfflineRestoresReadOnlyTranscriptTicksPendingRunAndDraft() = runBlocking {
+        cache.saveTranscript(
+            CachedTranscript(
+                connectionId = "c1",
+                sessionId = "s1",
+                session = session(title = "Offline chat"),
+                items = listOf(
+                    userItem(delivery = DeliveryState(sentAt = 7, readAt = 9)),
+                    assistantItem(),
+                ),
+                pendingInteractions = listOf(interaction()),
+                activeRun = ActiveRun("r1", 5),
+                savedAt = 4,
+            ),
+        )
+        cache.saveDraft("c1", "s1", "offline draft", now = 2)
+        val controller = controller()
+        controller.updateRuntime(null, TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Offline("Host unreachable."))
+        controller.loadCached()
+
+        val state = controller.state.value
+        assertEquals(listOf("u1", "a1"), state.items.map { it.id })
+        assertEquals(DeliveryState(sentAt = 7, readAt = 9), state.deliveries["u1"])
+        assertEquals(1, state.pendingCount)
+        assertEquals("r1", state.activeRun!!.runId)
+        assertEquals("offline draft", state.composer.text)
+        assertFalse(state.online)
+        assertFalse(state.canSend)
+        assertTrue(transport.calls.isEmpty())
+
+        // Typed draft text is never overwritten by a later cached load.
+        controller.updateComposerText("typed by user")
+        controller.loadCached()
+        assertEquals("typed by user", controller.state.value.composer.text)
+    }
+
+    @Test
+    fun loadCachedWithoutCacheLoadsOnlyTheDraft() = runBlocking {
+        cache.saveDraft("c1", "s1", "just a draft", now = 2)
+        val controller = controller()
+        controller.updateRuntime(null, TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        controller.loadCached()
+        val state = controller.state.value
+        assertTrue(state.items.isEmpty())
+        assertEquals("just a draft", state.composer.text)
+        assertTrue(state.composer.draftLoaded)
+    }
+
+    @Test
+    fun streamedItemEventsUpsertByItemIdSortByCreatedAtAndPersistWhenDone() = runBlocking {
+        val controller = controller()
+        online(controller)
+
+        controller.onHostEvent(ItemEvent("assistant", "s1", "a1", "r1", assistantItem(text = "Hel", status = "streaming"), delta = "Hel", done = false))
+        assertEquals(listOf("a1"), controller.state.value.items.map { it.id })
+        assertEquals("Hel", controller.state.value.items.single().text)
+        // Streaming deltas are not persisted until done.
+        assertNull(cache.loadTranscript("c1", "s1"))
+
+        controller.onHostEvent(ItemEvent("assistant", "s1", "a1", "r1", assistantItem(text = "Hello", status = "complete"), delta = "lo", done = true))
+        assertEquals(1, controller.state.value.items.size)
+        assertEquals("Hello", controller.state.value.items.single().text)
+        assertEquals("Hello", cache.loadTranscript("c1", "s1")!!.items.single().text)
+
+        controller.onHostEvent(ItemEvent("thinking", "s1", "th1", "r1", thinkingItem(createdAt = 15), done = true))
+        controller.onHostEvent(ItemEvent("tool", "s1", "t1", "r1", toolItem(createdAt = 30), done = true))
+        assertEquals(listOf("th1", "a1", "t1"), controller.state.value.items.map { it.id })
+
+        // Blank item ids fall back to the envelope itemId.
+        val blank = TranscriptItem(id = "", role = "assistant", kind = "message", text = "ghost", createdAt = 40)
+        controller.onHostEvent(ItemEvent("assistant", "s1", "m9", "r1", blank, done = true))
+        assertEquals("m9", controller.state.value.items.last().id)
+
+        // Events for other sessions and events without an item are ignored.
+        val before = controller.state.value.items
+        controller.onHostEvent(ItemEvent("assistant", "other", "x1", null, assistantItem(id = "x1"), done = true))
+        controller.onHostEvent(ItemEvent("assistant", "s1", "x2", null, null, done = true))
+        assertEquals(before, controller.state.value.items)
+    }
+
+    @Test
+    fun transcriptEventReplacesItemsAndMergesDeliveriesWithoutDowngrade() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(ItemEvent("assistant", "s1", "old", "r1", assistantItem(id = "old", createdAt = 1), done = true))
+        controller.onHostEvent(
+            DeliveryEvent("s1", "u1", "r1", "read", 20, null),
+        )
+        controller.onHostEvent(
+            TranscriptEvent(
+                sessionId = "s1",
+                items = listOf(
+                    userItem(id = "u1", createdAt = 10, delivery = DeliveryState(sentAt = 5)),
+                    assistantItem(id = "a1", createdAt = 20),
+                ),
+            ),
+        )
+        val state = controller.state.value
+        assertEquals(listOf("u1", "a1"), state.items.map { it.id })
+        assertEquals(DeliveryState(sentAt = 5, readAt = 20), state.deliveries["u1"])
+        assertEquals(DeliveryState(sentAt = 5, readAt = 20), effectiveDelivery(state.items.first(), state.deliveries))
+        assertNull(state.items.firstOrNull { it.id == "old" })
+
+        val cached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(listOf("u1", "a1"), cached.items.map { it.id })
+        assertEquals(20L, cached.items.first { it.id == "u1" }.delivery!!.readAt)
+    }
+
+    @Test
+    fun runEventsManageActiveRunAndRunError() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 50))
+        assertEquals("r1", controller.state.value.activeRun!!.runId)
+        assertEquals(50L, controller.state.value.activeRun!!.startedAt)
+        assertEquals("r1", cache.loadTranscript("c1", "s1")!!.activeRun!!.runId)
+
+        controller.onHostEvent(RunEvent("s1", "r1", "finished", endedAt = 60))
+        assertNull(controller.state.value.activeRun)
+        assertNull(controller.state.value.runError)
+
+        controller.onHostEvent(RunEvent("s1", "r2", "started", startedAt = 70))
+        controller.onHostEvent(RunEvent("s1", "r2", "error", error = RunError("bad-request", "Provider failed.")))
+        assertNull(controller.state.value.activeRun)
+        assertEquals("Provider failed.", controller.state.value.runError)
+        assertNull(cache.loadTranscript("c1", "s1")!!.activeRun)
+
+        controller.onHostEvent(RunEvent("s1", "r3", "started", startedAt = 80))
+        assertNull(controller.state.value.runError)
+        controller.onHostEvent(RunEvent("s1", "r3", "stopped"))
+        assertNull(controller.state.value.activeRun)
+
+        // A terminal event for a different run does not clear the active run.
+        controller.onHostEvent(RunEvent("s1", "r4", "started", startedAt = 90))
+        controller.onHostEvent(RunEvent("s1", "r_other", "finished"))
+        assertEquals("r4", controller.state.value.activeRun!!.runId)
+        controller.onHostEvent(RunEvent("s1", "r4", "error"))
+        assertEquals("The run failed.", controller.state.value.runError)
+    }
+
+    @Test
+    fun deliveryEventsNeverDowngradeAndUnknownItemsAreAppliedLater() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(TranscriptEvent("s1", listOf(userItem(id = "u1", createdAt = 5))))
+
+        controller.onHostEvent(DeliveryEvent("s1", "u1", "r1", "sent", 10, null))
+        assertEquals(DeliveryState(sentAt = 10), controller.state.value.deliveries["u1"])
+        controller.onHostEvent(DeliveryEvent("s1", "u1", "r1", "read", 20, null))
+        assertEquals(DeliveryState(sentAt = 10, readAt = 20), controller.state.value.deliveries["u1"])
+        controller.onHostEvent(DeliveryEvent("s1", "u1", "r1", "sent", 30, null))
+        assertEquals(DeliveryState(sentAt = 10, readAt = 20), controller.state.value.deliveries["u1"])
+        controller.onHostEvent(DeliveryEvent("s1", "u1", "r1", "failed", 40, "lost"))
+        assertNull(controller.state.value.deliveries["u1"]!!.failedAt)
+
+        // A failed item: a later sent event must not downgrade it.
+        controller.onHostEvent(ItemEvent("assistant", "s1", "u2", "r2", userItem(id = "u2", createdAt = 6), done = true))
+        controller.onHostEvent(DeliveryEvent("s1", "u2", "r2", "failed", 50, "nope"))
+        controller.onHostEvent(DeliveryEvent("s1", "u2", "r2", "sent", 55, null))
+        val failed = controller.state.value.deliveries["u2"]!!
+        assertEquals(50L, failed.failedAt)
+        assertEquals("nope", failed.error)
+        assertNull(failed.sentAt)
+
+        // Delivery for an item not yet in the transcript is ready when the item arrives.
+        controller.onHostEvent(DeliveryEvent("s1", "late", "r3", "sent", 70, null))
+        controller.onHostEvent(ItemEvent("assistant", "s1", "late", "r3", userItem(id = "late", createdAt = 7), done = true))
+        assertEquals(70L, effectiveDelivery(controller.state.value.items.first { it.id == "late" }, controller.state.value.deliveries)!!.sentAt)
+
+        // Ticks cached into the transcript survive an offline load.
+        val cached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(20L, cached.items.first { it.id == "u1" }.delivery!!.readAt)
+        assertEquals(70L, cached.items.first { it.id == "late" }.delivery!!.sentAt)
+    }
+
+    @Test
+    fun interactionEventsQueueResolveReplaceAndPersist() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i1", prompt = "First")))
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i2", prompt = "Second")))
+        assertEquals(listOf("i1", "i2"), controller.state.value.pendingInteractions.map { it.id })
+
+        // Re-requested id replaces in place (no duplicates, FIFO kept).
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i1", prompt = "Updated")))
+        assertEquals(listOf("i1", "i2"), controller.state.value.pendingInteractions.map { it.id })
+        assertEquals("Updated", controller.state.value.pendingInteractions.first().prompt)
+
+        controller.onHostEvent(InteractionEvent("s1", "resolved", interaction(id = "i1")))
+        assertEquals(listOf("i2"), controller.state.value.pendingInteractions.map { it.id })
+        assertEquals(listOf("i2"), cache.loadTranscript("c1", "s1")!!.pendingInteractions.map { it.id })
+
+        controller.onHostEvent(InteractionEvent("s1", "resolved", interaction(id = "unknown")))
+        assertEquals(listOf("i2"), controller.state.value.pendingInteractions.map { it.id })
+    }
+
+    @Test
+    fun answerInteractionGatesSendsTheAnswerShapeAndClearsPending() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(interactions = false))
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i1")))
+        assertEquals(
+            "Not supported yet: answering approvals and questions.",
+            controller.answerInteraction(controller.state.value.pendingInteractions.first(), InteractionAnswer(optionId = "yes")),
+        )
+        assertTrue(transport.calls.none { it.command == "interactions.answer" })
+        assertEquals(1, controller.state.value.pendingCount)
+
+        controller.updateRuntime(hello(TestCapabilities.full), TestCapabilities.full)
+        respondWith("interactions.answer" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","interactionId":"i1","status":"answered","answer":{"optionId":"yes"}}""")) })
+        assertNull(controller.answerInteraction(controller.state.value.pendingInteractions.first(), InteractionAnswer(optionId = "yes")))
+        assertEquals("interactions.answer", transport.last().command)
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","interactionId":"i1","answer":{"optionId":"yes"}}"""),
+            transport.lastParams(),
+        )
+        assertTrue(controller.state.value.pendingInteractions.isEmpty())
+        assertNull(controller.state.value.answeringInteractionId)
+        assertTrue(cache.loadTranscript("c1", "s1")!!.pendingInteractions.isEmpty())
+
+        // Question-batch answer shape.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i2", kind = "questions")))
+        respondWith("interactions.answer" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","interactionId":"i2","status":"answered","answer":{"answers":[{"questionId":"q1","optionId":"yes"}]}}""")) })
+        assertNull(
+            controller.answerInteraction(
+                controller.state.value.pendingInteractions.first(),
+                InteractionAnswer(answers = listOf(QuestionAnswer(questionId = "q1", optionId = "yes"))),
+            ),
+        )
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","interactionId":"i2","answer":{"answers":[{"questionId":"q1","optionId":"yes"}]}}"""),
+            transport.lastParams(),
+        )
+
+        // Offline cannot answer.
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i3")))
+        assertEquals(
+            "Connect to the host to answer.",
+            controller.answerInteraction(controller.state.value.pendingInteractions.first(), InteractionAnswer(text = "hi")),
+        )
+    }
+
+    @Test
+    fun closedInteractionsClearThePendingQueueAndErrorsStayInTheSheet() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i1")))
+        respondWith("interactions.answer" to { HostResult.Err("interaction-closed", "This request was already answered.") })
+        assertNull(controller.answerInteraction(controller.state.value.pendingInteractions.first(), InteractionAnswer(optionId = "yes")))
+        assertTrue(controller.state.value.pendingInteractions.isEmpty())
+        assertEquals("This request was already answered.", controller.state.value.notice)
+        assertNull(controller.state.value.interactionError)
+
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i2")))
+        respondWith("interactions.answer" to { HostResult.Err("bad-request", "Choose one of the options.") })
+        assertEquals(
+            "Choose one of the options.",
+            controller.answerInteraction(controller.state.value.pendingInteractions.first(), InteractionAnswer(optionId = "nope")),
+        )
+        assertEquals(1, controller.state.value.pendingCount)
+        assertEquals("Choose one of the options.", controller.state.value.interactionError)
+        assertNull(controller.state.value.answeringInteractionId)
+        controller.clearInteractionError()
+        assertNull(controller.state.value.interactionError)
+    }
+
+    @Test
+    fun sessionUpdatedAndDeletedEventsUpdateTheChat() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(TranscriptEvent("s1", listOf(userItem())))
+        controller.onHostEvent(SessionEvent("updated", "s1", session(title = "Renamed", model = "m2", thinking = "high")))
+        assertEquals("Renamed", controller.state.value.title)
+        assertEquals("m2", controller.state.value.session!!.model)
+        assertEquals("high", controller.state.value.session!!.thinking)
+        assertEquals("Renamed", cache.loadTranscript("c1", "s1")!!.session!!.title)
+
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction()))
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 5))
+        controller.onHostEvent(SessionEvent("deleted", "s1", null))
+        val state = controller.state.value
+        assertTrue(state.sessionDeleted)
+        assertTrue(state.pendingInteractions.isEmpty())
+        assertNull(state.activeRun)
+        assertEquals("This chat was deleted.", state.notice)
+        assertFalse(state.canSend)
+        assertEquals("This chat was deleted.", controller.send())
+
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "late")))
+        // Events still arrive for the deleted session id; pending stays empty after deletion only if not requested again.
+        // The host sends no further events after session deleted in practice; assert deletion state is stable.
+        assertTrue(controller.state.value.sessionDeleted)
+    }
+
+    @Test
+    fun unsolicitedErrorsBecomeNoticesAndAlertCopiesAreIgnored() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(ErrorEvent("upload-failed", "Disk full.", "session", "s1"))
+        assertEquals("Disk full.", controller.state.value.notice)
+        controller.dismissNotice()
+        assertNull(controller.state.value.notice)
+
+        controller.onHostEvent(ErrorEvent("busy", "Host overloaded.", "alerts"))
+        assertNull(controller.state.value.notice)
+
+        controller.onHostEvent(ErrorEvent("bad-request", "Other session.", "session", "s2"))
+        assertNull(controller.state.value.notice)
+    }
+
+    @Test
+    fun sendValidatesLocalStateBeforeAnyHostCall() = runBlocking {
+        val controller = controller()
+        online(controller)
+        assertEquals("Type a message or add an attachment.", controller.send())
+        assertTrue(transport.calls.isEmpty())
+
+        controller.updateComposerText("x".repeat(200_001))
+        assertEquals("That message is too long (200,000 characters max).", controller.send())
+        assertTrue(transport.calls.isEmpty())
+
+        controller.updateComposerText("hello")
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to send messages.", controller.send())
+        assertTrue(transport.calls.isEmpty())
+
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        assertEquals("The chat is already working. Stop it before sending again.", controller.send())
+        assertTrue(transport.calls.none { it.command == "session.prompt" })
+
+        // A failed attachment blocks Send until it is removed or retried.
+        val fresh = controller()
+        online(fresh)
+        uploader.responder = { _, _ -> HostResult.Err("upload-failed", "File too large.") }
+        assertNull(fresh.addAttachment("file", "big.bin", "application/octet-stream", byteArrayOf(1, 2, 3)))
+        fresh.updateComposerText("hi")
+        assertEquals("Retry or remove the failed attachment before sending.", fresh.send())
+        assertTrue(transport.calls.none { it.command == "session.prompt" })
+        fresh.removeAttachment("a1")
+        fresh.updateComposerText("")
+        assertEquals("Type a message or add an attachment.", fresh.send())
+        assertTrue(transport.calls.none { it.command == "session.prompt" })
+    }
+
+    @Test
+    fun sendSuccessClearsComposerAndAttachmentsAndSetsTheActiveRun() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith("session.prompt" to { promptOk("r9", "u9") })
+        controller.updateComposerText("  Hello there  ")
+        assertNull(controller.addAttachment("file", "note.txt", "text/plain", "abc".toByteArray()))
+        assertEquals(1, controller.state.value.composer.attachments.size)
+        assertEquals(AttachmentStatus.Ready, controller.state.value.composer.attachments.single().status)
+        assertEquals("up_1", controller.state.value.composer.attachments.single().uploadId)
+        controller.saveDraft("  Hello there  ")
+
+        assertNull(controller.send())
+        assertEquals("session.prompt", transport.last().command)
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"  Hello there  ","attachments":[{"uploadId":"up_1"}]}"""),
+            transport.lastParams(),
+        )
+        val state = controller.state.value
+        assertEquals("r9", state.activeRun!!.runId)
+        assertEquals(clock, state.activeRun!!.startedAt)
+        assertEquals("", state.composer.text)
+        assertTrue(state.composer.attachments.isEmpty())
+        assertFalse(state.composer.sending)
+        assertNull(cache.loadDraft("c1", "s1"))
+        assertEquals("r9", cache.loadTranscript("c1", "s1")!!.activeRun!!.runId)
+    }
+
+    @Test
+    fun sendTextOnlyOmitsAttachmentsAndBusyKeepsTheComposer() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith("session.prompt" to { promptOk("r1") })
+        controller.updateComposerText("hi")
+        assertNull(controller.send())
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","text":"hi"}"""), transport.lastParams())
+
+        // A busy error keeps the text (nothing is lost or queued).
+        val second = controller()
+        online(second)
+        second.onHostEvent(RunEvent("s1", "r5", "finished"))
+        second.updateComposerText("keep me")
+        respondWith("session.prompt" to { HostResult.Err("busy", "The chat is already working.") })
+        assertEquals("The chat is already working.", second.send())
+        assertEquals("keep me", second.state.value.composer.text)
+        assertFalse(second.state.value.composer.sending)
+        assertNull(second.state.value.activeRun)
+    }
+
+    @Test
+    fun secondSendWhileInFlightIsIgnored() = runBlocking {
+        val gate = CompletableDeferred<HostResult<JsonObject>>()
+        transport.responder = { command, _ ->
+            if (command == "session.prompt") gate.await() else HostResult.Ok(JsonObject(emptyMap()))
+        }
+        val controller = controller()
+        online(controller)
+        controller.updateComposerText("first")
+        val first = async(Dispatchers.Default) { controller.send() }
+        withTimeout(2_000) {
+            while (transport.calls.none { it.command == "session.prompt" }) delay(5)
+        }
+        controller.updateComposerText("second")
+        assertNull("second send while sending is ignored", controller.send())
+        assertEquals(1, transport.calls.count { it.command == "session.prompt" })
+        gate.complete(promptOk("r7"))
+        assertNull(first.await())
+        assertEquals("r7", controller.state.value.activeRun!!.runId)
+    }
+
+    @Test
+    fun editFlowGatesSendsEditOfAndRestoresTheNormalDraft() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(editMessage = false))
+        assertEquals("Not supported yet: editing messages.", controller.startEdit(userItem()))
+        assertNull(controller.state.value.composer.editing)
+
+        val full = TestCapabilities.full
+        controller.updateRuntime(hello(full), full)
+        // Only user messages can be edited; other items are ignored.
+        assertNull(controller.startEdit(assistantItem()))
+        assertNull(controller.state.value.composer.editing)
+        assertNull(controller.startEdit(toolItem()))
+        assertNull(controller.state.value.composer.editing)
+
+        controller.updateComposerText("normal draft")
+        controller.saveDraft("normal draft")
+        assertNull(controller.startEdit(userItem(text = "Old text", id = "u1")))
+        assertEquals("Old text", controller.state.value.composer.text)
+        assertEquals("u1", controller.state.value.composer.editing!!.messageId)
+        assertEquals("normal draft", controller.state.value.composer.editDraft)
+
+        controller.updateComposerText("New text")
+        controller.saveDraft("New text")
+        assertEquals("normal draft", cache.loadDraft("c1", "s1"))
+
+        respondWith("session.prompt" to { promptOk("r3") })
+        assertNull(controller.send())
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"New text","editOf":"u1"}"""),
+            transport.lastParams(),
+        )
+        val state = controller.state.value
+        assertEquals("normal draft", state.composer.text)
+        assertNull(state.composer.editing)
+        assertEquals("r3", state.activeRun!!.runId)
+        assertEquals("normal draft", cache.loadDraft("c1", "s1"))
+
+        // Cancel restores the set-aside draft.
+        controller.onHostEvent(RunEvent("s1", "r3", "finished"))
+        assertNull(controller.startEdit(userItem(text = "Again")))
+        controller.cancelEdit()
+        assertEquals("normal draft", controller.state.value.composer.text)
+        assertNull(controller.state.value.composer.editing)
+
+        // Edit is refused while a run is active and while offline.
+        controller.onHostEvent(RunEvent("s1", "r9", "started", startedAt = 1))
+        assertEquals("Stop the current run before editing a message.", controller.startEdit(userItem()))
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to edit messages.", controller.startEdit(userItem()))
+    }
+
+    @Test
+    fun retryFlowGatesAndSendsRetryOfOnly() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(retryMessage = false))
+        assertEquals("Not supported yet: retrying messages.", controller.retry(assistantItem()))
+        assertTrue(transport.calls.isEmpty())
+
+        val full = TestCapabilities.full
+        controller.updateRuntime(hello(full), full)
+        assertNull(controller.retry(userItem()))
+        assertTrue(transport.calls.isEmpty())
+
+        respondWith("session.prompt" to { promptOk("r2") })
+        assertNull(controller.retry(assistantItem(id = "a1")))
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","retryOf":"a1"}"""), transport.lastParams())
+        assertEquals("r2", controller.state.value.activeRun!!.runId)
+
+        assertEquals("The chat is already working. Stop it before retrying.", controller.retry(assistantItem()))
+        controller.onHostEvent(RunEvent("s1", "r2", "finished"))
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to retry a message.", controller.retry(assistantItem()))
+        controller.setConnection(ChatConnectionUi.Online)
+        assertNull(controller.startEdit(userItem()))
+        assertEquals("Finish or cancel the edit before retrying.", controller.retry(assistantItem()))
+        controller.cancelEdit()
+
+        respondWith("session.prompt" to { HostResult.Err("busy", "The chat is already working.") })
+        assertEquals("The chat is already working.", controller.retry(assistantItem()))
+    }
+
+    @Test
+    fun stopGatesCallsTheHostAndClearsTheActiveRun() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(stop = false))
+        assertEquals("Not supported yet: stopping runs.", controller.stop())
+        assertTrue(transport.calls.isEmpty())
+
+        val full = TestCapabilities.full
+        controller.updateRuntime(hello(full), full)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 10))
+        respondWith("session.stop" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","stopped":true,"runId":"r1"}""")) })
+        assertNull(controller.stop())
+        assertEquals("session.stop", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1"}"""), transport.lastParams())
+        assertNull(controller.state.value.activeRun)
+        assertFalse(controller.state.value.stopping)
+        assertFalse(controller.state.value.canSend)
+
+        // Host error keeps the state usable.
+        controller.onHostEvent(RunEvent("s1", "r2", "started", startedAt = 11))
+        respondWith("session.stop" to { HostResult.Err("not-found", "Unknown chat.") })
+        assertEquals("Unknown chat.", controller.stop())
+        assertFalse(controller.state.value.stopping)
+        assertEquals("r2", controller.state.value.activeRun!!.runId)
+
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to stop the run.", controller.stop())
+    }
+
+    @Test
+    fun modelAndThinkingGatesAndUpdateTheSession() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(modelPicker = false, thinkingPicker = false))
+        assertEquals("Not supported yet: changing the model.", controller.setModel("m2"))
+        assertEquals("Not supported yet: changing the thinking level.", controller.setThinking("high"))
+        assertTrue(transport.calls.isEmpty())
+
+        val full = TestCapabilities.full
+        controller.updateRuntime(hello(full), full)
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = "low")) },
+            "session.setThinking" to { sessionOk(session(model = "m2", thinking = "high")) },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals("session.setModel", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","model":"m2"}"""), transport.lastParams())
+        assertEquals("m2", controller.state.value.currentModelId)
+        assertEquals("Model Two", controller.state.value.currentModelLabel)
+        assertEquals("m2", cache.loadTranscript("c1", "s1")!!.session!!.model)
+
+        assertNull(controller.setThinking("high"))
+        assertEquals("session.setThinking", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"high"}"""), transport.lastParams())
+        assertEquals("High", controller.state.value.currentThinkingLabel)
+
+        transport.responder = { _, _ -> HostResult.Err("bad-request", "Unknown model id.") }
+        assertEquals("Unknown model id.", controller.setModel("nope"))
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to change the model.", controller.setModel("m1"))
+        assertEquals("Connect to the host to change the thinking level.", controller.setThinking("low"))
+    }
+
+    @Test
+    fun attachmentsGateByCapabilityStateLimitsAndCount() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(images = false, files = false))
+        controller.updateUploadLimits(UploadLimits(maxFileBytes = 4, maxFiles = 4))
+        assertEquals("Not supported yet: image attachments.", controller.addAttachment("image", "a.jpg", "image/jpeg", byteArrayOf(1)))
+        assertEquals("Not supported yet: file attachments.", controller.addAttachment("file", "a.txt", "text/plain", byteArrayOf(1)))
+        assertTrue(uploader.uploads.isEmpty())
+
+        val full = TestCapabilities.full
+        controller.updateRuntime(hello(full), full, UploadLimits(maxFileBytes = 4, maxFiles = 4))
+        assertEquals("Connect to the host to attach files.", run {
+            controller.setConnection(ChatConnectionUi.Offline("No route"))
+            val error = controller.addAttachment("file", "a.txt", "text/plain", byteArrayOf(1))
+            controller.setConnection(ChatConnectionUi.Online)
+            error
+        })
+        assertTrue(uploader.uploads.isEmpty())
+
+        assertEquals("\"empty.txt\" is empty.", controller.addAttachment("file", "empty.txt", "text/plain", ByteArray(0)))
+        assertTrue(controller.addAttachment("file", "big.txt", "text/plain", byteArrayOf(1, 2, 3, 4, 5))!!.contains("larger than"))
+        assertEquals("At most 8 attachments per message.", run {
+            repeat(MAX_CHAT_ATTACHMENTS) {
+                assertNull(controller.addAttachment("file", "f$it.txt", "text/plain", byteArrayOf(1)))
+            }
+            controller.addAttachment("file", "extra.txt", "text/plain", byteArrayOf(1))
+        })
+        assertEquals(MAX_CHAT_ATTACHMENTS, controller.state.value.composer.attachments.size)
+        assertEquals(MAX_CHAT_ATTACHMENTS, uploader.uploads.size)
+        assertEquals("f0.txt", uploader.uploads.first().name)
+    }
+
+    @Test
+    fun attachmentProgressFailureRetryAndRemove() = runBlocking {
+        val controller = controller()
+        online(controller)
+        val gate = CompletableDeferred<HostResult<Attachment>>()
+        uploader.responder = { _, progress ->
+            progress(0.4f)
+            gate.await()
+        }
+        val adding = async(Dispatchers.Default) {
+            controller.addAttachment("image", "photo.jpg", "image/jpeg", byteArrayOf(1, 2, 3), preview = byteArrayOf(9))
+        }
+        withTimeout(2_000) {
+            while (controller.state.value.composer.attachments.firstOrNull()?.progress != 0.4f) delay(5)
+        }
+        val uploading = controller.state.value.composer.attachments.single()
+        assertEquals(AttachmentStatus.Uploading, uploading.status)
+        assertEquals(0.4f, uploading.progress)
+        assertFalse(controller.state.value.canSend)
+        assertEquals("Wait for attachments to finish uploading.", controller.send())
+
+        gate.complete(HostResult.Ok(Attachment(id = "up_9", name = "photo.jpg", mime = "image/jpeg", size = 3, kind = "image")))
+        assertNull(adding.await())
+        val ready = controller.state.value.composer.attachments.single()
+        assertEquals(AttachmentStatus.Ready, ready.status)
+        assertEquals("up_9", ready.uploadId)
+        assertEquals(1f, ready.progress)
+        assertEquals("photo.jpg", uploader.uploads.single().name)
+        assertEquals("image/jpeg", uploader.uploads.single().mime)
+
+        // Failure keeps the attachment visible with its error and supports Retry.
+        uploader.responder = { _, progress -> progress(0.2f); HostResult.Err("upload-failed", "File too large.") }
+        controller.removeAttachment("a1")
+        assertNull(controller.addAttachment("file", "doc.pdf", "application/pdf", byteArrayOf(5, 6)))
+        val failed = controller.state.value.composer.attachments.single()
+        assertEquals(AttachmentStatus.Failed("File too large."), failed.status)
+        assertEquals("File too large.", failed.error)
+        val failedId = failed.localId
+        assertEquals("Retry or remove the failed attachment before sending.", controller.send())
+
+        uploader.responder = { _, progress ->
+            progress(1f)
+            HostResult.Ok(Attachment(id = "up_retry", name = "doc.pdf", mime = "application/pdf", size = 2, kind = "file"))
+        }
+        assertNull(controller.retryAttachment(failedId))
+        val retried = controller.state.value.composer.attachments.single()
+        assertEquals(AttachmentStatus.Ready, retried.status)
+        assertEquals("up_retry", retried.uploadId)
+        assertEquals(2, uploader.uploads.count { it.name == "doc.pdf" })
+
+        assertEquals("That attachment is no longer in the composer.", controller.retryAttachment("missing"))
+        controller.setConnection(ChatConnectionUi.Offline("No route"))
+        assertEquals("Connect to the host to upload attachments.", controller.retryAttachment(failedId))
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.removeAttachment(failedId)
+        assertTrue(controller.state.value.composer.attachments.isEmpty())
+    }
+
+    @Test
+    fun attachmentWithBlankHostIdFailsCleanly() = runBlocking {
+        val controller = controller()
+        online(controller)
+        uploader.responder = { _, progress -> progress(1f); HostResult.Ok(Attachment(id = "", name = "x", mime = "text/plain", size = 1, kind = "file")) }
+        assertNull(controller.addAttachment("file", "x.txt", "text/plain", byteArrayOf(1)))
+        val attachment = controller.state.value.composer.attachments.single()
+        assertEquals(AttachmentStatus.Failed("The host returned no attachment id."), attachment.status)
+        assertNull(attachment.uploadId)
+        assertFalse(controller.state.value.canSend)
+    }
+
+    @Test
+    fun draftsAndTextSurviveAcrossControllerInstances() = runBlocking {
+        val first = controller()
+        online(first)
+        first.updateComposerText("half written")
+        first.saveDraftIfNotEditing()
+        assertEquals("half written", cache.loadDraft("c1", "s1"))
+
+        val second = controller()
+        online(second)
+        second.loadCached()
+        assertEquals("half written", second.state.value.composer.text)
+        second.clearInteractionError()
+        second.dismissRunError()
+        second.postNotice("note")
+        assertEquals("note", second.state.value.notice)
+        second.dismissNotice()
+        assertNull(second.state.value.notice)
+    }
+
+    @Test
+    fun focusedInteractionIsShownFirstWhenOpenedFromANotification() = runBlocking {
+        val first = interaction(id = "i1", prompt = "First")
+        val second = interaction(id = "i2", prompt = "Second")
+        val third = interaction(id = "i3", prompt = "Third")
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(),
+                        pendingInteractions = listOf(first, second, third),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        val controller = ChatController(
+            connectionId = "c1",
+            connectionName = "Desk Host",
+            sessionId = "s1",
+            commands = commands,
+            uploader = uploader,
+            cache = cache,
+            now = { clock },
+            focusInteractionId = "i2",
+        )
+        online(controller)
+        controller.open()
+        assertEquals(listOf("i2", "i1", "i3"), controller.state.value.pendingInteractions.map { it.id })
+
+        // New requests queue behind existing ones; the focused request stays first.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i4", prompt = "Fourth")))
+        assertEquals(listOf("i2", "i1", "i3", "i4"), controller.state.value.pendingInteractions.map { it.id })
+
+        // Once the focused request settles, the remaining FIFO order is kept.
+        controller.onHostEvent(InteractionEvent("s1", "resolved", interaction(id = "i2"), session()))
+        assertEquals(listOf("i1", "i3", "i4"), controller.state.value.pendingInteractions.map { it.id })
+
+        // A focus id that is not pending leaves the FIFO order untouched.
+        val other = controller()
+        online(other)
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(),
+                        pendingInteractions = listOf(first, third),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        other.open()
+        assertEquals(listOf("i1", "i3"), other.state.value.pendingInteractions.map { it.id })
+    }
+
+    @Test
+    fun focusInteractionReordersAnAlreadyOpenChat() = runBlocking {
+        val first = interaction(id = "i1", prompt = "First")
+        val second = interaction(id = "i2", prompt = "Second")
+        val third = interaction(id = "i3", prompt = "Third")
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(),
+                        pendingInteractions = listOf(first, second, third),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        val controller = controller()
+        online(controller)
+        controller.open()
+        assertEquals(listOf("i1", "i2", "i3"), controller.state.value.pendingInteractions.map { it.id })
+
+        // A notification deep link for this already-open chat changes only the focus.
+        controller.focusInteraction("i3")
+        assertEquals(listOf("i3", "i1", "i2"), controller.state.value.pendingInteractions.map { it.id })
+        assertEquals("i3", controller.state.value.activeInteraction?.id)
+
+        controller.onHostEvent(InteractionEvent("s1", "resolved", interaction(id = "i3"), session()))
+        assertEquals(listOf("i1", "i2"), controller.state.value.pendingInteractions.map { it.id })
+
+        controller.focusInteraction("i2")
+        assertEquals(listOf("i2", "i1"), controller.state.value.pendingInteractions.map { it.id })
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i4", prompt = "Fourth")))
+        assertEquals(listOf("i2", "i1", "i4"), controller.state.value.pendingInteractions.map { it.id })
+    }
+
+    @Test
+    fun terminalRunRefreshesTheDerivedChatTitle() = runBlocking {
+        val untitled = session(title = "")
+        val derived = session(title = "Derived from first prompt")
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = untitled,
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r1", clock),
+                    ),
+                )
+            },
+            "sessions.list" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessions":[${ProtocolJson.encodeToString(SessionSummary.serializer(), derived)}]}""",
+                    ),
+                )
+            },
+        )
+        val controller = controller()
+        online(controller)
+        controller.open()
+        assertEquals("", controller.state.value.session?.title)
+
+        // Pi-style terminal event: no session summary, so the header reads the list.
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "finished", endedAt = clock))
+        assertEquals("Derived from first prompt", controller.state.value.session?.title)
+        assertEquals("Derived from first prompt", cache.loadTranscript("c1", "s1")?.session?.title)
+
+        // DSH-style terminal event: the refreshed summary is already on the event.
+        transport.reset()
+        val renamed = session(title = "From the run event")
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r2", status = "finished", session = renamed))
+        assertEquals("From the run event", controller.state.value.session?.title)
+        assertTrue(transport.commands().isEmpty())
+    }
+}

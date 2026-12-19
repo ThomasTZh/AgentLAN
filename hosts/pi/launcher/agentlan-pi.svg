@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="AgentLAN Pi">
+  <rect width="128" height="128" rx="28" fill="#145a3c"/>
+  <g fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M64 30v20M64 78v20M36 64h18M74 64h18"/>
+    <path d="M40 44l14 10M88 44L74 54M40 84l14-10M88 84L74 74"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="64" cy="64" r="12"/>
+    <circle cx="64" cy="26" r="7"/>
+    <circle cx="64" cy="102" r="7"/>
+    <circle cx="32" cy="64" r="7"/>
+    <circle cx="96" cy="64" r="7"/>
+    <circle cx="38" cy="40" r="5"/>
+    <circle cx="90" cy="40" r="5"/>
+    <circle cx="38" cy="88" r="5"/>
+    <circle cx="90" cy="88" r="5"/>
+  </g>
+</svg>

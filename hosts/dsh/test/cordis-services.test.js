@@ -1,0 +1,448 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { HostError } from '../../shared/src/index.js';
+import { createCordisServices, mapDshError } from '../src/cordis-services.js';
+import { createFakeDshCordis } from '../test-support/cordis-fixture.js';
+
+function remoteError(code, message = 'dsh failure', name = 'RemoteError') {
+  const error = new Error(message);
+  error.name = name;
+  error.code = code;
+  return error;
+}
+
+test('mapDshError translates DSH failures and leaves unexpected errors alone', () => {
+  assert.equal(mapDshError(remoteError('session/not-found')).code, 'not-found');
+  assert.equal(mapDshError(remoteError('subagent/not-found')).code, 'not-found');
+  assert.equal(mapDshError(remoteError('workspace/not-found')).code, 'not-found');
+  assert.equal(mapDshError(remoteError('session/agent-busy')).code, 'busy');
+  assert.equal(mapDshError(remoteError('session/writer-held')).code, 'busy');
+  assert.equal(mapDshError(remoteError('workspace/session-active')).code, 'busy');
+  const missingFolder = mapDshError(remoteError('directory-picker/unreadable', 'cannot list /x: ENOENT: no such file'));
+  assert.equal(missingFolder.code, 'not-found');
+  const unreadable = mapDshError(remoteError('directory-picker/unreadable', 'cannot list /x: EACCES: denied'));
+  assert.equal(unreadable.code, 'workspace-invalid');
+  assert.equal(mapDshError(remoteError('gateway/bad-request', 'bad payload')).code, 'bad-request');
+  assert.equal(mapDshError(remoteError('gateway/bad-request', 'bad payload')).message, 'bad payload');
+  assert.equal(mapDshError(remoteError('gateway/internal', 'internal detail')).message, 'The DSH host could not complete that request.');
+  assert.equal(mapDshError(remoteError('agent-preset/not-found', 'preset missing')).code, 'bad-request');
+  assert.equal(mapDshError(remoteError('session/model-unavailable', 'Select an available model before sending a message.')).message, 'Select an available model before sending a message.');
+  assert.equal(mapDshError(remoteError('some/unmapped', 'wording')).code, 'bad-request');
+
+  const unknownSession = new Error('not known');
+  unknownSession.name = 'WorkspaceUnknownSessionError';
+  assert.equal(mapDshError(unknownSession).code, 'not-found');
+  const archivedPin = new Error('archived');
+  archivedPin.name = 'WorkspaceArchivedSessionPinError';
+  assert.equal(mapDshError(archivedPin).code, 'bad-request');
+  const active = new Error('running');
+  active.name = 'WorkspaceActiveSessionError';
+  assert.equal(mapDshError(active).code, 'busy');
+
+  const already = new HostError('not-supported', 'already mapped');
+  assert.equal(mapDshError(already), already);
+  const plain = new Error('unexpected bug');
+  assert.equal(mapDshError(plain), plain);
+});
+
+test('listSessions maps DSH session summaries, workspace flags, titles and selection', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.deepEqual(services.available, {
+    rename: true,
+    workspace: true,
+    browse: true,
+    files: true,
+    images: true,
+    uploads: true,
+    search: true,
+    interactions: true,
+  });
+
+  fixture.archivedSessions.push('dsh_s1');
+  fixture.pinnedSessions.push('dsh_s2');
+  const rows = await services.listSessions();
+  // Subagent session dsh_sub is excluded; newest updatedAt first.
+  assert.deepEqual(rows.map((row) => row.sessionId), ['dsh_s2', 'dsh_s1']);
+  const cold = rows[0];
+  assert.equal(cold.title, 'Cold chat'); // from readTitleSnapshots fallback
+  assert.equal(cold.workspacePath, fixture.projectB);
+  assert.equal(cold.workspaceTitle, 'proj-b');
+  assert.equal(cold.createdAt, fixture.baseTime + 1000); // from sessionQuery header
+  assert.equal(cold.pinned, true);
+  assert.equal(cold.archived, false);
+  assert.equal(cold.selectedModel.model, 'deepseek-pro');
+  assert.equal(cold.selectedModel.reasoningEffort, 'high');
+
+  const live = rows[1];
+  assert.equal(live.title, 'DSH first chat'); // string title projection
+  assert.equal(live.workspaceId, 'ws_1');
+  assert.equal(live.workspacePath, fixture.projectA);
+  assert.equal(live.workspaceTitle, 'proj-a');
+  assert.equal(live.archived, true);
+  assert.equal(live.pinned, false);
+  assert.equal(live.running, false);
+  assert.equal(live.selectedModel.model, 'deepseek-flash');
+
+  const found = await services.getSession('dsh_s1');
+  assert.equal(found.sessionId, 'dsh_s1');
+  assert.equal(await services.getSession('missing'), null);
+  assert.equal(await services.getSession('dsh_sub'), null);
+
+  // A running session reports running, and a new session is listed too.
+  fixture.setRunning('dsh_s1', true);
+  const running = (await services.listSessions()).find((row) => row.sessionId === 'dsh_s1');
+  assert.equal(running.running, true);
+});
+
+test('session search, creation, history, prompts, stop and model commands map DSH controller calls', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads'), logger: { warn() {} } });
+
+  const hits = await services.searchSessions('Hi from DSH');
+  assert.deepEqual(hits.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.match(hits[0].snippet, /Hi from DSH/);
+  assert.deepEqual(await services.searchSessions('not in any session'), []);
+
+  const snapshot = await services.readSessionEvents('dsh_s1');
+  assert.equal(snapshot.events.length, 6);
+  assert.equal(snapshot.events[1].type, 'user/message');
+  assert.equal(snapshot.header.id, 'dsh_s1');
+  await assert.rejects(() => services.readSessionEvents('missing'), (error) => error instanceof HostError && error.code === 'not-found');
+
+  const catalog = await services.modelCatalog();
+  assert.equal(catalog.default.model, 'deepseek-flash');
+  assert.equal(catalog.groups.length, 1);
+
+  // Create in an existing DSH workspace, then apply a selection.
+  const workspace = await services.resolveWorkspace(fixture.projectA);
+  assert.equal(workspace.workspaceId, 'ws_1');
+  const created = await services.createSession({ workspaceId: workspace.workspaceId, selection: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' } });
+  assert.match(created.sessionId, /^dsh_s_\d+$/);
+  assert.equal(fixture.calls.create.at(-1).workspaceId, 'ws_1');
+  assert.deepEqual(fixture.calls.selectModel.at(-1), {
+    sessionId: created.sessionId,
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    reasoningEffort: 'high',
+  });
+  const createdRow = (await services.listSessions()).find((row) => row.sessionId === created.sessionId);
+  assert.equal(createdRow.title, '');
+  assert.equal(createdRow.workspacePath, fixture.projectA);
+  assert.equal(createdRow.selectedModel.model, 'deepseek-pro');
+
+  const viaCwd = await services.createSession({ cwd: fixture.projectB });
+  assert.equal(fixture.calls.create.at(-1).cwd, fixture.projectB);
+  assert.equal(fixture.calls.create.at(-1).workspaceId, undefined);
+  assert.match(viaCwd.sessionId, /^dsh_s_\d+$/);
+
+  const selected = await services.selectModel({ sessionId: 'dsh_s1', provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' });
+  assert.deepEqual(selected.selected, { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' });
+  await assert.rejects(
+    () => services.selectModel({ sessionId: 'dsh_s1', provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'ultra' }),
+    (error) => error instanceof HostError && error.code === 'bad-request',
+  );
+  await assert.rejects(
+    () => services.selectModel({ sessionId: 'missing', provider: 'deepseek-official', model: 'deepseek-flash' }),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+
+  const result = await services.prompt('dsh_s1', { requestId: 'req_1', content: [{ type: 'text', text: 'Hello' }] });
+  assert.deepEqual(result, { accepted: true });
+  assert.deepEqual(fixture.calls.prompt.at(-1), { requestId: 'req_1', sessionId: 'dsh_s1', mode: 'queue', content: [{ type: 'text', text: 'Hello' }] });
+  await assert.rejects(
+    () => services.prompt('missing', { requestId: 'req_2', content: [{ type: 'text', text: 'x' }] }),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+
+  // Cancel only reports stopped when the DSH agent is running.
+  assert.deepEqual(await services.cancel('dsh_s1'), { stopped: false });
+  fixture.setRunning('dsh_s1', true);
+  assert.deepEqual(await services.cancel('dsh_s1'), { stopped: true });
+  assert.equal(fixture.calls.cancel.at(-1), 'dsh_s1');
+  assert.deepEqual(await services.cancel('missing'), { stopped: false });
+
+  assert.deepEqual(await services.renameSession('dsh_s1', '  Renamed in DSH  '), { title: 'Renamed in DSH' });
+  assert.equal(fixture.sessions.get('dsh_s1').title, 'Renamed in DSH');
+  await assert.rejects(() => services.renameSession('dsh_s1', '   '), (error) => error instanceof HostError && error.code === 'bad-request');
+  await assert.rejects(() => services.renameSession('missing', 'x'), (error) => error instanceof HostError && error.code === 'not-found');
+});
+
+test('workspace services: list, resolve/create, browse and archive/pin errors', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+
+  assert.deepEqual(
+    (await services.listWorkspaces()).map((workspace) => [workspace.id, workspace.path, workspace.title]),
+    [
+      ['ws_1', fixture.projectA, 'proj-a'],
+      ['ws_2', fixture.projectB, 'proj-b'],
+    ],
+  );
+
+  const existing = await services.resolveWorkspace(fixture.projectA);
+  assert.deepEqual(existing, { workspaceId: 'ws_1', path: fixture.projectA, title: 'proj-a' });
+  const deepPath = path.join(fixture.projectB, 'deep');
+  const created = await services.resolveWorkspace(deepPath);
+  assert.match(created.workspaceId, /^ws_\d+$/);
+  assert.equal(created.path, deepPath);
+  assert.equal(created.title, 'deep');
+  await assert.rejects(() => services.resolveWorkspace(path.join(fixture.home, 'missing')), (error) => error instanceof HostError && error.code === 'not-found');
+
+  const listing = await services.browseDirectories(fixture.home);
+  assert.equal(listing.path, fixture.home);
+  assert.equal(listing.home, fixture.home);
+  assert.deepEqual(listing.entries.map((entry) => [entry.name, entry.hidden]), [
+    ['.hidden', true],
+    ['proj-a', false],
+    ['proj-b', false],
+  ]);
+  assert.equal(listing.crumbs.at(-1).path, fixture.home);
+  await assert.rejects(() => services.browseDirectories(path.join(fixture.home, 'missing')), (error) => error instanceof HostError && error.code === 'not-found');
+
+  // Archive and pin through the workspace registry.
+  await services.pinSession('dsh_s1', true);
+  assert.deepEqual(fixture.pinnedSessions, ['dsh_s1']);
+  await services.archiveSession('dsh_s1', true);
+  assert.deepEqual(fixture.archivedSessions, ['dsh_s1']);
+  assert.deepEqual(fixture.pinnedSessions, []);
+  assert.equal(fixture.calls.archive.at(-1).stopActivity, true);
+  await assert.rejects(() => services.pinSession('dsh_s1', true), (error) => error instanceof HostError && error.code === 'bad-request');
+  await services.archiveSession('dsh_s1', false);
+  assert.deepEqual(fixture.archivedSessions, []);
+  await services.pinSession('dsh_s1', true);
+  await services.pinSession('dsh_s1', false);
+  assert.deepEqual(fixture.pinnedSessions, []);
+  await assert.rejects(() => services.pinSession('missing', true), (error) => error instanceof HostError && error.code === 'not-found');
+  await assert.rejects(() => services.archiveSession('missing', true), (error) => error instanceof HostError && error.code === 'not-found');
+
+  // Archiving a running session stops its activity first.
+  fixture.setRunning('dsh_s1', true);
+  await services.archiveSession('dsh_s1', true);
+  assert.equal(fixture.sessions.get('dsh_s1').running, false);
+  assert.equal(fixture.calls.archive.at(-1).stopActivity, true);
+});
+
+test('uploads are staged under uploadsDir and prompt content uses DSH parts', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const uploadsDir = path.join(fixture.home, 'uploads');
+  const services = createCordisServices(fixture.ctx, { uploadsDir });
+
+  const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7]);
+  const imageUpload = await services.saveUpload({ sessionId: 'dsh_s1', kind: 'image', filename: 'photo.png', mime: 'image/png', data: imageBytes });
+  assert.equal(imageUpload.attachment.kind, 'image');
+  assert.equal(imageUpload.attachment.name, 'photo.png');
+  assert.equal(imageUpload.attachment.size, imageBytes.length);
+  assert.equal(imageUpload.ref.type, 'image');
+  assert.equal(imageUpload.ref.mediaType, 'image/png');
+  assert.ok(imageUpload.ref.localPath.startsWith(uploadsDir + path.sep));
+  assert.deepEqual(await readFile(imageUpload.ref.localPath), imageBytes);
+  assert.equal((await stat(imageUpload.ref.localPath)).mode & 0o777, 0o600);
+
+  const fileBytes = Buffer.from('quarterly report');
+  const fileUpload = await services.saveUpload({ sessionId: 'dsh_s1', kind: 'file', filename: 'report.txt', mime: 'text/plain', data: fileBytes });
+  assert.equal(fileUpload.attachment.kind, 'file');
+  assert.equal(fileUpload.attachment.name, 'report.txt');
+  assert.equal(fileUpload.attachment.size, fileBytes.length);
+  assert.deepEqual(fileUpload.ref, { type: 'file', receiptId: 'rcpt_1' });
+  assert.deepEqual(fixture.calls.uploadStream, [{ sessionId: 'dsh_s1', name: 'report.txt', bytes: fileBytes.length }]);
+  assert.equal(fixture.receipts.get('rcpt_1').data.toString(), 'quarterly report');
+
+  const parts = await services.buildPromptContent({
+    sessionId: 'dsh_s1',
+    text: '  check these  ',
+    refs: [imageUpload.ref, fileUpload.ref],
+  });
+  assert.deepEqual(parts, [
+    { type: 'text', text: '  check these  ' },
+    { type: 'image', mediaType: 'image/png', data: imageBytes.toString('base64'), name: 'photo.png' },
+    { type: 'file', receiptId: 'rcpt_1' },
+  ]);
+  const emptyText = await services.buildPromptContent({ sessionId: 'dsh_s1', text: '   ', refs: [fileUpload.ref] });
+  assert.deepEqual(emptyText, [{ type: 'file', receiptId: 'rcpt_1' }]);
+
+  await assert.rejects(
+    () => services.buildPromptContent({ sessionId: 'dsh_s1', text: 'x', refs: [{ type: 'image', localPath: path.join(uploadsDir, 'gone.png'), mediaType: 'image/png' }] }),
+    (error) => error instanceof HostError && error.code === 'bad-request',
+  );
+  await assert.rejects(
+    () => services.buildPromptContent({ sessionId: 'dsh_s1', text: 'x', refs: [{ type: 'unknown' }] }),
+    (error) => error instanceof HostError && error.code === 'bad-request',
+  );
+});
+
+test('subscribe forwards DSH Cordis events, isolates handler errors and unsubscribes', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const warnings = [];
+  const services = createCordisServices(fixture.ctx, {
+    uploadsDir: path.join(fixture.home, 'uploads'),
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+  });
+  const seen = { events: [], streams: [], statuses: [] };
+  const unsubscribe = services.subscribe({
+    onSessionEvent(sessionId, event) {
+      seen.events.push([sessionId, event.type, event.seq]);
+      if (event.type === 'user/message') throw new Error('handler boom');
+    },
+    onAssistantStream(sessionId, frame) {
+      seen.streams.push([sessionId, frame.type]);
+    },
+    onAgentStatus(sessionId, running) {
+      seen.statuses.push([sessionId, running]);
+    },
+  });
+
+  fixture.beginTurn('dsh_s1', { turn: 2, rpcId: 'req_b', text: 'hi' });
+  fixture.emitAssistantStream('dsh_s1', { type: 'start', attemptId: 'att', revision: 1, turn: 2, step: 1 });
+  fixture.emitAssistantStream('dsh_s1', { type: 'chunk', attemptId: 'att', revision: 1, index: 0, time: fixture.baseTime + 10, chunk: { type: 'text-delta', index: 0, text: 'x' } });
+  fixture.endTurn('dsh_s1', { turn: 2 });
+
+  assert.deepEqual(seen.events, [
+    ['dsh_s1', 'turn/start', 6],
+    ['dsh_s1', 'user/message', 7],
+    ['dsh_s1', 'turn/end', 8],
+  ]);
+  assert.deepEqual(seen.streams, [
+    ['dsh_s1', 'start'],
+    ['dsh_s1', 'chunk'],
+  ]);
+  assert.deepEqual(seen.statuses, [
+    ['dsh_s1', true],
+    ['dsh_s1', false],
+  ]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /session event handler failed/);
+
+  unsubscribe();
+  fixture.appendEvent('dsh_s1', 'turn/start', { turn: 3 });
+  assert.equal(seen.events.length, 3);
+});
+
+test('session search falls back to provider-independent event scans when DSH full-text search is disabled', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  // The real web profile mounts session-query-sqlite with openAt "never":
+  // controller.search throws gateway/internal (SESSION_QUERY_SEARCH_DISABLED).
+  fixture.setSearchMode('disabled');
+  const services = createCordisServices(fixture.ctx, {
+    uploadsDir: path.join(fixture.home, 'uploads'),
+    roots: [fixture.home],
+    home: fixture.home,
+    logger: { warn() {}, debug() {} },
+  });
+  assert.equal(services.available.search, true);
+
+  const hits = await services.searchSessions('hi from dsh');
+  assert.deepEqual(hits.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.match(hits[0].snippet, /Hi from DSH/i);
+  assert.equal(fixture.calls.search, 1);
+
+  // Literal matching (regex characters inert), whitespace flexibility, bounded snippets.
+  fixture.appendEvent('dsh_s1', 'user/message', {
+    id: 'msg_search_1',
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Please verify cost: $5 (approx) [ok] in the report' }],
+  });
+  const literal = await services.searchSessions('$5 (approx) [ok]');
+  assert.deepEqual(literal.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.match(literal[0].snippet, /\$5 \(approx\) \[ok\]/);
+  assert.ok(literal[0].snippet.length <= 240);
+  const spaced = await services.searchSessions('cost:    $5');
+  assert.deepEqual(spaced.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.equal(fixture.calls.search, 1, 'disabled primary search is not retried after SESSION_QUERY_SEARCH_DISABLED');
+
+  // Subagent sessions never surface as chat search hits.
+  fixture.appendEvent('dsh_sub', 'user/message', {
+    id: 'msg_sub_search',
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Subagent-only needle zz_unique_sub' }],
+  });
+  assert.deepEqual(await services.searchSessions('zz_unique_sub'), []);
+  assert.deepEqual(await services.searchSessions('needle-that-does-not-exist'), []);
+
+  // With FTS enabled the controller path is still preferred.
+  fixture.setSearchMode('enabled');
+  const enabled = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  const enabledHits = await enabled.searchSessions('Hi from DSH');
+  assert.deepEqual(enabledHits.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.equal(fixture.calls.search, 2);
+});
+
+test('browse falls back to the bounds-safe host browser when the composed DSH picker serves native', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  fixture.setDirectoryPickerKind('native');
+  await writeFile(path.join(fixture.home, 'note.txt'), 'not a folder');
+  await symlink(os.tmpdir(), path.join(fixture.home, 'escape-link'));
+  const services = createCordisServices(fixture.ctx, {
+    uploadsDir: path.join(fixture.home, 'uploads'),
+    roots: [fixture.home],
+    home: fixture.home,
+  });
+
+  assert.equal(services.available.browse, true);
+  const root = await services.browseDirectories(fixture.home);
+  assert.equal(root.path, fixture.home);
+  assert.equal(root.home, fixture.home);
+  assert.deepEqual(root.entries.map((entry) => entry.name), ['proj-a', 'proj-b']);
+  assert.ok(root.entries.every((entry) => entry.hidden === false));
+  assert.equal(root.crumbs.at(-1).path, fixture.home);
+  assert.equal(fixture.calls.directoryPickerList, 0, 'the native picker is never asked to list');
+
+  const project = await services.browseDirectories(fixture.projectA);
+  assert.deepEqual(project.entries.map((entry) => entry.name), ['nested']);
+  assert.equal(project.crumbs.at(-1).path, fixture.projectA);
+
+  // Bounds: outside roots, a file and a missing folder are refused, and a
+  // symlink escaping the roots is never listed as enterable.
+  await assert.rejects(() => services.browseDirectories(os.tmpdir()), (error) => error instanceof HostError && error.code === 'workspace-invalid');
+  await assert.rejects(() => services.browseDirectories(path.join(fixture.home, 'note.txt')), (error) => error instanceof HostError && error.code === 'workspace-invalid');
+  await assert.rejects(() => services.browseDirectories(path.join(fixture.home, 'missing')), (error) => error instanceof HostError && error.code === 'not-found');
+
+  // Without configured roots there is no safe fallback: browse is not advertised.
+  const unbounded = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads2') });
+  assert.equal(unbounded.available.browse, false);
+  await assert.rejects(() => unbounded.browseDirectories(fixture.home), (error) => error instanceof HostError && error.code === 'not-supported');
+
+  // If the seam kind is not visible but DSH's controller still refuses with
+  // directory-picker/unavailable, the host browser takes over reactively.
+  const seamless = { ...fixture.ctx, get: (name) => (name === 'directoryPicker' ? undefined : fixture.ctx.get(name)) };
+  const reactive = createCordisServices(seamless, {
+    uploadsDir: path.join(fixture.home, 'uploads3'),
+    roots: [fixture.home],
+    home: fixture.home,
+  });
+  assert.equal(reactive.available.browse, true);
+  const reactiveListing = await reactive.browseDirectories(fixture.home);
+  assert.deepEqual(reactiveListing.entries.map((entry) => entry.name), ['proj-a', 'proj-b']);
+  assert.equal(fixture.calls.directoryPickerList, 0);
+
+  // Observed in the isolated real-DSH host: the helper can start before DSH's
+  // directory-picker controller is mounted. The bounded host browser still
+  // serves browse and the capability stays true.
+  const noController = { ...fixture.ctx, get: (name) => (name === 'directoryPickerController' ? undefined : fixture.ctx.get(name)) };
+  const hostOnly = createCordisServices(noController, {
+    uploadsDir: path.join(fixture.home, 'uploads4'),
+    roots: [fixture.home],
+    home: fixture.home,
+  });
+  assert.equal(hostOnly.available.browse, true);
+  const hostOnlyListing = await hostOnly.browseDirectories(fixture.home);
+  assert.deepEqual(hostOnlyListing.entries.map((entry) => entry.name), ['proj-a', 'proj-b']);
+
+  // A browse-capable DSH picker is still preferred when mounted.
+  fixture.setDirectoryPickerKind('browse');
+  const dshListing = await services.browseDirectories(fixture.home);
+  assert.equal(fixture.calls.directoryPickerList, 1);
+  assert.ok(dshListing.entries.some((entry) => entry.name === '.hidden'));
+});

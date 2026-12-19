@@ -1,0 +1,223 @@
+# @agentlan/host-shared
+
+Zero-dependency Node 22 ESM toolkit that implements the AgentLAN host protocol
+v1 ([`docs/host-protocol.md`](../../docs/host-protocol.md)) for every harness
+host. A harness adapter supplies command handlers and a few optional hooks;
+this package owns transport, security, validation and routing.
+
+```sh
+cd hosts/shared
+node --test
+```
+
+## Module map
+
+| Module | Exports |
+| --- | --- |
+| `src/protocol.js` | Protocol constants, `PATHS`, `ERROR_CODES`, `CAPABILITY_KEYS`, `COMMAND_NAMES`, `HostError`, capability and parameter validation. |
+| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models; `createHello`; `validateInteractionAnswer`; event validation. |
+| `src/interactions.js` | `InteractionStore`: pending/settled interaction lifecycle with first-answer-wins semantics, timeouts and cancellation. |
+| `src/auth.js` | PIN file helpers (`loadOrCreatePin`, `defaultPinPath`), `AuthStore` (constant-time PIN check, per-IP lockout, session tokens), cookie helpers, `RateLimiter`. |
+| `src/network.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard` (private-LAN peer guard). |
+| `src/pairing.js` | `formatPairingUri`, `parsePairingUri` for QR pairing codes. |
+| `src/upload.js` | Binary-safe multipart parser, filename sanitizing, `writeUploadFile`, `createUploadId`, `mimeKind`. |
+| `src/workspace.js` | `createWorkspaceBrowser` (allowed roots, symlink-safe folder browse), path helpers. |
+| `src/mdns.js` | Minimal mDNS responder for `_agentlan._tcp` (TXT `version`, `harness`, `name`). |
+| `src/websocket.js` | RFC 6455 server codec (`FrameParser`, `WebSocketConnection`, `acceptWebSocket`). |
+| `src/server.js` | `HostServer` / `createHostServer`: HTTP routes, WebSocket sessions, subscriptions, broadcasts. |
+| `src/logger.js` | `createLogger` and `redactSecrets` so PINs and cookies stay out of logs. |
+
+## Quick start
+
+```js
+import {
+  createHostServer,
+  createLogger,
+  createWorkspaceBrowser,
+  defaultPinPath,
+  writeUploadFile,
+  normalizeAttachment,
+} from '../shared/src/index.js';
+
+const browser = createWorkspaceBrowser({ roots: [process.env.HOME] });
+
+const host = createHostServer({
+  harness: 'dsh',
+  name: 'Desk DSH',
+  version: '0.1.0',
+  port: 3083,
+  pinFile: defaultPinPath('dsh'),
+  capabilities: {
+    rename: true, delete: true, pin: true, archive: true,
+    search: true, create: true, browse: true,
+    modelPicker: true, thinkingPicker: true,
+    images: true, files: true,
+    editMessage: true, retryMessage: false,
+    stop: true, interactions: true, alerts: true,
+    deliveryTicks: false, liveFollow: true,
+  },
+  models: [{ id: 'deepseek-flash', label: 'DeepSeek Flash' }],
+  thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
+  defaultModel: 'deepseek-flash',
+  defaultThinking: 'low',
+  logger: createLogger({ name: 'agentlan:dsh' }),
+  adapter: {
+    sessionsList(params, ctx) { /* { sessions: SessionSummary[] } */ },
+    sessionsSearch(params, ctx) { /* { results: [...] } */ },
+    // ... every command the host advertises, see below
+  },
+});
+
+await host.start();      // PIN file, HTTP/WS listener, mDNS
+// host.publish('s1', { type: 'assistant', itemId: 'm2', item, delta: 'Hi', done: false });
+// await host.stop();
+```
+
+The PIN file is created with a random six-digit PIN on first start. Hosts
+should print it on the console and the loopback pairing page alongside the
+pairing URI/QR fields (`formatPairingUri`).
+
+`host.stop()` closes WebSocket connections, destroys every upgraded socket
+(including clients that vanished without a close frame), stops mDNS and closes
+the HTTP listener. Its wait for `server.close()` is bounded to 2 seconds, so a
+host stop can never hang forever on a lingering transport; this matters for
+hosts embedded in a process that awaits plugin unload (DSH HMR). A
+`WebSocketConnection` also destroys its socket as soon as the peer ends, so a
+half-open upgraded socket is not left behind in the first place.
+
+## Adapter shape
+
+Each command maps to one adapter method (camelCase of the command name;
+`alerts.watch` is built in and does not need a handler):
+
+| Command | Adapter method |
+| --- | --- |
+| `sessions.list` | `sessionsList(params, ctx)` |
+| `sessions.search` | `sessionsSearch(params, ctx)` |
+| `sessions.create` | `sessionsCreate(params, ctx)` |
+| `sessions.open` | `sessionsOpen(params, ctx)` |
+| `sessions.rename` | `sessionsRename(params, ctx)` |
+| `sessions.delete` | `sessionsDelete(params, ctx)` |
+| `sessions.archive` | `sessionsArchive(params, ctx)` |
+| `sessions.pin` | `sessionsPin(params, ctx)` |
+| `session.prompt` | `sessionPrompt(params, ctx)` |
+| `session.stop` | `sessionStop(params, ctx)` |
+| `session.setModel` | `sessionSetModel(params, ctx)` |
+| `session.setThinking` | `sessionSetThinking(params, ctx)` |
+| `workspace.list` | `workspaceList(params, ctx)` |
+| `workspace.browse` | `workspaceBrowse(params, ctx)` |
+| `interactions.answer` | `interactionsAnswer(params, ctx)` |
+
+Handlers receive validated, normalized `params` and `ctx`
+(`{ connectionId, remoteAddress, sessionId, server }`), return the result
+`data` object from the protocol document, or throw
+`new HostError(code, message, data?)` with one of the frozen error codes. A
+missing handler returns `not-supported`.
+
+Optional hooks:
+
+| Hook | Purpose |
+| --- | --- |
+| `alertsSnapshot(ctx)` | Returns `{ pending: [{ session, interaction }], activeRuns: [{ session, runId, startedAt }] }` for `alerts.watch` snapshots (reconnect resync). |
+| `getSessionSummary(sessionId)` | Synchronous; returns a `SessionSummary` or null. Used to enrich alert copies and `session` events. |
+| `saveUpload({ sessionId, kind, filename, mime, data, fields, ctx })` | Stores one upload and returns an `Attachment`. Access it through the authenticated `/agentlan/v1/upload` endpoint. |
+| `handleHttp(req, res, url, ctx)` | Return `true` to serve an extra page (loopback pairing page, Pi desktop page) on non-protocol paths. These pages must enforce their own access policy. |
+
+## Publishing events
+
+Call from adapter code whenever the harness reports progress:
+
+```js
+host.publish(sessionId, { type: 'assistant', itemId, runId, item, delta, done });
+host.publish(sessionId, { type: 'thinking', itemId, runId, item, delta, done });
+host.publish(sessionId, { type: 'tool', itemId, runId, item, delta, done });
+host.publish(sessionId, { type: 'run', runId, status: 'finished', endedAt });
+host.publish(sessionId, { type: 'delivery', itemId, runId, phase: 'sent', at });
+host.publish(sessionId, { type: 'interaction', action: 'requested', interaction });
+host.publish(sessionId, { type: 'interaction', action: 'resolved', interaction });
+host.publish(sessionId, { type: 'transcript', items });
+host.publishError({ code: 'bad-request', message: 'Provider failed.', sessionId });
+```
+
+`publish()` validates the event type and shape, sends all events to connections
+that opened the session, and sends alert events (interaction events, terminal
+run events) plus `publishError` events to `alerts.watch` subscribers with the
+session summary attached. `host.broadcastSession` is used internally for
+rename/pin/archive/delete; adapters do not call it.
+
+## Uploads and workspaces
+
+`handleUpload` (built into the server) enforces auth, multipart parsing, file
+count/size limits and image/file capabilities before calling `saveUpload`. A
+host that wants files on disk uses:
+
+```js
+async saveUpload({ sessionId, kind, filename, mime, data, fields, ctx }) {
+  const session = sessions.get(sessionId);
+  if (!session) throw new HostError('not-found', 'Chat not found.');
+  const stored = await writeUploadFile({
+    data,
+    directory: path.join(session.workspace, '.agentlan', 'uploads', session.id),
+    filename,
+    mime,
+    workspaceRoot: session.workspace,
+  });
+  return normalizeAttachment({
+    id: stored.id, name: stored.name, mime: stored.mime, size: stored.size,
+    kind: stored.kind, sha256: stored.sha256, workspacePath: stored.relativePath,
+  });
+}
+```
+
+For Pi, general files go into a host-managed folder inside the chosen
+workspace; store the workspace path so prompt attachment references and the
+model's path reference resolve. For DSH, store uploads in a host-managed
+directory and hand them to the DSH session.
+
+## Interaction answers
+
+`InteractionStore` keeps the lifecycle rules consistent across hosts:
+
+```js
+import { InteractionStore } from '../shared/src/index.js';
+
+const interactions = new InteractionStore();
+// Harness asks:
+const interaction = interactions.add(normalizedRequest, { sessionId });
+host.publish(sessionId, { type: 'interaction', action: 'requested', interaction });
+
+// interactionsAnswer(params, ctx):
+const resolved = interactions.answer({
+  sessionId: params.sessionId,
+  interactionId: params.interactionId,
+  answer: params.answer,
+  answeredBy: 'pixel-8',            // optional device label
+});
+routeToHarness(resolved);            // deliver the answer to DSH / the Pi child
+host.publish(params.sessionId, { type: 'interaction', action: 'resolved', interaction: resolved });
+return { sessionId: params.sessionId, interactionId: resolved.id, status: 'answered', answer: resolved.resolution.answer };
+
+// Harness timed out or the session is going away:
+const expired = interactions.resolve(interactionId, { status: 'expired' });
+if (expired) host.publish(sessionId, { type: 'interaction', action: 'resolved', interaction: expired });
+```
+
+`answer()` validates with `validateInteractionAnswer`, settles the first
+accepted answer and throws `HostError('not-found', ...)` for unknown sessions
+or `HostError('interaction-closed', ...)` for already settled interactions.
+`resolve()` returns `null` when an answer already won the race, so a timeout
+never overwrites a decision. `pendingInteractions(sessionId)` fills
+`sessions.open.pendingInteractions`; `listPending()` feeds `alertsSnapshot`
+(join each entry's `sessionId` with your session summary).
+
+## Testing
+
+`test-support/harness.js` in this package (not discovered by `node --test`)
+provides `createFakeAdapter`, `startTestServer`, `login`, `uploadFiles`,
+`connectWs` and `rawUpgrade`. Host test suites can import them through a
+relative path, or implement their own harness fixtures.
+
+`test/contract.test.js` reads `docs/host-protocol.md` and
+`docs/product-brief.md` and checks that every command, error code, capability,
+event type, endpoint and discovery key in the code is documented, and that the
+product brief still records the settled product decisions.
