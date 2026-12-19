@@ -85,6 +85,33 @@ data class InteractionEvent(
     override val session: SessionSummary? = null,
 ) : HostEvent
 
+/**
+ * Connection-wide catalog refresh (additive v1.2 event): a full replacement of
+ * the `hello` snapshot's models, thinking catalog, optional defaults and
+ * capabilities. There is no session; WebSocket order is authoritative and the
+ * last catalog wins. Model ids, labels and level order are host-advertised and
+ * preserved verbatim.
+ */
+data class CatalogEvent(
+    val models: List<ModelOption> = emptyList(),
+    val thinking: List<ThinkingOption> = emptyList(),
+    val defaultModel: String? = null,
+    val defaultThinking: String? = null,
+    val capabilities: Capabilities = Capabilities(),
+) : HostEvent {
+    override val sessionId: String? = null
+    override val session: SessionSummary? = null
+}
+
+/** Replaces the hello catalog and capabilities with a connection-wide [CatalogEvent]. */
+fun HelloMessage.withCatalog(catalog: CatalogEvent): HelloMessage = copy(
+    models = catalog.models,
+    thinking = catalog.thinking,
+    defaultModel = catalog.defaultModel,
+    defaultThinking = catalog.defaultThinking,
+    capabilities = catalog.capabilities,
+)
+
 data class ErrorEvent(
     val code: String,
     val message: String,
@@ -166,10 +193,30 @@ object ProtocolMessages {
             "assistant", "thinking", "tool" -> parseItemEvent(obj, type)
             "run" -> parseRunEvent(obj)
             "delivery" -> parseDeliveryEvent(obj)
+            "catalog" -> parseCatalogEvent(obj)
             "interaction" -> parseInteractionEvent(obj)
             "error" -> parseErrorEvent(obj)
             else -> null
         }
+    }
+
+    private fun parseCatalogEvent(obj: JsonObject): HostEvent {
+        val models = obj.arr("models")?.mapNotNull { element ->
+            runCatching { ProtocolJson.decodeFromJsonElement(ModelOption.serializer(), element) }.getOrNull()
+        } ?: emptyList()
+        val thinking = obj.arr("thinking")?.mapNotNull { element ->
+            runCatching { ProtocolJson.decodeFromJsonElement(ThinkingOption.serializer(), element) }.getOrNull()
+        } ?: emptyList()
+        val capabilities = runCatching {
+            obj["capabilities"]?.let { ProtocolJson.decodeFromJsonElement(Capabilities.serializer(), it) }
+        }.getOrNull() ?: Capabilities()
+        return CatalogEvent(
+            models = models,
+            thinking = thinking,
+            defaultModel = obj.str("defaultModel"),
+            defaultThinking = obj.str("defaultThinking"),
+            capabilities = capabilities,
+        )
     }
 
     private fun parseSessionEvent(obj: JsonObject): HostEvent? {

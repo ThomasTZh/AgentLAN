@@ -11,6 +11,7 @@ import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.proto.ThinkingOption
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.proto.TurnTiming
 import dev.agentlan.mobile.ui.UiFixtures
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import kotlinx.serialization.json.JsonElement
@@ -20,8 +21,21 @@ object ChatFixtures {
     val models = listOf(ModelOption("m1", "Model One"), ModelOption("m2", "Model Two"))
     val thinking = listOf(ThinkingOption("low", "Low"), ThinkingOption("high", "High"))
 
-    fun user(id: String = "u1", text: String = "Hello there", createdAt: Long = 10, delivery: DeliveryState? = null) =
-        TranscriptItem(id = id, role = "user", kind = "message", text = text, createdAt = createdAt, delivery = delivery)
+    fun user(
+        id: String = "u1",
+        text: String = "Hello there",
+        createdAt: Long = 10,
+        delivery: DeliveryState? = null,
+        turn: TurnTiming? = null,
+    ) = TranscriptItem(
+        id = id,
+        role = "user",
+        kind = "message",
+        text = text,
+        createdAt = createdAt,
+        delivery = delivery,
+        turn = turn,
+    )
 
     fun assistant(id: String = "a1", text: String = "Hi! I fixed it.", createdAt: Long = 20, status: String = "complete") =
         TranscriptItem(id = id, role = "assistant", kind = "message", text = text, createdAt = createdAt, status = status)
@@ -135,6 +149,7 @@ object ChatFixtures {
         workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
         collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
         runOutcomes: Map<String, String> = emptyMap(),
+        runTimings: Map<String, RunTiming> = emptyMap(),
         promptSubmitCount: Int = 0,
     ) = ChatUiState(
         sessionId = "s1",
@@ -162,6 +177,7 @@ object ChatFixtures {
         workDetailsMode = workDetailsMode,
         collapseTiming = collapseTiming,
         runOutcomes = runOutcomes,
+        runTimings = runTimings,
         promptSubmitCount = promptSubmitCount,
     )
 }

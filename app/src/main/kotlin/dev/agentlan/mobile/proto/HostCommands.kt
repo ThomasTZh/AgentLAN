@@ -2,6 +2,8 @@ package dev.agentlan.mobile.proto
 
 import dev.agentlan.mobile.net.CommandTransport
 import dev.agentlan.mobile.net.HostResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -162,7 +164,11 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
         return when (val raw = transport.send(command, params)) {
             is HostResult.Err -> raw
             is HostResult.Ok -> try {
-                HostResult.Ok(block(raw.value))
+                // Large transcript/list replies must be decoded off the main
+                // thread: a 2000-item transcript is a multi-hundred-ms JSON
+                // parse and must not block Compose input/rendering.
+                val decoded = withContext(Dispatchers.Default) { block(raw.value) }
+                HostResult.Ok(decoded)
             } catch (_: Exception) {
                 HostResult.Err("protocol", "The host sent an unexpected reply to $command.")
             }

@@ -66,6 +66,7 @@ class AlertHub(
     }
     private val lock = Any()
     private val online = LinkedHashSet<String>()
+    private val onlineEpochs = LinkedHashMap<String, Long>()
     private val watching = LinkedHashSet<String>()
     private val jobs = LinkedHashMap<String, Job>()
     private val watchJobs = LinkedHashMap<String, Job>()
@@ -80,6 +81,7 @@ class AlertHub(
             if (started) return
             started = true
             online.clear()
+            onlineEpochs.clear()
             watching.clear()
         }
         for (connection in connectionsById.values) startConnection(connection)
@@ -96,6 +98,7 @@ class AlertHub(
         synchronized(lock) {
             started = true
             online.clear()
+            onlineEpochs.clear()
             watching.clear()
         }
         for (connection in connectionsById.values) startConnection(connection)
@@ -106,6 +109,7 @@ class AlertHub(
         synchronized(lock) {
             started = false
             online.clear()
+            onlineEpochs.clear()
             watching.clear()
         }
         stopConnections()
@@ -154,10 +158,16 @@ class AlertHub(
         phase: ConnectionPhase,
     ) {
         if (phase is ConnectionPhase.Online) {
-            synchronized(lock) {
+            val epoch = runtime.connectionEpoch
+            val needsSubscription = synchronized(lock) {
                 online.add(connection.id)
-                watching.remove(connection.id)
+                val previousEpoch = onlineEpochs.put(connection.id, epoch)
+                previousEpoch != epoch
             }
+            // A catalog refresh republishes Online with a refreshed hello on the
+            // same connection epoch; only a new handshake (re)subscribes alerts.
+            if (!needsSubscription) return
+            synchronized(lock) { watching.remove(connection.id) }
             publishStatus()
             // Subscribe outside the phase collector so reconnect transitions are never conflated.
             val previous = synchronized(lock) { watchJobs.remove(connection.id) }
@@ -168,6 +178,7 @@ class AlertHub(
         }
         val previous = synchronized(lock) {
             online.remove(connection.id)
+            onlineEpochs.remove(connection.id)
             watching.remove(connection.id)
             watchJobs.remove(connection.id)
         }

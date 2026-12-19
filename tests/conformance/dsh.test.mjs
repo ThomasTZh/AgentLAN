@@ -72,7 +72,7 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.editMessage, false);
   assert.equal(info.body.capabilities.retryMessage, false);
   assert.equal(info.body.capabilities.interactions, true);
-  assert.equal(info.body.capabilities.deliveryTicks, false);
+  assert.equal(info.body.capabilities.deliveryTicks, true);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
     info: '/agentlan/v1/info',
@@ -709,7 +709,139 @@ test('DSH: sessions.search covers titles and message content; sessions.list filt
     defaultModelInfo.defaultThinking ?? defaultModelInfo.thinking[0].id,
   );
   assertErrorReply(await client.sendCommand('session.setModel', { sessionId: 's1', model: 'nope' }), 'bad-request');
-  assertErrorReply(await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'max' }), 'bad-request');
+  assertErrorReply(await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'ultra' }), 'bad-request');
+});
+
+test('DSH: catalog changes broadcast catalog events and model selection refreshes open chats', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const a = await openClient(env);
+  const b = await openClient(env);
+  t.after(async () => {
+    await a.client.close();
+    await b.client.close();
+  });
+  await a.client.request('sessions.open', { sessionId: 's1' });
+  await b.client.request('sessions.open', { sessionId: 's1' });
+
+  const flashId = 'deepseek-official/deepseek-flash';
+  const flash = a.client.hello.models.find((model) => model.id === flashId);
+  assert.ok(flash, 'default DeepSeek Flash is advertised');
+  assert.deepEqual(flash.thinking.map((level) => [level.id, level.label]), [
+    ['off', 'Off'],
+    ['low', 'Low'],
+    ['high', 'High'],
+    ['max', 'Max'],
+  ]);
+  assert.equal(flash.defaultThinking, 'low');
+
+  // Select the flash level first; the other open client sees the session update.
+  const atMax = await a.client.request('session.setThinking', { sessionId: 's1', thinking: 'max' });
+  assert.equal(atMax.session.thinking, 'max');
+  const maxUpdate = await waitForEvent(
+    b.client,
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.thinking === 'max',
+  );
+  assert.equal(maxUpdate.session.model, flashId);
+
+  // Runtime catalog change: flash loses off/max and gains an unseen level;
+  // a wholly new provider/model with a novel list appears.
+  const next = env.fixture.getModelCatalog();
+  const nextFlash = next.groups.find((group) => group.id === 'deepseek-official').models.find((model) => model.id === 'deepseek-flash');
+  nextFlash.reasoning.efforts = [
+    { id: 'low', name: 'Low' },
+    { id: 'high', name: 'High' },
+    { id: 'ultra', name: 'Ultra' },
+  ];
+  nextFlash.reasoning.defaultEffort = 'high';
+  next.groups.push({
+    id: 'acme-cloud',
+    name: 'Acme Cloud',
+    models: [
+      {
+        id: 'unseen-1',
+        name: 'Unseen One',
+        reasoning: {
+          efforts: [
+            { id: 'turbo', name: 'Turbo' },
+            { id: 'zen', name: 'Zen' },
+            { id: 'quantum', name: 'Quantum' },
+          ],
+          defaultEffort: 'zen',
+        },
+      },
+    ],
+  });
+  env.fixture.setModelCatalog(next);
+  env.fixture.emitCatalogChanged();
+
+  for (const { client } of [a, b]) {
+    const catalogEvent = await waitForEvent(client, (message) => message.type === 'catalog');
+    assert.equal('sessionId' in catalogEvent, false);
+    const updatedFlash = catalogEvent.models.find((model) => model.id === flashId);
+    assert.deepEqual(updatedFlash.thinking.map((level) => [level.id, level.label]), [
+      ['low', 'Low'],
+      ['high', 'High'],
+      ['ultra', 'Ultra'],
+    ]);
+    assert.equal(updatedFlash.defaultThinking, 'high');
+    const unseen = catalogEvent.models.find((model) => model.id === 'acme-cloud/unseen-1');
+    assert.deepEqual(unseen.thinking.map((level) => [level.id, level.label]), [
+      ['turbo', 'Turbo'],
+      ['zen', 'Zen'],
+      ['quantum', 'Quantum'],
+    ]);
+    assert.equal(unseen.defaultThinking, 'zen');
+    assert.equal(catalogEvent.capabilities.modelPicker, true);
+    assert.equal(catalogEvent.capabilities.thinkingPicker, true);
+  }
+
+  // The stored max level is no longer valid for flash: summaries re-resolve
+  // to the refreshed model default, announced after the catalog event.
+  const fallbackUpdate = await waitForEvent(
+    b.client,
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.thinking === 'high',
+  );
+  assert.equal(fallbackUpdate.session.model, flashId);
+
+  // Selecting the unseen model from one client notifies the other open chat.
+  const unseenId = 'acme-cloud/unseen-1';
+  const switched = await a.client.request('session.setModel', { sessionId: 's1', model: unseenId });
+  assert.equal(switched.session.model, unseenId);
+  assert.equal(switched.session.thinking, 'zen');
+  const unseenUpdate = await waitForEvent(
+    b.client,
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.model === unseenId,
+  );
+  assert.equal(unseenUpdate.session.thinking, 'zen');
+
+  // A fresh connection sees the refreshed catalog in hello, and /info carries
+  // the refreshed capability flags.
+  const auth = await login(env.baseUrl, env.pin);
+  const fresh = await connectHello(env.wsUrl, auth.cookie);
+  assert.deepEqual(
+    fresh.hello.models.find((model) => model.id === unseenId).thinking.map((level) => [level.id, level.label]),
+    [
+      ['turbo', 'Turbo'],
+      ['zen', 'Zen'],
+      ['quantum', 'Quantum'],
+    ],
+  );
+  assert.equal(fresh.hello.capabilities.modelPicker, true);
+  assert.equal(fresh.hello.capabilities.thinkingPicker, true);
+  await fresh.close();
 });
 
 // ------------------------------------- open / live events / alert routing ---
@@ -736,6 +868,14 @@ test('DSH: sessions.open + live events are normalized, ordered and routed only t
   ]);
   assert.deepEqual(opened.pendingInteractions, []);
   assert.equal(opened.activeRun, null);
+  const seededEvents = env.fixture.sessions.get('s1').events;
+  const seededStart = seededEvents.find((event) => event.type === 'turn/start');
+  const seededEnd = seededEvents.find((event) => event.type === 'turn/end');
+  assert.deepEqual(opened.transcript.items[0].turn, {
+    startedAt: seededStart.time,
+    endedAt: seededEnd.time,
+    status: 'finished',
+  });
 
   const prompted = await a.client.request('session.prompt', { sessionId: 's1', text: 'Hello live' });
   assert.equal(prompted.sessionId, 's1');
@@ -757,6 +897,9 @@ test('DSH: sessions.open + live events are normalized, ordered and routed only t
   assert.equal(userItem.kind, 'message');
   assert.equal(userItem.text, 'Hello live');
   assert.equal(userItem.status, 'complete');
+  const liveTurnStart = env.fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/start').at(-1);
+  assert.deepEqual(userItem.turn, { startedAt: liveTurnStart.time, status: 'running' });
+  assert.equal('endedAt' in userItem.turn, false);
 
   // Streaming assistant text: deltas grow monotonically to the committed text.
   const streamed = [];
@@ -800,6 +943,49 @@ test('DSH: sessions.open + live events are normalized, ordered and routed only t
   const finished = await waitForEvent(a.client, (message) => message.type === 'run' && message.status === 'finished');
   assert.equal(finished.runId, prompted.runId);
   assert.equal(typeof finished.endedAt, 'number');
+  const liveTurnEnd = env.fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/end').at(-1);
+  assert.equal(finished.endedAt, liveTurnEnd.time);
+
+  // Delivery ticks (cloud approximation): Sent when the DSH engine request
+  // starts, Read before the first thinking/assistant/tool output. One each per
+  // run, targeted at the prompt's user item.
+  const deliveries = a.client
+    .allMessages()
+    .filter((message) => message.type === 'delivery' && message.runId === prompted.runId);
+  assert.deepEqual(deliveries.map((event) => event.phase), ['sent', 'read']);
+  for (const delivery of deliveries) {
+    assert.equal(delivery.sessionId, 's1');
+    assert.equal(delivery.itemId, prompted.userItemId);
+    assert.equal(typeof delivery.at, 'number');
+  }
+  const deliveryMessages = a.client.allMessages();
+  const sentIndex = deliveryMessages.findIndex(
+    (message) => message.type === 'delivery' && message.phase === 'sent' && message.runId === prompted.runId,
+  );
+  const readIndex = deliveryMessages.findIndex(
+    (message) => message.type === 'delivery' && message.phase === 'read' && message.runId === prompted.runId,
+  );
+  const firstOutputIndex = deliveryMessages.findIndex(
+    (message) => ['thinking', 'assistant', 'tool'].includes(message.type) && message.runId === prompted.runId,
+  );
+  const userItemIndex = deliveryMessages.findIndex(
+    (message) => message.type === 'transcript' && message.items?.some((item) => item.id === prompted.userItemId),
+  );
+  assert.ok(userItemIndex !== -1 && userItemIndex < sentIndex, 'the user item precedes the first tick');
+  assert.ok(sentIndex < readIndex && readIndex < firstOutputIndex, 'Sent -> Read -> first output event');
+  if (deliveries.length === 2) {
+    assert.ok(deliveries[1].at >= deliveries[0].at);
+  }
+  const reopenedAfterRun = await a.client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(
+    reopenedAfterRun.transcript.items.find((item) => item.id === prompted.userItemId).delivery,
+    { sentAt: deliveries[0].at, readAt: deliveries[1].at },
+  );
+  assert.deepEqual(reopenedAfterRun.transcript.items.find((item) => item.id === prompted.userItemId).turn, {
+    startedAt: liveTurnStart.time,
+    endedAt: finished.endedAt,
+    status: 'finished',
+  });
 
   // Ordering: run started precedes every item event; terminal run follows the
   // final done item event; every published event carries the sessionId.
@@ -826,7 +1012,7 @@ test('DSH: sessions.open + live events are normalized, ordered and routed only t
   );
   await sleep(20);
   const alertMessages = watcher.client.allMessages();
-  assert.equal(alertMessages.some((message) => ['assistant', 'thinking', 'tool', 'transcript'].includes(message.type)), false);
+  assert.equal(alertMessages.some((message) => ['assistant', 'thinking', 'tool', 'transcript', 'delivery'].includes(message.type)), false);
   assert.equal(alertMessages.some((message) => message.type === 'run' && message.status === 'started'), false);
   assert.equal(alertRun.session.id, 's1');
   assert.equal(alertRun.session.title, 'Release checklist');

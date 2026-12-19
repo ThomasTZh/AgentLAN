@@ -23,24 +23,78 @@ chat on default port **3083**.
 | `delete` | `false` | DSH host services expose no session-deletion seam; `sessions.delete` returns `Not supported yet: deleting chats.` |
 | `search`, `create` | `true` | Session title + message search, new chats in a workspace. DSH full-text search is used when its session-query index is enabled; otherwise message search falls back to a literal event scan (see "Search and folder browse fallbacks"). |
 | `browse` | `true` | Folder browse inside allowed roots. Uses DSH `directoryPickerController.list` when the composed picker serves `browse`; when it serves `native`, a host-side bounds-safe browser over `roots` is used (see "Search and folder browse fallbacks"). |
-| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog. Each model advertises per-model `thinking` levels from its `reasoning.efforts` and `defaultThinking` from `reasoning.defaultEffort` (a model without efforts advertises `thinking: []`); top-level `thinking` remains the union for old clients. `session.setModel`, `session.setThinking` and `sessions.create` validate per-model pairs and normalize invalid thinking in the documented fallback order. |
+| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog. Each model mirrors the levels of the same live DSH model catalog the DSH picker uses (`sessionController.modelCatalog` -> `llm.resolveModelInfo`): `reasoning.efforts` ids/names in DSH order and `reasoning.defaultEffort`; a model without reasoning advertises `thinking: []`; top-level `thinking` remains the union for old clients. `session.setModel`, `session.setThinking` and `sessions.create` validate per-model pairs and normalize invalid thinking in the documented fallback order. The catalog is refreshed from the runtime before `hello`/`/info`, on DSH catalog/provider changes and on model selection; changes broadcast the additive `catalog` event (see "Model and thinking catalogs"). |
 | `images`, `files` | `true` when the DSH services exist | Images become DSH image prompt parts; general files become DSH upload receipts. |
 | `editMessage`, `retryMessage` | `false` | Not exposed by the DSH host controller. |
 | `stop`, `alerts`, `liveFollow` | `true` | Stop cancels the active DSH turn; alert subscribers get run finished/stopped/error events. |
 | `interactions` | `true` | DSH approvals become `confirm` interactions; DSH user questions become `choice`, text, editor or question batches (plan review is a generic question batch). Any attached client can answer; the first accepted answer settles the interaction. |
-| `deliveryTicks` | `false` | Pi-only ticks (Sent/Read). |
+| `deliveryTicks` | `true` | Cloud approximation of the Sent/Read phases; see "Delivery ticks" below. |
 
 Other DSH-specific behavior:
 
 - **No queue or steer.** While a DSH turn is running, `session.prompt` is
   rejected with `busy`; Stop must be used first.
 - **Live follow.** Open sessions receive normalized `assistant`, `thinking`,
-  `tool`, `transcript` and `run` events. DSH durable events and transient
-  `agent/assistant-stream` deltas are normalized into stable item ids
+  `tool`, `transcript`, `run` and `delivery` events. DSH durable events and
+  transient `agent/assistant-stream` deltas are normalized into stable item ids
   (`user_*`, `think_<turn>_<step>`, `asst_<turn>_<step>`, `tool_<callId>`).
+- **Delivery ticks (cloud approximation).** DSH does not expose a prefill
+  boundary, so the helper advertises `deliveryTicks: true` and approximates the
+  documented prefill transitions:
+  - `sent` when DSH starts an assistant stream attempt (the
+    `agent/assistant-stream` start frame, emitted as the engine request is
+    issued). Prompt submission, `turn/start` and `step/start` emit no tick
+    because they can include preparation before the engine request.
+  - `read` when the first model output begins: the first
+    reasoning/tool-call/text stream chunk, or, as a fallback when no stream
+    frames were observed, the first durable `assistant/message` with content or
+    `tool/call` event. `read` is published before the corresponding item event.
+  - There is no model-loading distinction on cloud: the helper never claims
+    one, and a long cloud prefill shows only `sent` until output begins.
+  - Ticks are per run and per user item: at most one `sent` and one `read`,
+    extra steps/attempts add none, a `read` item is never downgraded, and a run
+    that errors before `read` emits `failed` with the error message.
+  - Delivery state is live information: the helper keeps the strongest block
+    per user item in memory for this host process, so `sessions.open` returns
+    `delivery` on those items after a reconnect. History from before the helper
+    started, or for a run it never tracked, is returned without `delivery`.
 - **Known live-follow limitation:** if the phone opens a chat while a DSH step
   is already streaming, text produced before the open appears when that step's
   `assistant/message` commits; later steps stream live.
+- **Model and thinking catalogs (v1.2).** Thinking levels are fully
+  model-driven and derived from DSH's authoritative runtime source, the same
+  `sessionController.modelCatalog()` the DSH web picker calls
+  (`llm.resolveModelInfo`). Each model's `thinking` list is its current
+  `reasoning.efforts` mapped as `{ id, label: name }` in DSH order with
+  `defaultThinking` from `reasoning.defaultEffort`; arbitrary effort ids,
+  labels and order pass through unchanged, and a model with no reasoning entry
+  advertises `thinking: []`. No level set is hardcoded by model or provider
+  name, so a model whose runtime catalog is Off/Low/High/Max (such as
+  `deepseek-official/deepseek-flash` when DSH reports those four efforts)
+  shows exactly those four in that order, and a new or unseen model's own
+  list flows through automatically. Catalogs are refreshed from the runtime
+  before every `hello` and `/info`, before `sessions.create`/`setModel`/
+  `setThinking`, on a DSH `model/selection` event, and when DSH emits its
+  picker-refresh host events (`llm/adapters-updated`,
+  `settings/document-updated`, `credentials/record-updated`,
+  `credentials/reference-updated`). A changed catalog or derived
+  `modelPicker`/`thinkingPicker` capability broadcasts the additive `catalog`
+  event (full replacement); open sessions whose valid `model`/`thinking` pair
+  changed are then republished with `session` `updated`, including
+  selected-model changes made from the DSH desktop. Runtime refresh failures or
+  timeouts keep the last known catalog rather than clearing it.
+- **Work details timing (v1.2).** The helper records each durable `turn/start`
+  and `turn/end` event time in the transcript state and attaches the additive
+  `turn: { startedAt, endedAt?, status }` block to the user message item that
+  starts the turn. `sessions.open` and `transcript` snapshots include it, so a
+  reconnecting or reopened chat shows the same `Completed in` duration as a
+  live client without relying on cached events. Status follows
+  `mapTurnEndReason`: completed/max-tokens/blocked/forked are `finished`,
+  aborted/interrupted are `stopped`, error is `error`. Turns without a
+  `turn/start` time get no block, and no duration is invented. Live terminal
+  `run` events keep the exact `turn/end` time as `endedAt`. The helper does not
+  add an activity string; the client derives the live DSH-style activity title
+  from the existing thinking/tool item events (protocol section 8.7).
 
 ## Search and folder browse fallbacks
 
@@ -126,15 +180,24 @@ the next `dsh --profile web` start). **Do not restart a running `dsh web` just
 to install this** if a session you care about is active: a restart ends that
 session. The helper never restarts DSH itself.
 
-From the AgentLAN checkout, one command links the package and appends the
-plugin row:
+From the AgentLAN checkout, one command links the helper and its shared
+toolkit and appends the plugin row:
 
 ```sh
 bash hosts/dsh/scripts/install-into-profile.sh
 ```
 
 `DSH_HOME` (default `~/.dsh`) and `DSH_PROFILE` (default `web`) override the
-target. The equivalent manual steps are:
+target. The helper imports the shared toolkit from `hosts/shared`, so the script
+also links that package into the same profile (`@agentlan/host-shared`). DSH's
+live profile reload watches the real directories behind linked packages in the
+profile's `node_modules`; linking both lets a reload replace the helper and its
+shared modules together. The script refreshes a marker comment in
+`cordis.patch.yml` (and the shared files' mtimes) so a running DSH reconciles the
+profile. Re-running the script repairs a running DSH whose helper became
+inactive after an earlier live reload, without touching DSH sessions.
+
+The equivalent manual steps are:
 
 ```sh
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
@@ -144,8 +207,9 @@ PROFILE_DIR="$DSH_HOME/profiles/web"
 mkdir -p "$DSH_HOME/local-plugins"
 ln -sfn "$PWD/hosts/dsh" "$DSH_HOME/local-plugins/agentlan-dsh-host"
 
-# 2. Add the linked package to the web profile (pnpm workspace add).
+# 2. Add the linked plugin and shared packages to the web profile.
 (cd "$PROFILE_DIR" && pnpm add -w "link:$DSH_HOME/local-plugins/agentlan-dsh-host")
+(cd "$PROFILE_DIR" && pnpm add -w "link:$PWD/hosts/shared")
 
 # 3. Add the plugin row to the profile patch (copy the rows from cordis.patch.yml).
 #    Append to $PROFILE_DIR/cordis.patch.yml if not already present:
@@ -155,6 +219,13 @@ ln -sfn "$PWD/hosts/dsh" "$DSH_HOME/local-plugins/agentlan-dsh-host"
 #            config:
 #              port: 3083
 ```
+
+**Live-reload caveat.** If only `hosts/dsh` is linked, a live reload can
+re-import the helper against an older cached `hosts/shared` module. The import
+then fails and the helper entry stays enabled but inactive: the AgentLAN listener
+on port 3083 stops and the phone reports "The host refused the connection." The
+installer links `hosts/shared` and triggers the reload; on a profile installed
+before that link existed, run the installer again once (or restart `dsh web`).
 
 The profile uses `patchReload: live`; the running `dsh web` may pick the row
 up immediately. If it does not, the plugin becomes active the next time
@@ -187,11 +258,13 @@ the plugin row from the profile patch to have patch reload unload it.
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
 PROFILE_DIR="$DSH_HOME/profiles/web"
 
-# 1. Remove the - insert block for id: agentlan-dsh-host from
+# 1. Remove the - insert block for id: agentlan-dsh-host and the
+#    "# AgentLAN DSH host links:" marker line from
 #    $PROFILE_DIR/cordis.patch.yml.
-# 2. Remove the package from the profile and the local plugin link.
-(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host)
+# 2. Remove both linked packages from the profile and the local plugin link.
+(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host @agentlan/host-shared)
 rm -f "$DSH_HOME/local-plugins/agentlan-dsh-host"
+rm -f "$PROFILE_DIR/node_modules/@agentlan/host-shared"
 # 3. Optional: remove the helper's PIN and staged uploads.
 rm -rf "$HOME/.config/agentlan/dsh"
 ```

@@ -166,12 +166,22 @@ the protocol:
 
 - **User messages** keep the existing right-aligned bubble (Body text on the
   neutral `primaryContainer`); **assistant prose** is unlabelled Markdown in
-  Success (headings, lists, quotes, code blocks with syntax colours and line
-  numbers, inline code, bold, italic and links); **work details** follow DSH:
-  all thinking/tool items of one assistant turn are grouped under exactly one
-  collapsible `Work details` group with a status-only header (`Running`,
-  `Completed`, `Failed`, `Stopped`) and no boxes, and member rows appear only
-  inside an expanded group. Notices and errors are system items.
+  Body colours (`#202124` light / `#E8EAED` dark from v1.2; Success stays for
+  real success markers). The renderer covers headings (ATX and setext),
+  paragraphs, ordered and unordered lists (nested, with start numbers and task
+  items), blockquotes, GFM pipe tables (per-column alignment, horizontally
+  scrollable), horizontal rules, fenced code blocks with syntax colours, line
+  numbers and Copy code, inline code, bold, italic, strikethrough, links,
+  autolinks and bare URLs; unknown constructs stay literal. **Work details**
+  follow DSH: all thinking/tool items of one assistant turn are grouped under
+  exactly one
+  collapsible `Work details` group with no boxes, and member rows appear only
+  inside an expanded group. From v1.2 the header is DSH-style: while the turn
+  runs it shows a live activity title derived from the current thinking/tool
+  events (`Analyzing the request`, `Running commands`, `Calling tools`, and
+  similar), and when the turn finishes it shows `Completed in <duration>` from
+  the host's real turn timing. Stopped and failed turns show `Stopped` or
+  `Failed` with no duration. Notices and errors are system items.
 - **Two chat-display settings** (device-local JSON, global across chats,
   defaults Detailed + On completion): `Work details` (Compact, Standard,
   Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
@@ -183,6 +193,14 @@ the protocol:
   arrive. History is the host's shared desktop history; opening a chat loads
   the transcript snapshot and subscribes to live events. Multiple devices
   (and the desktop) follow the same session live.
+- Work details timing is real host data, never faked: live elapsed and
+  `Completed in` use the `run` event `startedAt`/`endedAt` and the user item's
+  start time; history and reconnects use the additive
+  `turn: { startedAt, endedAt?, status }` block on the user message that starts
+  the turn. Hosts omit `turn` when they cannot determine exact boundaries, so
+  the app hides the duration for those turns. The live activity title needs no
+  new host field because it is derived from the already-streamed
+  thinking/tool events.
 - A compact top bar shows chat title, connection and running/pending state; no
   decorative chrome. Opening a chat does not automatically raise the keyboard;
   tapping the composer does.
@@ -213,30 +231,40 @@ the protocol:
   on both harnesses (section 9). Attached items show a preview and can be
   removed before sending; upload progress and failures are visible.
 - A compact **model and thinking picker** sits near the composer, powered by the
-  catalog from `hello`; it is shown only when the host advertises
-  `modelPicker` / `thinkingPicker`, and the selection is stored on the session
-  with `session.setModel` / `session.setThinking`. From v1.1 the thinking
-  picker lists only the levels valid for the selected model (the additive
-  per-model `thinking` / `defaultThinking` fields, with the top-level catalog
-  as the legacy fallback), resolves an invalid level to the model default or
-  first level, hides the chip for a model with no levels, and never displays or
-  sends an invalid level.
+  catalog from `hello` and refreshed by live `catalog` events; it is shown only
+  when the host advertises `modelPicker` / `thinkingPicker`, and the selection
+  is stored on the session with `session.setModel` / `session.setThinking`.
+  From v1.1 the thinking picker lists only the levels valid for the selected
+  model (the additive per-model `thinking` / `defaultThinking` fields, with the
+  top-level catalog as the legacy fallback), resolves an invalid level to the
+  model default or first level, hides the chip for a model with no levels, and
+  never displays or sends an invalid level. From v1.2 the list is fully
+  model-driven: each model's current levels come from the host's runtime
+  source with arbitrary ids, labels and order preserved, the picker refreshes
+  when the model catalog or the selected model changes, and known level sets
+  are never hardcoded. DeepSeek Flash showing exactly Off/Low/High/Max is a
+  result of that mechanism, not a special case.
 - **Send** sends the prompt. While the assistant is working, **Stop** replaces
   Send; the user stops before sending anything else. There is no message
   queueing or steering. Send returns once the run is stopped or finished.
 - Drafts persist per chat on the device.
 
-### Pi delivery ticks
+### Delivery ticks
 
-- For hosts that advertise `deliveryTicks` (Pi):
-  - **Sent** (one tick) appears when the engine/provider request starts
-    (prefill start).
-  - **Read** (two ticks) appears when prefill ends and the model starts
-    thinking, calling a tool or answering with text.
-  - Neither tick appears while the model is loading into memory.
-  - Ticks never downgrade, and a restored transcript does not invent ticks the
-    host cannot reconstruct.
-- DSH does not show delivery ticks (`deliveryTicks: false`).
+- For hosts that advertise `deliveryTicks` (Pi and DSH in v1.2):
+  - **Sent** (one tick) appears at prefill start. Pi/local emits it when the
+    message reaches the LLM engine after any prefill preparation such as model
+    loading has finished and prefill has just begun; DSH/cloud does not expose
+    the prefill boundary, so it emits Sent when the request is sent to the
+    engine.
+  - **Read** (two ticks) appears when prefill ends and the next stage begins:
+    Pi/local emits it when prefill is done and the model starts thinking,
+    calling a tool or answering with text; DSH/cloud approximates prefill
+    completion with the first thinking, tool-calling or answering output.
+  - Neither tick appears while a local model is loading into memory, and a
+    long prefill shows only Sent.
+  - Ticks never downgrade, are per run, and a restored transcript does not
+    invent ticks the host cannot reconstruct.
 
 ### Approvals and questions
 
@@ -266,9 +294,14 @@ the protocol:
   v1.1, each model entry in `hello` may carry its own ordered `thinking` levels
   (an explicit empty list means no levels) and an optional `defaultThinking`;
   hosts validate and normalize the pair on `session.setThinking`,
-  `session.setModel` and `sessions.create`. The app filters the picker to the
-  selected model's levels and falls back safely on older hosts or rejected
-  changes.
+  `session.setModel` and `sessions.create`. From v1.2, hosts derive each
+  model's levels from the harness's own runtime picker source (DSH's model
+  catalog; Pi's per-model reasoning/thinking map), preserve arbitrary
+  ids/labels/order, refresh before `hello`/`/info` and on catalog or
+  selected-model changes, and broadcast a full `catalog` replacement; session
+  summaries are republished when a catalog refresh changes a model's valid
+  levels. The app filters the picker to the selected model's current levels
+  and falls back safely on older hosts or rejected changes.
 
 ---
 
@@ -368,12 +401,23 @@ the protocol:
   `#E8EAED`; **Dark** uses a pure black `#000000` page with neutral surfaces
   `#121214` and `#1E1F22`, Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`,
   Error `#F28B82`, Subtle `#BDC1C6`, Muted `#80868B` and a neutral user bubble
-  `#2A2B2E`. Assistant prose uses Success; the user bubble is Body on the
-  neutral `primaryContainer` (13.36:1 light / 11.75:1 dark); fenced code uses
-  `codeBackground` with the exact keyword/string/function/variable/punctuation
-  colours. Body reaches AAA in both modes; all other text tokens meet AA except
-  the user-fixed light Muted `#80868B` (3.68:1 on white, used only for code
-  line numbers/comments), and `outline` is a non-text boundary.
+  `#2A2B2E`. The user bubble is Body on the neutral `primaryContainer`
+  (13.36:1 light / 11.75:1 dark); fenced code uses `codeBackground` with the
+  exact keyword/string/function/variable/punctuation colours. Body reaches AAA
+  in both modes; all other text tokens meet AA except the user-fixed light
+  Muted `#80868B` (3.68:1 on white, used only for code line numbers/comments),
+  and `outline` is a non-text boundary.
+- **v1.2 colour changes (recorded in [theme.md](theme.md) section 7).**
+  Assistant prose moves from Success to Body (`#202124`/`#E8EAED`); Success
+  stays for real success markers (Connected label, expanded row `completed`
+  status, Read tick, diff additions), while the checked task-list box is
+  Accent. Delivery ticks are drawn inside the user bubble:
+  Sent Subtle, Read Success, `Delivery failed` Error, with 3:1 non-text
+  contrast on the bubble (light Success 4.16:1, which is why the ticks are
+  glyphs rather than text). The Work details header is Accent only while live
+  running; completed, stopped and failed headers are neutral Subtle and never
+  Success/Error marked. Light and dark tokens, surfaces and the launcher icon
+  are otherwise unchanged from v1.1.
 - **v1.0 record:** the v1.0 green theme used the `#c8e3ce` page in light mode
   with `#0e1f14` text and deep green `#0b5d3b` actions, and a pure black dark
   page with mint `#c8e3ce` text; its token record is kept in
@@ -461,18 +505,22 @@ the protocol:
 | Rename / delete | Rename on both DSH and Pi; Delete only where the host advertises it (Pi yes in v1; hidden for DSH, whose helper offers archive, not permanent delete). Each connection offers the chat actions its host advertises through capabilities. |
 | Pin / archive | Only where supported: DSH yes, Pi no |
 | New chat | Always asks for a workspace; can browse computer folders |
-| Model / thinking | Compact picker near the composer, from host catalog, capability-gated; v1.1: per-model thinking levels with fallback and a hidden chip for no-level models |
+| Model / thinking | Compact picker near the composer, from host catalog, capability-gated; v1.1: per-model thinking levels with fallback and a hidden chip for no-level models; v1.2: fully model-driven from each model's runtime-advertised levels, arbitrary ids/labels/order preserved, live `catalog` refresh, no hardcoded sets (DS Flash's Off/Low/High/Max follows from the mechanism) |
 | Attachments | Images (gallery/camera) and files on both; Pi general files go into the chosen workspace |
 | While working | Stop replaces Send; no queue/steer; no voice |
 | Message actions | v1.1: symbol-only with accessibility labels; Copy message/response, Copy code, Copy thought/tool/notice/error, Edit message/Retry response only where supported, composer Stop response; no actions on collapsed groups, collapsed member rows or streaming content; code-block copy; long-press = Android text selection |
-| Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled Success assistant Markdown; one collapsible no-box `Work details` group per assistant turn; two chat-display settings (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion) |
+| Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled assistant Markdown (Success in v1.1, Body from v1.2; complete Markdown from v1.2); one collapsible no-box `Work details` group per assistant turn; two chat-display settings (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion) |
+| Markdown and assistant text (v1.2) | Complete Markdown: ATX/setext headings, ordered/unordered/nested/task lists, blockquotes, GFM tables with column alignment (horizontal scroll), horizontal rules, fenced code with gutter + syntax colours + Copy code, inline code, bold/italic/strikethrough, links/autolinks; assistant prose uses Body `#202124`/`#E8EAED`; Success stays for real status markers |
+| Work details timing (v1.2) | DSH-style header: live activity title while running, `Completed in <duration>` when finished (from real host timing), `Stopped`/`Failed` without duration otherwise; live timing from exact `run` startedAt/endedAt plus the user item's turn start, reconnect/history from the additive `turn: {startedAt, endedAt?, status}` block on the user item; hosts omit unknown timing instead of faking it; no new host activity field (title derived from live thinking/tool events). Running header uses Accent; completed/stopped/failed headers are neutral Subtle |
+| Connection reliability (v1.2) | DSH live reload must replace the helper and its shared toolkit together: the installer links both `@agentlan/host-shared` and `@agentlan/dsh-host`, refreshes shared mtimes and touches a profile marker; it never restarts DSH. The agent never restarts user hosts. Refused connection means nothing is listening: start/repair the AgentLAN host (old dsh-mobile/pi-mobile servers are separate), then Retry. Host-side v1.2 changes load after a reload/restart |
+| Stability and latency (v1.2) | Cache-first DSH host info removes a redundant session list per chat open (large-chat host open −56.7% to −98.8% depending on history size); app large-chat open −41% with JSON decode off the main thread; foreground recovery after offline ~4× faster; duplicate cached loads/opens removed (one per connection epoch); bounded Markdown parse cache; lazy cold-start init. Limits: DSH list ~1.4–1.6 s, huge cold open ~1.8 s, scroll jank comparable to v1.1 |
 | Nearby devices (v1.1) | Android 13+: in-app rationale then system NEARBY_WIFI_DEVICES dialog (`neverForLocation`), deny/permanent-deny banners, Settings status/actions, auto-discovery on connect, discovered host prefills the manual PIN sheet; manual and QR never need the permission |
 | Background stop (v1.1) | Recents swipe or explicit `Stop AgentLAN` (Settings > Background and ongoing notification) fully stops the service, watchers and all AgentLAN notifications; Back/Home do not; reopening restores alerts; persisted data survives |
-| Pi ticks | Sent at engine/prefill start; Read at prefill end and thinking/tool/answering start; neither while the model loads into memory |
+| Delivery ticks (v1.2) | Pi/local exact: Sent at prefill start after any model loading, Read at prefill end and thinking/tool/answering start, neither while the model loads into memory. DSH/cloud approximation: Sent when the request is sent to the engine, Read at the first thinking/tool/answering output |
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
 | Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
@@ -499,13 +547,12 @@ the settled product decisions.
 - **DSH-style chat and Work details.** User messages keep the right-aligned
   bubble; assistant prose is unlabelled Success Markdown. All thinking/tool
   items of one assistant turn are grouped under exactly one collapsible
-  `Work details` group with a status-only header, no boxes, and member rows that
-  exist only inside an expanded group. `Work details` defaults to **Detailed**
-  and `When to Collapse Work Details` defaults to **On completion**; both are
-  device-local settings under Settings > Chat display. The group is the primary
-  auto-collapse unit; On next message collapses the previous group when the
-  next prompt is sent; Verbose does not auto-collapse and its header does not
-  toggle.
+  `Work details` group with no boxes, and member rows that exist only inside an
+  expanded group. `Work details` defaults to **Detailed** and `When to Collapse
+  Work Details` defaults to **On completion**; both are device-local settings
+  under Settings > Chat display. The group is the primary auto-collapse unit;
+  On next message collapses the previous group when the next prompt is sent;
+  Verbose does not auto-collapse and its header does not toggle.
 - **Symbol-only chat actions.** Copy, code copy, thought/tool copy, notice/error
   copy, edit, retry and the composer stop are symbol-only buttons with exact
   accessibility labels and no visible text, shown only when their content is
@@ -539,5 +586,119 @@ the settled product decisions.
 - **Verification limitation recorded for v1.1.** The daily phone was
   unavailable; all device checks ran on the ASUS Android 15 testing phone with
   fake DSH/Pi hosts and no local models. Items not covered live are listed in
-  the root README and [testing.md](testing.md) section 5.1; automated tests
+  the root README and [testing.md](testing.md) section 5.2; automated tests
   cover them.
+
+---
+
+## 19. v1.2 additions (settled)
+
+v1.2 changes the user-visible behaviour below. The current token values are in
+[theme.md](theme.md) section 7; the wire additions are in
+[host-protocol.md](host-protocol.md) and the adapter guide; the current
+verification record is in [testing.md](testing.md) section 5 and
+[verification/README.md](verification/README.md).
+
+- **Neutral assistant text and complete Markdown.** Assistant prose is
+  unlabelled Markdown in Body colours (`#202124` light / `#E8EAED` dark);
+  Success stays for real success markers. The renderer adds GFM pipe tables
+  with per-column alignment and horizontal scrolling, nested ordered/unordered
+  lists with start numbers and task items, blockquotes, horizontal rules,
+  ATX/setext headings, tilde fences, strikethrough, triple emphasis, backslash
+  escapes, multi-backtick code spans, links with titles, autolinks and bare
+  URLs; unknown constructs stay literal. Fenced code keeps its language label,
+  line-number gutter, five token colours and symbol-only Copy code.
+- **Delivery ticks for local and cloud hosts.** One tick (`Sent`), two ticks
+  (`Read`) and an exclamation (`Delivery failed`) are drawn inside the user
+  bubble at its bottom-right. Pi/local keeps the exact semantics: Sent when the
+  message reaches the engine after any prefill preparation such as model
+  loading (prefill start), Read when prefill ends and the model starts
+  thinking, calling a tool or answering, and no tick while the model loads into
+  memory. DSH/cloud does not expose the prefill boundary, so Sent is emitted
+  when the request is sent to the engine and Read at the first thinking,
+  tool-calling or answering output (approximating prefill completion). Ticks
+  appear only when the host advertises `deliveryTicks`; per run at most one of
+  each, never downgraded, and a restored transcript shows only delivery state
+  the host can reconstruct.
+- **DSH-style Work details headers.** While a turn runs the single collapsible
+  group header shows a live activity title derived from the current
+  thinking/tool events (`Analyzing the request`, `Running commands`, `Reading
+  files/images`, `Writing/Editing files`, `Searching code`, `Running code`,
+  `Searching the web`, `Visiting web pages`, `Coordinating subagents`,
+  `Updating the plan`, `Waiting for your action`, `Calling tools`); when it
+  finishes it shows `Completed in <duration>` from the host's real turn timing
+  (DSH `turn/start` to `turn/end`, Pi run start/end, or persisted message
+  timestamps for reloaded history); stopped/error turns show `Stopped`/`Failed`
+  without a duration. The duration requires status `finished` and both real
+  timestamps, uses `max(1000, endedAt - startedAt)` and hours/minutes/seconds
+  with seconds always shown. Live timing uses `run` `startedAt`/terminal
+  `endedAt` and the user item's turn start; reconnect and history use the
+  additive `turn: { startedAt, endedAt?, status }` block on the user message
+  that starts the turn. Hosts omit `turn` when they cannot determine real
+  timing; the app never fakes a duration. There is no separate group status
+  label; the header is Accent only while live running and neutral Subtle when
+  completed, stopped or failed.
+- **Model-driven thinking levels.** Hosts derive each model's levels from the
+  harness's own runtime source: DSH's model catalog (efforts with ids, names
+  and order; a model without reasoning gets `[]`) and Pi's per-model
+  `thinkingLevelMap` / explicit lists with Pi's support rules and a probed
+  fallback. Arbitrary ids, labels and order pass through `hello` and the
+  additive connection-wide `catalog` event (full replacement of models,
+  thinking, optional defaults and complete capabilities, no session); the
+  catalog refreshes before `hello`/`/info`, on provider/settings/credentials
+  or selected-model changes, and catalog changes republish affected session
+  summaries. The app replaces the live catalog without reconnecting, keeps the
+  selected model's own levels, resolves an invalid level to the model default
+  or first level, and hides the Thinking chip for a model with no levels.
+  Level sets are never hardcoded by model or provider name; DeepSeek Flash
+  shows exactly Off/Low/High/Max because that is what the DSH runtime
+  advertises for that model.
+- **Host-refused connection fix.** DSH's live reload split the linked helper:
+  it watched `hosts/dsh` but not the sibling `hosts/shared`, so updating host
+  code could leave the helper enabled with no listener and the phone correctly
+  reported "The host refused the connection". The DSH installer now links
+  `@agentlan/host-shared` into the profile as well, refreshes shared mtimes and
+  updates a timestamped marker in `cordis.patch.yml`, so a running DSH
+  reconciles and reloads both module trees; it never restarts DSH. The Pi
+  AgentLAN host (7691) must be running; the old pi-mobile (7690) and dsh-mobile
+  (3081/3082) servers are separate services and do not serve AgentLAN. The
+  install guide has a refused-connection troubleshooting section. After
+  updating host code, reload the DSH helper with the installer (restart `dsh
+  web` once only if the helper does not return; that ends active DSH sessions)
+  and stop/start the AgentLAN Pi host; the v1.2 host-side delivery ticks, turn
+  timing, runtime thinking catalog and the v1.1 mDNS binding load only after
+  that reload/restart.
+- **Stability and latency.** The DSH host's `getInfo` is cache-first, removing
+  a redundant full session list from every chat open; `sessions.open` dropped
+  from 2730.7 to 1183.7 ms for a 1997-item chat, 2239.0 to 794.7 ms for 845
+  items and 1470.7 to 17.4 ms for 27 items, while `sessions.list` stays
+  ~1.4–1.6 s. In the app, large-transcript JSON decode runs off the main
+  thread (DSH 1997-item first open 3099 to 1818 ms, −41%), a foreground return
+  retries an offline backoff immediately (recovery after the host comes back
+  1.92 to 0.48 s, ~4×), cached loads and opens/refreshes run once per
+  connection epoch, live items upsert incrementally, the Markdown parser has a
+  bounded LRU cache (17 main-thread parses >1 ms on re-scroll to 0), and cold
+  start initializes heavy singletons lazily (median 470 to 451 ms in the
+  measurement run, 480 ms on the final build, warm ~40–47 ms). Scroll jank is
+  comparable to v1.1 and unchanged within device noise. Remaining gaps: DSH
+  `sessions.list` still ~1.4–1.6 s, a huge DSH chat cold open still ~1.8 s,
+  Compose layout/frame scheduling dominates scroll cost, and the
+  network-return callback is not device-measured.
+- **Version and release.** The app is version 1.2 (`versionCode` 4); the public
+  release adds `AgentLAN-v1.2.apk` with a SHA-256 checksum on the existing
+  repository, signed with the same release key as v1.0 and v1.1 so it installs
+  as an update. `RELEASE-NOTES.md` lists the v1.2 changes in short bullets;
+  v1.0 and v1.1 releases, artifacts and history are preserved.
+- **Verification limitation recorded for v1.2.** The daily phone was
+  unavailable; all device checks ran on the ASUS Android 15 testing phone. The
+  device-verified artifact is the debug build (final `versionName` 1.2,
+  `versionCode` 4); the signed release APK is built from the same source and
+  verified by signature, `zipalign`, badging and launcher-layer checks. Real
+  DSH and Pi hosts were connected and real chats opened read-only, with no
+  prompt sent to a live session and no model or thinking selection changed;
+  ticks, synthetic unseen models/catalog refresh and live/stopped/failed Work
+  details ran against protocol-faithful fixture hosts with no local or cloud
+  model loaded. The first-run nearby rationale and the notification-shade
+  `Stop AgentLAN` action were not re-exercised on v1.2 (automated tests cover
+  them); a Markdown link was rendered but not tapped. Details and the full
+  list are in the root README and [testing.md](testing.md) section 5.1.

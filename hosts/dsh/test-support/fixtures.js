@@ -55,8 +55,8 @@ const MODEL_CATALOG = Object.freeze({
   ],
 });
 
-function cloneCatalog() {
-  return JSON.parse(JSON.stringify(MODEL_CATALOG));
+function cloneCatalog(catalog = MODEL_CATALOG) {
+  return JSON.parse(JSON.stringify(catalog));
 }
 
 function textOfContent(content) {
@@ -87,6 +87,7 @@ export async function createDshFixture({ keep = false } = {}) {
   const workspaces = new Map(); // workspace id -> { id, path, title }
   const workspaceByPath = new Map();
   const subscribers = new Set();
+  let modelCatalog = cloneCatalog();
   const calls = {
     listSessions: 0,
     searchSessions: [],
@@ -386,13 +387,13 @@ export async function createDshFixture({ keep = false } = {}) {
     },
 
     async modelCatalog() {
-      return cloneCatalog();
+      return cloneCatalog(modelCatalog);
     },
 
     async selectModel({ sessionId, provider, model, reasoningEffort }) {
       calls.selectModel.push({ sessionId, provider, model, reasoningEffort });
       const row = rowOf(sessionId);
-      const group = MODEL_CATALOG.groups.find((entry) => entry.id === provider);
+      const group = modelCatalog.groups.find((entry) => entry.id === provider);
       const entry = group?.models.find((candidate) => candidate.id === model);
       if (!entry) throw new HostError('bad-request', `Unknown model: ${provider}/${model}`);
       if (reasoningEffort !== undefined && !(entry.reasoning?.efforts ?? []).some((effort) => effort.id === reasoningEffort)) {
@@ -406,6 +407,8 @@ export async function createDshFixture({ keep = false } = {}) {
           : {}),
       };
       row.selectedModel = { ...selected };
+      // Real DSH appends a durable `model/selection` event for the new choice.
+      emit(sessionId, 'model/selection', { ...selected });
       return { selected: { ...selected } };
     },
 
@@ -534,6 +537,21 @@ export async function createDshFixture({ keep = false } = {}) {
     emit,
     emitStream,
     setRunning,
+    setModelCatalog(next) {
+      modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);
+    },
+    getModelCatalog() {
+      return cloneCatalog(modelCatalog);
+    },
+    emitCatalogChanged() {
+      for (const handler of [...subscribers]) {
+        try {
+          handler.onCatalogChanged?.();
+        } catch {
+          // fixture subscribers are adapter callbacks; failures surface in the adapter
+        }
+      }
+    },
     emitError(error, context) {
       for (const handler of [...subscribers]) {
         try {

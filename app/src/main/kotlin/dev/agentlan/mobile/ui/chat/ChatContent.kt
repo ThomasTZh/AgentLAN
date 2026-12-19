@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,8 +66,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -80,7 +87,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
 import dev.agentlan.mobile.proto.Capabilities
-import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
@@ -115,15 +121,18 @@ data class ChatActions(
 /**
  * Pure chat screen rendering: a function of [ChatUiState] and [ChatActions].
  * It renders the normalized transcript in DSH style: the existing right-aligned
- * user bubble, unlabelled assistant Markdown, one collapsible/unboxed Work
+ * user bubble with WhatsApp / pi-mobile style sent/read ticks drawn at its
+ * bottom-right (only when the host advertises deliveryTicks and has a delivery
+ * signal), unlabelled assistant Markdown, one collapsible/unboxed Work
  * details group per assistant turn (all thinking/tool items as secondary
- * unboxed member rows; see [WorkDetailsBuilder] and [WorkDetailsView]) and the
- * existing notice/error cards. Message and work-detail content actions are
+ * unboxed member rows; see [WorkDetailsBuilder] and [WorkDetailsView]) with a
+ * DSH-style header (live activity title while running, Completed in duration
+ * when finished from real host timing, Stopped/Failed without duration) and
+ * the existing notice/error cards. Message and work-detail content actions are
  * symbol-only with exact accessibility labels and follow the fully-shown /
  * settled visibility rules; edit/retry/stop stay capability-gated. It also
- * renders Pi delivery ticks (only when advertised), the composer with
- * attachments and model/thinking chips, offline/read-only banners, drafts and
- * the approval waiting banner.
+ * renders the composer with attachments and model/thinking chips,
+ * offline/read-only banners, drafts and the approval waiting banner.
  *
  * Long-press on message text uses Android's native selection through
  * [SelectionContainer]; there is no custom long-press context menu.
@@ -493,9 +502,16 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                             status = status,
                             mode = state.workDetailsMode,
                         )
+                        val headerText = WorkDetailsHeader.headerText(
+                            group = group,
+                            status = status,
+                            runOutcomes = state.runOutcomes,
+                            runTimings = state.runTimings,
+                        )
                         WorkDetailsGroupRow(
                             group = group,
                             status = status,
+                            headerText = headerText,
                             expanded = expanded,
                             mode = state.workDetailsMode,
                             uiState = workDetailsState,
@@ -537,6 +553,14 @@ private fun TranscriptItemRow(item: TranscriptItem, state: ChatUiState, actions:
 @Composable
 private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
     val chatRoles = agentLanChatTextRoles()
+    // Ticks follow the host's delivery state only: they are hidden for hosts
+    // that do not advertise deliveryTicks and absent while the host has no
+    // signal for this item (sending, legacy hosts, or omitted history).
+    val tick = if (state.capabilities.deliveryTicks) {
+        deliveryTickState(effectiveDelivery(item, state.deliveries))
+    } else {
+        null
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -546,15 +570,30 @@ private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActio
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = chatRoles.userBubble,
-            modifier = Modifier.widthIn(max = 340.dp),
+            modifier = Modifier
+                .widthIn(max = 340.dp)
+                .testTag("bubble-${item.id}"),
         ) {
-            SelectionContainer {
-                Text(
-                    item.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = chatRoles.userBubbleText,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+            // WhatsApp / pi-mobile convention: a drawn check mark sits at the
+            // bottom-right inside the bubble without taking a line of its own.
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                SelectionContainer(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        item.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = chatRoles.userBubbleText,
+                    )
+                }
+                if (tick != null) {
+                    DeliveryTick(
+                        state = tick,
+                        itemId = item.id,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                    )
+                }
             }
         }
         if (item.attachments.isNotEmpty()) {
@@ -565,43 +604,118 @@ private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActio
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        if (state.capabilities.deliveryTicks) {
-            DeliveryTicks(delivery = effectiveDelivery(item, state.deliveries), itemId = item.id)
-        }
         UserActionRow(item = item, state = state, actions = actions)
     }
 }
 
+/**
+ * WhatsApp / pi-mobile style delivery tick drawn inside the user bubble: one
+ * check for Sent, two overlapping checks for Read, and a small exclamation for
+ * a failed delivery. The glyph is drawn instead of set as text so its fixed
+ * 11dp height sits at the bottom-right without competing with the prompt for a
+ * line of its own. Sent uses Subtle, Read uses Success and failure uses Error.
+ */
 @Composable
-private fun DeliveryTicks(delivery: DeliveryState?, itemId: String) {
-    val label: String = when {
-        delivery == null -> return
-        delivery.readAt != null -> "Read"
-        delivery.failedAt != null -> "Delivery failed"
-        delivery.sentAt != null -> "Sent"
-        else -> return
+private fun DeliveryTick(
+    state: DeliveryTickState,
+    itemId: String,
+    modifier: Modifier = Modifier,
+) {
+    val label = when (state) {
+        DeliveryTickState.READ -> "Read"
+        DeliveryTickState.SENT -> "Sent"
+        DeliveryTickState.FAILED -> "Delivery failed"
     }
-    val symbol = when (label) {
-        "Read" -> "✓✓"
-        "Sent" -> "✓"
-        else -> "!"
+    val color = when (state) {
+        DeliveryTickState.READ -> LocalAgentLanExtraColors.current.success
+        DeliveryTickState.SENT -> MaterialTheme.colorScheme.onSurfaceVariant
+        DeliveryTickState.FAILED -> MaterialTheme.colorScheme.error
     }
-    val color = when (label) {
-        "Read" -> LocalAgentLanExtraColors.current.success
-        "Sent" -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.error
-    }
-    Row(
-        modifier = Modifier
-            .padding(top = 2.dp)
+    val double = state == DeliveryTickState.READ
+    Canvas(
+        modifier = modifier
+            .size(width = if (double) 18.dp else 12.dp, height = 11.dp)
             .semantics { contentDescription = label }
             .testTag("ticks-$itemId"),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(symbol, style = MaterialTheme.typography.labelSmall, color = color)
-        Spacer(Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color)
+        // Round caps reach half a stroke past the path, so the checks are drawn
+        // inside an inset box to keep both tips whole.
+        val stroke = size.height * 0.17f
+        val inset = stroke * 0.5f
+        val width = size.width - stroke
+        val height = size.height - stroke
+        when (state) {
+            DeliveryTickState.SENT -> drawTickCheck(
+                color = color,
+                stroke = stroke,
+                left = inset,
+                top = inset,
+                width = width,
+                height = height,
+            )
+
+            DeliveryTickState.READ -> {
+                drawTickCheck(
+                    color = color,
+                    stroke = stroke,
+                    left = inset,
+                    top = inset + height * 0.12f,
+                    width = width * 0.58f,
+                    height = height * 0.88f,
+                )
+                drawTickCheck(
+                    color = color,
+                    stroke = stroke,
+                    left = inset + width * 0.40f,
+                    top = inset,
+                    width = width * 0.60f,
+                    height = height * 0.88f,
+                )
+            }
+
+            DeliveryTickState.FAILED -> drawTickExclamation(color = color, stroke = stroke)
+        }
     }
+}
+
+/** One check mark inside the tick box. */
+private fun DrawScope.drawTickCheck(
+    color: Color,
+    stroke: Float,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+) {
+    val path = Path().apply {
+        moveTo(left, top + height * 0.58f)
+        lineTo(left + width * 0.34f, top + height * 0.94f)
+        lineTo(left + width, top + height * 0.06f)
+    }
+    drawPath(
+        path = path,
+        color = color,
+        style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+}
+
+/** A compact exclamation mark for a failed delivery. */
+private fun DrawScope.drawTickExclamation(color: Color, stroke: Float) {
+    val centerX = size.width * 0.5f
+    val top = stroke
+    val bottom = size.height - stroke
+    drawLine(
+        color = color,
+        start = Offset(centerX, top + (bottom - top) * 0.05f),
+        end = Offset(centerX, top + (bottom - top) * 0.60f),
+        strokeWidth = stroke,
+        cap = StrokeCap.Round,
+    )
+    drawCircle(
+        color = color,
+        radius = stroke * 0.62f,
+        center = Offset(centerX, bottom - stroke * 0.55f),
+    )
 }
 
 @Composable

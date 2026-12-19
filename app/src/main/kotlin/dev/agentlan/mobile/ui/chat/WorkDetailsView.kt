@@ -43,9 +43,14 @@ import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 
 /**
- * DSH-style Work details rendering (spec 3.5): one unboxed group header per
- * assistant turn and unboxed thinking/tool member rows inside an expanded
- * group. Neither the group nor its member rows use a Card, Surface,
+ * DSH-style Work details rendering (spec 3.5, host-protocol section 8.7): one
+ * unboxed group header per assistant turn and unboxed thinking/tool member rows
+ * inside an expanded group. The header text is DSH-style: the live activity
+ * title while running, `Completed in <duration>` when finished with real host
+ * timing (or `Completed` without a duration when timing is unknown), and
+ * `Stopped` / `Failed` for stopped or failed turns. The settled header stays
+ * Subtle and is never marked as success or failure; only the live activity
+ * uses Accent. Neither the group nor its member rows use a Card, Surface,
  * background, border or elevation; expanded content sits directly on the page
  * background. Member rows exist only while the group is expanded.
  */
@@ -53,6 +58,7 @@ import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 internal fun WorkDetailsGroupRow(
     group: WorkDetailsGroup,
     status: WorkDetailsGroupStatus,
+    headerText: String,
     expanded: Boolean,
     mode: WorkDetailsMode,
     uiState: WorkDetailsUiState,
@@ -63,7 +69,7 @@ internal fun WorkDetailsGroupRow(
     val subtle = MaterialTheme.colorScheme.onSurfaceVariant
     val verbose = mode == WorkDetailsMode.VERBOSE
     val headerDescription = buildString {
-        append("Work details, ${status.label}")
+        append("Work details, $headerText")
         if (!expanded) append(", collapsed")
     }
     val currentToggle by rememberUpdatedState(onToggleGroup)
@@ -114,17 +120,18 @@ internal fun WorkDetailsGroupRow(
                 Spacer(Modifier.width(4.dp))
             }
             Text(
-                text = "Work details",
+                text = headerText,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = subtle,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = status.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = groupStatusColor(status),
-                modifier = Modifier.testTag("work-details-status-${group.key}"),
+                color = when (WorkDetailsHeader.tone(status)) {
+                    WorkDetailsHeader.Tone.ACTIVE -> MaterialTheme.colorScheme.primary
+                    WorkDetailsHeader.Tone.NEUTRAL -> subtle
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("work-details-status-${group.key}"),
             )
         }
         if (expanded) {
@@ -409,10 +416,4 @@ private fun toolStatusColor(item: TranscriptItem) = when (toolStatus(item)) {
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-@Composable
-private fun groupStatusColor(status: WorkDetailsGroupStatus) = when (status) {
-    WorkDetailsGroupStatus.RUNNING -> MaterialTheme.colorScheme.primary
-    WorkDetailsGroupStatus.COMPLETED -> LocalAgentLanExtraColors.current.success
-    WorkDetailsGroupStatus.FAILED -> MaterialTheme.colorScheme.error
-    WorkDetailsGroupStatus.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
-}
+

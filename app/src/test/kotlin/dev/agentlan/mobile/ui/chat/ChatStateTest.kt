@@ -124,6 +124,82 @@ class ChatStateTest {
     }
 
     @Test
+    fun deliveryTickStatePicksTheStrongestSignalAndIgnoresEmptyState() {
+        assertNull(deliveryTickState(null))
+        assertNull(deliveryTickState(DeliveryState()))
+        assertEquals(DeliveryTickState.SENT, deliveryTickState(DeliveryState(sentAt = 10)))
+        assertEquals(DeliveryTickState.READ, deliveryTickState(DeliveryState(sentAt = 10, readAt = 20)))
+        assertEquals(
+            DeliveryTickState.FAILED,
+            deliveryTickState(DeliveryState(sentAt = 10, failedAt = 30, error = "lost")),
+        )
+        assertEquals(DeliveryTickState.FAILED, deliveryTickState(DeliveryState(failedAt = 30)))
+        // Read is terminal: even a malformed state carrying both read and
+        // failed timestamps keeps the double check, never a failure tick.
+        assertEquals(
+            DeliveryTickState.READ,
+            deliveryTickState(DeliveryState(sentAt = 10, readAt = 20, failedAt = 40)),
+        )
+    }
+
+    @Test
+    fun deliveryTickTransitionsMatchBothHostSemanticsWithoutDowngrade() {
+        // Pi/local (exact prefill boundaries) and DSH/cloud (approximation) both
+        // drive the same delivery phases once the host advertises deliveryTicks,
+        // so the client resolves identical tick transitions with no harness branch.
+        val sent = mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "sent", 10, null)))
+        assertEquals(DeliveryTickState.SENT, deliveryTickState(sent))
+        val read = mergeDelivery(sent, deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "read", 20, null)))
+        assertEquals(DeliveryTickState.READ, deliveryTickState(read))
+        val readAfterLateFailure = mergeDelivery(
+            read,
+            deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "failed", 30, "late")),
+        )
+        assertEquals(DeliveryTickState.READ, deliveryTickState(readAfterLateFailure))
+        val readAfterLateSent = mergeDelivery(
+            readAfterLateFailure,
+            deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "sent", 40, null)),
+        )
+        assertEquals(DeliveryTickState.READ, deliveryTickState(readAfterLateSent))
+
+        val failed = mergeDelivery(
+            mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u2", "r2", "sent", 10, null))),
+            deliveryFromEvent(DeliveryEvent("s1", "u2", "r2", "failed", 15, "dead")),
+        )
+        assertEquals(DeliveryTickState.FAILED, deliveryTickState(failed))
+        val failedAfterLateSent = mergeDelivery(
+            failed,
+            deliveryFromEvent(DeliveryEvent("s1", "u2", "r2", "sent", 16, null)),
+        )
+        assertEquals(DeliveryTickState.FAILED, deliveryTickState(failedAfterLateSent))
+
+        // A legacy/unknown phase or a host with no signal never invents a tick.
+        val unknown = mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u3", phase = "unknown", at = 1)))
+        assertNull(deliveryTickState(unknown))
+        assertNull(deliveryTickState(effectiveDelivery(item("u4", role = "user"), emptyMap())))
+    }
+
+    @Test
+    fun deliveryTickStateCombinesSnapshotAndLiveDelivery() {
+        val sentSnapshot = item("u1", role = "user").copy(delivery = DeliveryState(sentAt = 10))
+        assertEquals(
+            DeliveryTickState.SENT,
+            deliveryTickState(effectiveDelivery(sentSnapshot, emptyMap())),
+        )
+        assertEquals(
+            DeliveryTickState.READ,
+            deliveryTickState(
+                effectiveDelivery(sentSnapshot, mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20))),
+            ),
+        )
+        val failedLive = mapOf("u1" to DeliveryState(failedAt = 30, error = "lost"))
+        assertEquals(
+            DeliveryTickState.FAILED,
+            deliveryTickState(effectiveDelivery(sentSnapshot, failedLive)),
+        )
+    }
+
+    @Test
     fun transcriptSortIsStableByCreatedAt() {
         val items = listOf(
             item("c", createdAt = 30),
@@ -333,5 +409,32 @@ class ChatStateTest {
 
         // No questions yields an empty (valid) answer list.
         assertEquals(emptyList<QuestionAnswer>(), buildQuestionAnswers(emptyList(), emptyMap(), emptyMap()))
+    }
+
+    @Test
+    fun upsertTranscriptItemMatchesStableSortWithoutFullResort() {
+        val original = listOf(
+            item("a", createdAt = 1),
+            item("b", createdAt = 2),
+            item("c", createdAt = 2),
+            item("d", createdAt = 3),
+        )
+        // The streaming fast path: replacing the last item keeps its slot.
+        val replaced = upsertTranscriptItem(original, original.last().copy(text = "new"))
+        assertEquals(listOf("a", "b", "c", "d"), replaced.map { it.id })
+        assertEquals("new", replaced.last().text)
+        assertEquals(sortTranscript(original.dropLast(1) + replaced.last()), replaced)
+
+        // A newest item appends; an older new item lands after equal timestamps.
+        val appended = upsertTranscriptItem(replaced, item("e", createdAt = 4))
+        assertEquals(listOf("a", "b", "c", "d", "e"), appended.map { it.id })
+        val inserted = upsertTranscriptItem(appended, item("early", createdAt = 2))
+        assertEquals(listOf("a", "b", "c", "early", "d", "e"), inserted.map { it.id })
+        assertEquals(sortTranscript(appended + inserted[3]), inserted)
+
+        // A replaced item whose timestamp moved is repositioned like a stable sort.
+        val moved = upsertTranscriptItem(inserted, item("b", createdAt = 5, text = "moved"))
+        assertEquals(listOf("a", "c", "early", "d", "e", "b"), moved.map { it.id })
+        assertEquals(sortTranscript(inserted.filterNot { it.id == "b" } + moved.last()), moved)
     }
 }

@@ -1,8 +1,8 @@
 # AgentLAN theme tokens (v1.0 record)
 
-Status: **v1.0 record, superseded for v1.1.** This document is the token
-specification that was implemented and verified for AgentLAN **v1.0**. The
-current app uses the **v1.1** palette defined in
+Status: **v1.0 record, superseded for v1.1 and v1.2.** This document is the
+token specification that was implemented and verified for AgentLAN **v1.0**.
+The current app uses the **v1.1** palette defined in
 [`v1.1-interaction-spec.md`](v1.1-interaction-spec.md) section 2, which
 replaces the green light page and mint/deep-green text roles with the exact
 dual-mode palette: light page `#FFFFFF` with neutral near-white surfaces
@@ -10,11 +10,17 @@ dual-mode palette: light page `#FFFFFF` with neutral near-white surfaces
 `#1E1F22`), Body `#202124`/`#E8EAED`, Accent `#1967D2`/`#8AB4F8`, Success
 `#188038`/`#81C995`, Error `#C5221F`/`#F28B82`, Subtle `#3C4043`/`#BDC1C6`,
 Muted `#80868B` in both modes, a neutral user bubble (`#E8EAED`/`#2A2B2E`) and
-the five code token colours. The v1.1 implementation is in the same
-`Theme.kt`/`ThemeTest.kt`/`ThemeContentColorTest` and was verified on the ASUS
-Android 15 testing phone (see [verification/README.md](verification/README.md)).
-The token tables and contrast numbers below are kept as the v1.0 release
-record; do not use them for new v1.1 work.
+the five code token colours. **v1.2** keeps every v1.1 token, surface and the
+launcher icon, and changes which roles a few elements use: assistant prose
+moves from Success to Body, delivery ticks use Subtle/Success/Error inside the
+user bubble, and the Work details header is Accent only while live running and
+neutral Subtle otherwise. Section 7 records those current mappings and the
+measured values; the v1.1 palette remains the token source of truth. The
+v1.1/v1.2 implementation is in the same `Theme.kt`/`ThemeTest.kt`/
+`ThemeContentColorTest` and was verified on the ASUS Android 15 testing phone
+(see [verification/README.md](verification/README.md)). The token tables and
+contrast numbers below are kept as the v1.0 release record; do not use them
+for new work.
 
 The design stays interaction-first and minimal: only colour tokens change.
 Layout, typography, shapes, spacing, touch targets, elevation and component
@@ -652,6 +658,62 @@ holds the v1.1 set.
 All items above were verified for v1.0 by the JVM and instrumented suites, lint,
 the v1.0 device check (preserved in the v1.0 release and repository history),
 and the updated product-brief and release documentation. They record v1.0; the
-current v1.1 palette and its verification are in
+v1.1 palette and its verification are in
 [v1.1-interaction-spec.md](v1.1-interaction-spec.md) and
 [verification/README.md](verification/README.md).
+
+## 7. v1.2 colour changes (current mappings)
+
+v1.2 adds no tokens, surfaces or palette changes: the v1.1 light/dark tokens
+remain exactly as specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
+section 2. Three element-to-role mappings changed, and the launcher icon is
+still unchanged from v1.0.
+
+| Element | Light | Dark | Role | Why |
+| --- | --- | --- | --- | --- |
+| Assistant message prose | `#202124` | `#E8EAED` | Body (`onBackground`) | v1.2 makes assistant text neutral body text instead of green; Success is reserved for real success markers. |
+| Assistant link text | `#1967D2` | `#8AB4F8` | Accent (`primary`) | Unchanged from v1.1; links are underlined Accent text. |
+| Inline-code chip background | `#F1F3F4` | `#1E1F22` | `surfaceVariant` | Unchanged from v1.1; inline code text stays Body. |
+| Fenced code block | `#FFFFFF` | `#1A1A1D` | `codeBackground` | Unchanged from v1.1; language label, line-number gutter, five token colours and symbol-only Copy code. |
+| User bubble | `#E8EAED` | `#2A2B2E` | `primaryContainer` | Unchanged from v1.1; Body text (`#202124`/`#E8EAED`). |
+| Sent tick (single check) | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Drawn glyph inside the user bubble; 8.68:1 light / 7.82:1 dark on the bubble. |
+| Read tick (double check) | `#188038` | `#81C995` | Success (`extra.success`) | Drawn glyph inside the user bubble; 4.16:1 light / 7.23:1 dark on the bubble (3:1 non-text target). |
+| Delivery failed tick (exclamation) | `#C5221F` | `#F28B82` | Error (`error`) | Drawn glyph inside the user bubble; 4.81:1 light / 5.93:1 dark on the bubble. |
+| Work details header, live running | `#1967D2` | `#8AB4F8` | Accent (`primary`) | Only the live running header is Accent; 5.37:1 light / 9.96:1 dark on the page. |
+| Work details header, completed/stopped/failed | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Neutral headers, never Success/Error marked; 10.47:1 light / 11.61:1 dark on the page. |
+| Connected label, expanded row `completed` status, diff additions | `#188038` | `#81C995` | Success (`extra.success`) | Success stays for real success markers; the completed Work details group header itself is neutral Subtle, not Success. |
+| Checked task-list box | `#1967D2` | `#8AB4F8` | Accent | The checked task checkbox is an Accent-filled box with an accessible checked state. |
+| Error / failed-run card | `#C5221F` | `#F28B82` | Error | Unchanged from v1.1. |
+
+The Working label in the chat top bar is Accent; the Connected label and the
+Read tick are Success. The old v1.0 mint/green palette
+(`#C8E3CE`, `#0B5D3B`, `#234F3B`, `#B7D4C1`, `#0B100D`, `#141C17`, `#DCF2E2`,
+`#0E1F14`, `#00210F`, `#57C896`) has **0 px** in all 27 v1.2 app screenshots;
+the launcher icon and the three retained icon screenshots keep the documented
+icon colours. The system keyboard, status bar and notification shade visible
+in some screenshots are Android UI, not AgentLAN colours.
+
+Measured on the public v1.2 screenshots
+([verification/README.md](verification/README.md)), pixel by pixel:
+
+| Sample | Light | Dark |
+| --- | --- | --- |
+| Assistant paragraph (`AgentLAN v1.2 renders full Markdown, inline code, and docs links.`, bounds `[33,636][1047,746]` at 1080×2400) | `#202124` 5,431 px; link `#1967D2` 1,159 px; inline-code chip `#F1F3F4` 12,189 px; page `#FFFFFF` 86,520 px | `#E8EAED` 5,431 px; link `#8AB4F8` 1,159 px; inline-code chip `#1E1F22` 12,189 px; page `#000000` 86,520 px |
+| Old assistant green `#188038` inside the assistant paragraph region | 0 px | 0 px (`#81C995` also 0 px) |
+| Work details completed header text (`Completed in 3 seconds`, y 380–520) | `#3C4043` 2,371 px | `#BDC1C6` 2,371 px |
+| Read tick glyph on the user bubble | `#188038` 345 px (bbox 50×26 px in `tick-pi-read.png` / `tick-dsh-reopen-read.png`) | — (v1.2 dark captures do not include a tick state) |
+| Failed delivery tick glyph | `#C5221F` 88 px (`tick-dsh-failed.png`) | — |
+| Page backgrounds in markdown captures | `#FFFFFF` 1,942,072 px in `md-open.png` | `#000000` 1,705,617 px in `md-open-dark.png` |
+
+Contrast for the new mappings follows the WCAG 2.x formula used by
+`ThemeTest`: Body on page 16.10:1 light / 17.42:1 dark; assistant links
+5.37:1 / 9.96:1; Subtle header text 10.47:1 / 11.61:1; user bubble text
+13.36:1 / 11.75:1; Read tick 4.16:1 / 7.23:1 (non-text 3:1 target, which is
+why the tick is drawn as a glyph rather than set as text); Sent tick
+8.68:1 / 7.82:1; failed tick 4.81:1 / 5.93:1. `ThemeTest` (14 tests) asserts
+the assistant-prose Body roles and the tick non-text contrast on the bubble;
+`ThemeContentColorTest` (2 instrumented tests) checks inherited Body content
+colour in both modes. The v1.1 token exceptions still apply: light Muted
+`#80868B` is 3.68:1 on white and is used only for code line numbers/comments,
+and light `outline` is a non-text boundary. The v1.2 palette applies to the
+Android app; host pairing/desktop pages keep their existing colours.

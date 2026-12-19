@@ -9,6 +9,27 @@ import { modelThinkingIds, resolveModelThinking } from '../../shared/src/index.j
 import { PiRpcClient } from './pi-rpc.js';
 import { piModelId, thinkingLabel } from './normalize.js';
 
+/** Pi's canonical thinking-level ordering (pi-ai getSupportedThinkingLevels). */
+const PI_THINKING_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+/**
+ * Derive one model's supported thinking levels from its own Pi
+ * `thinkingLevelMap`, matching pi-ai's getSupportedThinkingLevels rules:
+ * `null` removes a level, and xhigh/max exist only when mapped explicitly.
+ * Returns undefined when the model has no map.
+ */
+function levelsFromThinkingLevelMap(map) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return undefined;
+  const levels = [];
+  for (const level of PI_THINKING_LEVELS) {
+    const mapped = map[level];
+    if (mapped === null) continue;
+    if ((level === 'xhigh' || level === 'max') && mapped === undefined) continue;
+    levels.push({ id: level, label: thinkingLabel(level) });
+  }
+  return levels;
+}
+
 /** Canonical AgentLAN model id for a Pi model: `provider/modelId`. */
 function canonicalModel(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -32,8 +53,22 @@ function canonicalModel(raw) {
   if (provider) model.provider = provider;
   if (typeof raw.supportsVision === 'boolean') model.supportsVision = raw.supportsVision;
   else if (Array.isArray(raw.input)) model.supportsVision = raw.input.includes('image');
+  // A model may carry its own levels: an explicit `thinking` list (host
+  // options / synthetic catalogs) wins, otherwise Pi's per-model
+  // `thinkingLevelMap` is resolved with Pi's own rules. Without either, the
+  // model falls back to the catalog-wide list in applyModelThinking().
+  const ownLevels = Array.isArray(raw.thinking)
+    ? buildThinkingCatalog(raw.thinking)
+    : levelsFromThinkingLevelMap(raw.thinkingLevelMap);
+  if (ownLevels !== undefined) {
+    model.thinking = ownLevels.map((level) => ({ ...level }));
+    if (typeof raw.defaultThinking === 'string' && raw.defaultThinking.length > 0) {
+      model.defaultThinking = raw.defaultThinking;
+    }
+  }
   if (typeof raw.supportsThinking === 'boolean') model.supportsThinking = raw.supportsThinking;
   else if (typeof raw.reasoning === 'boolean') model.supportsThinking = raw.reasoning;
+  else if (ownLevels !== undefined) model.supportsThinking = ownLevels.length > 0;
   return { model, index: { provider, modelId } };
 }
 
@@ -75,25 +110,34 @@ export function buildThinkingCatalog(rawLevels) {
 }
 
 /**
- * Attach per-model thinking lists. Pi exposes one global level list for the
- * probed model, so models with supportsThinking true receive that list (and
- * the host default when valid); models without thinking support receive [].
+ * Attach per-model thinking lists. A model with its own list (from an explicit
+ * `thinking` option or Pi's per-model `thinkingLevelMap`) keeps that list in
+ * its host order; other models with thinking support receive the catalog-wide
+ * list, and models without thinking support receive []. Each model's default
+ * is kept only when it is one of that model's own levels.
  */
 export function applyModelThinking(models, thinking, defaultThinking) {
-  const levels = buildThinkingCatalog(thinking);
-  const fallbackDefault = typeof defaultThinking === 'string' && levels.some((level) => level.id === defaultThinking)
+  const globalLevels = buildThinkingCatalog(thinking);
+  const fallbackDefault = typeof defaultThinking === 'string' && globalLevels.some((level) => level.id === defaultThinking)
     ? defaultThinking
     : undefined;
   return (Array.isArray(models) ? models : []).map((model) => {
-    if (model.supportsThinking === true && levels.length > 0) {
-      return {
-        ...model,
-        supportsThinking: true,
-        thinking: levels.map((level) => ({ ...level })),
-        ...(fallbackDefault ? { defaultThinking: fallbackDefault } : {}),
-      };
+    const { defaultThinking: requestedDefault, ...base } = model;
+    const ownLevels = Array.isArray(model.thinking) ? buildThinkingCatalog(model.thinking) : undefined;
+    const levels = ownLevels ?? globalLevels;
+    if (model.supportsThinking !== true || levels.length === 0) {
+      return { ...base, supportsThinking: false, thinking: [] };
     }
-    return { ...model, supportsThinking: false, thinking: [] };
+    const validRequested = typeof requestedDefault === 'string' && levels.some((level) => level.id === requestedDefault)
+      ? requestedDefault
+      : undefined;
+    const chosenDefault = validRequested ?? (fallbackDefault && levels.some((level) => level.id === fallbackDefault) ? fallbackDefault : undefined);
+    return {
+      ...base,
+      supportsThinking: true,
+      thinking: levels.map((level) => ({ ...level })),
+      ...(chosenDefault ? { defaultThinking: chosenDefault } : {}),
+    };
   });
 }
 

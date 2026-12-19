@@ -1,32 +1,47 @@
 package dev.agentlan.mobile.ui.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -35,19 +50,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
 
 /**
- * Renders assistant Markdown from [MarkdownParser]: headings, paragraphs,
- * lists, quotes, inline code/bold/italic/links and fenced code blocks. All
- * prose uses the Success role (links Accent underlined, inline code
- * codePunctuation on surfaceVariant, quotes Success on surfaceVariant); fenced
- * code is syntax-highlighted on `codeBackground` with a 1dp `outlineVariant`
- * border, a Muted line-number gutter for blocks of two or more lines, and its
- * own Copy action. All prose is inside a [SelectionContainer], so long-press
- * uses Android's native text selection instead of any custom context menu.
+ * Renders Markdown from [MarkdownParser]: headings, paragraphs, nested and task
+ * lists, block quotes, horizontal rules, inline code/emphasis/strong/
+ * strikethrough/links and GFM tables. Prose (paragraphs, headings, list text
+ * and markers, table cells and quotes) uses the Body colour via
+ * [agentLanChatTextRoles]'s `assistantProse`; links stay Accent underlined,
+ * inline code is `codePunctuation` on `surfaceVariant`, and block quotes use a
+ * `surfaceVariant` card with an `outline` bar. Tables size their columns with
+ * [MarkdownTableLayout] and scroll horizontally when wider than the viewport,
+ * so long cells stay readable on a phone. Fenced code stays syntax-highlighted
+ * on `codeBackground` with a 1dp `outlineVariant` border, a Muted line-number
+ * gutter for blocks of two or more lines, and its own Copy action. All prose is
+ * inside a [SelectionContainer], so long-press uses Android's native text
+ * selection instead of any custom context menu.
  */
 @Composable
 fun MarkdownView(
@@ -59,80 +80,386 @@ fun MarkdownView(
 ) {
     val blocks = remember(text) { MarkdownParser.parse(text) }
     val extra = LocalAgentLanExtraColors.current
-    val linkColor = MaterialTheme.colorScheme.primary
-    val codeBackground = MaterialTheme.colorScheme.surfaceVariant
-    val codeTextColor = extra.codePunctuation
-    val proseColor = agentLanChatTextRoles().assistantProse
+    val colors = MarkdownTextColors(
+        prose = agentLanChatTextRoles().assistantProse,
+        link = MaterialTheme.colorScheme.primary,
+        codeBackground = MaterialTheme.colorScheme.surfaceVariant,
+        codeText = extra.codePunctuation,
+    )
     val palette = rememberCodePalette()
-    Column(
+    MarkdownBlocks(
+        blocks = blocks,
+        onCopyCode = onCopyCode,
+        showCodeCopy = showCodeCopy,
+        palette = palette,
+        colors = colors,
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+        compact = false,
+    )
+}
+
+private data class MarkdownTextColors(
+    val prose: Color,
+    val link: Color,
+    val codeBackground: Color,
+    val codeText: Color,
+)
+
+@Composable
+private fun MarkdownBlocks(
+    blocks: List<MarkdownBlock>,
+    onCopyCode: (String) -> Unit,
+    showCodeCopy: Boolean,
+    palette: CodePalette,
+    colors: MarkdownTextColors,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    spacing: Dp = 6.dp,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
         blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Paragraph -> SelectionContainer {
-                    Text(
-                        text = annotate(block.spans, linkColor, codeBackground, codeTextColor),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = proseColor,
+            MarkdownBlockView(
+                block = block,
+                onCopyCode = onCopyCode,
+                showCodeCopy = showCodeCopy,
+                palette = palette,
+                colors = colors,
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarkdownBlockView(
+    block: MarkdownBlock,
+    onCopyCode: (String) -> Unit,
+    showCodeCopy: Boolean,
+    palette: CodePalette,
+    colors: MarkdownTextColors,
+    compact: Boolean,
+) {
+    val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+    when (block) {
+        is MarkdownBlock.Paragraph -> SelectionContainer {
+            Text(
+                text = annotate(block.spans, colors),
+                style = bodyStyle,
+                color = colors.prose,
+            )
+        }
+
+        is MarkdownBlock.Heading -> SelectionContainer {
+            Text(
+                text = annotate(block.spans, colors),
+                style = headingTextStyle(block.level, compact),
+                fontWeight = FontWeight.SemiBold,
+                color = colors.prose,
+            )
+        }
+
+        is MarkdownBlock.CodeBlock -> CodeBlockView(
+            block = block,
+            onCopyCode = onCopyCode,
+            palette = palette,
+            showCopy = showCodeCopy && block.code.isNotBlank(),
+        )
+
+        is MarkdownBlock.ListBlock -> ListBlockView(
+            block = block,
+            depth = 0,
+            colors = colors,
+            compact = compact,
+        )
+
+        is MarkdownBlock.Quote -> QuoteView(
+            block = block,
+            onCopyCode = onCopyCode,
+            showCodeCopy = showCodeCopy,
+            palette = palette,
+            colors = colors,
+        )
+
+        is MarkdownBlock.Table -> TableView(
+            block = block,
+            colors = colors,
+            compact = compact,
+        )
+
+        MarkdownBlock.HorizontalRule -> HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 1.dp,
+            modifier = Modifier.padding(vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun headingTextStyle(level: Int, compact: Boolean): TextStyle {
+    val typography = MaterialTheme.typography
+    if (compact) {
+        return when (level) {
+            1 -> typography.titleMedium
+            2 -> typography.titleSmall
+            else -> typography.bodyMedium
+        }
+    }
+    return when (level) {
+        1 -> typography.titleLarge
+        2 -> typography.titleMedium
+        3 -> typography.titleSmall
+        4 -> typography.bodyLarge
+        5 -> typography.bodyMedium
+        else -> typography.bodySmall
+    }
+}
+
+@Composable
+private fun QuoteView(
+    block: MarkdownBlock.Quote,
+    onCopyCode: (String) -> Unit,
+    showCodeCopy: Boolean,
+    palette: CodePalette,
+    colors: MarkdownTextColors,
+) {
+    val barColor = MaterialTheme.colorScheme.outline
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        MarkdownBlocks(
+            blocks = block.blocks,
+            onCopyCode = onCopyCode,
+            showCodeCopy = showCodeCopy,
+            palette = palette,
+            colors = colors,
+            compact = true,
+            spacing = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawRect(
+                        color = barColor,
+                        topLeft = Offset.Zero,
+                        size = Size(3.dp.toPx(), size.height),
                     )
                 }
+                .padding(start = 15.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        )
+    }
+}
 
-                is MarkdownBlock.Heading -> SelectionContainer {
+@Composable
+private fun ListBlockView(
+    block: MarkdownBlock.ListBlock,
+    depth: Int,
+    colors: MarkdownTextColors,
+    compact: Boolean,
+) {
+    SelectionContainer {
+        ListBlockColumn(block = block, depth = depth, colors = colors, compact = compact)
+    }
+}
+
+@Composable
+private fun ListBlockColumn(
+    block: MarkdownBlock.ListBlock,
+    depth: Int,
+    colors: MarkdownTextColors,
+    compact: Boolean,
+) {
+    val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        block.items.forEachIndexed { index, item ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = (depth * 16).dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    if (item.task != null) {
+                        Box(
+                            modifier = Modifier.width(24.dp),
+                            contentAlignment = Alignment.TopStart,
+                        ) {
+                            TaskCheckbox(item.task)
+                        }
+                    } else {
+                        Text(
+                            text = if (block.ordered) "${block.start + index}." else "•",
+                            style = bodyStyle,
+                            color = colors.prose,
+                            modifier = Modifier.width(24.dp),
+                        )
+                    }
                     Text(
-                        text = annotate(block.spans, linkColor, codeBackground, codeTextColor),
-                        style = when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge
-                            2 -> MaterialTheme.typography.titleMedium
-                            else -> MaterialTheme.typography.titleSmall
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                        color = proseColor,
+                        text = annotate(item.spans, colors),
+                        style = bodyStyle,
+                        color = colors.prose,
+                        modifier = Modifier.weight(1f),
                     )
                 }
+                item.children.forEach { child ->
+                    ListBlockColumn(block = child, depth = depth + 1, colors = colors, compact = compact)
+                }
+            }
+        }
+    }
+}
 
-                is MarkdownBlock.CodeBlock -> CodeBlockView(
-                    block = block,
-                    onCopyCode = onCopyCode,
-                    palette = palette,
-                    showCopy = showCodeCopy && block.code.isNotBlank(),
-                )
+@Composable
+private fun TaskCheckbox(task: TaskState) {
+    val checked = task == TaskState.CHECKED
+    val accent = MaterialTheme.colorScheme.primary
+    val borderColor = if (checked) accent else MaterialTheme.colorScheme.outline
+    val description = if (checked) "Completed task" else "Not completed task"
+    Box(
+        modifier = Modifier
+            .padding(top = 3.dp)
+            .size(14.dp)
+            .border(1.dp, borderColor, RoundedCornerShape(3.dp))
+            .background(if (checked) accent else Color.Transparent, RoundedCornerShape(3.dp))
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(10.dp),
+            )
+        }
+    }
+}
 
-                is MarkdownBlock.ListBlock -> SelectionContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        block.items.forEachIndexed { index, spans ->
-                            Row {
-                                Text(
-                                    text = if (block.ordered) "${index + 1}." else "•",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = proseColor,
-                                    modifier = Modifier.width(24.dp),
-                                )
-                                Text(
-                                    text = annotate(spans, linkColor, codeBackground, codeTextColor),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = proseColor,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+@Composable
+private fun TableView(
+    block: MarkdownBlock.Table,
+    colors: MarkdownTextColors,
+    compact: Boolean,
+) {
+    val columnCount = block.columnCount
+    if (columnCount == 0) return
+    val maxCellChars = remember(block) {
+        val counts = MutableList(columnCount) { 0 }
+        fun record(cells: List<List<InlineSpan>>) {
+            cells.take(columnCount).forEachIndexed { index, spans ->
+                counts[index] = maxOf(counts[index], maxLineLength(spans))
+            }
+        }
+        record(block.header)
+        block.rows.forEach { record(it) }
+        counts.toList()
+    }
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant
+    val headerBackground = MaterialTheme.colorScheme.surfaceVariant
+    val evenRowBackground = MaterialTheme.colorScheme.background
+    val oddRowBackground = MaterialTheme.colorScheme.surface
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        // An unbounded width (for example a table measured inside a scrollable
+        // row) falls back to the columns' natural widths instead of infinite dp.
+        val viewportWidthDp = if (constraints.hasBoundedWidth) maxWidth.value else 0f
+        val widths = remember(maxCellChars, viewportWidthDp) {
+            MarkdownTableLayout.columnWidths(columnCount, maxCellChars, viewportWidthDp)
+        }
+        val tableWidthDp = remember(widths) { MarkdownTableLayout.totalWidth(widths) }
+        val scrollState = rememberScrollState()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+                .testTag("markdown-table"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(tableWidthDp.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, dividerColor, RoundedCornerShape(8.dp)),
+            ) {
+                SelectionContainer {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TableRow(
+                            cells = block.header,
+                            columnCount = columnCount,
+                            widths = widths,
+                            alignments = block.alignments,
+                            background = headerBackground,
+                            header = true,
+                            topDivider = false,
+                            dividerColor = dividerColor,
+                            colors = colors,
+                            compact = compact,
+                        )
+                        block.rows.forEachIndexed { rowIndex, row ->
+                            TableRow(
+                                cells = row,
+                                columnCount = columnCount,
+                                widths = widths,
+                                alignments = block.alignments,
+                                background = if (rowIndex % 2 == 0) evenRowBackground else oddRowBackground,
+                                header = false,
+                                topDivider = true,
+                                dividerColor = dividerColor,
+                                colors = colors,
+                                compact = compact,
+                            )
                         }
                     }
                 }
-
-                is MarkdownBlock.Quote -> Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = annotate(block.spans, linkColor, codeBackground, codeTextColor),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = proseColor,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun TableRow(
+    cells: List<List<InlineSpan>>,
+    columnCount: Int,
+    widths: List<Float>,
+    alignments: List<TableAlignment>,
+    background: Color,
+    header: Boolean,
+    topDivider: Boolean,
+    dividerColor: Color,
+    colors: MarkdownTextColors,
+    compact: Boolean,
+) {
+    val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(background)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                if (topDivider) {
+                    drawLine(dividerColor, Offset(0f, 0f), Offset(size.width, 0f), stroke)
+                }
+                var x = 0f
+                for (index in 0 until columnCount - 1) {
+                    x += (widths.getOrElse(index) { 0f }).dp.toPx()
+                    drawLine(dividerColor, Offset(x, 0f), Offset(x, size.height), stroke)
+                }
+            },
+    ) {
+        for (index in 0 until columnCount) {
+            val width = widths.getOrElse(index) { MarkdownTableLayout.MinColumnWidthDp }
+            val alignment = alignments.getOrElse(index) { TableAlignment.START }
+            Text(
+                text = annotate(cells.getOrElse(index) { emptyList() }, colors),
+                style = bodyStyle,
+                fontWeight = if (header) FontWeight.SemiBold else null,
+                color = colors.prose,
+                textAlign = when (alignment) {
+                    TableAlignment.START -> TextAlign.Start
+                    TableAlignment.CENTER -> TextAlign.Center
+                    TableAlignment.END -> TextAlign.End
+                },
+                modifier = Modifier
+                    .width(width.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
         }
     }
 }
@@ -238,18 +565,14 @@ private fun CodeBlockView(
 
 private fun annotate(
     spans: List<InlineSpan>,
-    linkColor: Color,
-    codeBackground: Color,
-    codeTextColor: Color,
+    colors: MarkdownTextColors,
 ): AnnotatedString = buildAnnotatedString {
-    appendSpans(spans, linkColor, codeBackground, codeTextColor)
+    appendSpans(spans, colors)
 }
 
 private fun AnnotatedString.Builder.appendSpans(
     spans: List<InlineSpan>,
-    linkColor: Color,
-    codeBackground: Color,
-    codeTextColor: Color,
+    colors: MarkdownTextColors,
 ) {
     for (span in spans) {
         when (span) {
@@ -257,30 +580,52 @@ private fun AnnotatedString.Builder.appendSpans(
             is InlineSpan.Code -> withStyle(
                 SpanStyle(
                     fontFamily = FontFamily.Monospace,
-                    background = codeBackground,
-                    color = codeTextColor,
+                    background = colors.codeBackground,
+                    color = colors.codeText,
                 ),
             ) { append(span.text) }
 
             is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendSpans(span.spans, linkColor, codeBackground, codeTextColor)
+                appendSpans(span.spans, colors)
             }
 
             is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendSpans(span.spans, linkColor, codeBackground, codeTextColor)
+                appendSpans(span.spans, colors)
+            }
+
+            is InlineSpan.Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                appendSpans(span.spans, colors)
             }
 
             is InlineSpan.Link -> {
                 val link = LinkAnnotation.Url(
                     url = span.url,
                     styles = TextLinkStyles(
-                        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
                     ),
                 )
                 withLink(link) {
-                    appendSpans(span.label, linkColor, codeBackground, codeTextColor)
+                    appendSpans(span.label, colors)
                 }
             }
+        }
+    }
+}
+
+private fun maxLineLength(spans: List<InlineSpan>): Int {
+    val text = buildString { appendPlain(spans) }
+    return text.split('\n').maxOfOrNull { it.length } ?: 0
+}
+
+private fun StringBuilder.appendPlain(spans: List<InlineSpan>) {
+    for (span in spans) {
+        when (span) {
+            is InlineSpan.Text -> append(span.text)
+            is InlineSpan.Code -> append(span.text)
+            is InlineSpan.Bold -> appendPlain(span.spans)
+            is InlineSpan.Italic -> appendPlain(span.spans)
+            is InlineSpan.Strikethrough -> appendPlain(span.spans)
+            is InlineSpan.Link -> appendPlain(span.label)
         }
     }
 }

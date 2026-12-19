@@ -18,10 +18,12 @@ import androidx.core.view.WindowCompat
 import dev.agentlan.mobile.data.ThemeMode
 
 /**
- * AgentLAN v1.1 colours from docs/v1.1-interaction-spec.md section 2: a
+ * AgentLAN v1.1 palette from docs/v1.1-interaction-spec.md section 2, with the
+ * v1.2 assistant-prose role: a
  * neutral dual-mode palette on a white light page (`#FFFFFF`) and a pure black
  * dark page (`#000000`). Body text is `onBackground`/`onSurface`; Accent is
- * `primary`; Success (assistant prose, completed and read states) is
+ * `primary`; Success (completed/read/connected states and diff additions, no
+ * longer assistant prose) is
  * [AgentLanExtraColors.success]; Error is the Material `error` role; Subtle is
  * `onSurfaceVariant`; Muted (`#80868B` in both modes) is metadata-only for code
  * line numbers and code comments; code keyword/string/function/variable/
@@ -254,7 +256,9 @@ val LocalAgentLanExtraColors = staticCompositionLocalOf { LightExtraColors }
 
 /**
  * Chat text roles resolved from the active theme: the neutral user bubble with
- * Body text, and the Success colour used for assistant Markdown prose. Both
+ * Body text and Body-coloured assistant Markdown prose (v1.2). Success stays
+ * reserved for actual success markers (Completed, Read, Connected, diff
+ * additions) and is never used for assistant prose. Both
  * [dev.agentlan.mobile.ui.chat.ChatContent] and the theme regression tests use
  * this single resolution point.
  */
@@ -268,7 +272,7 @@ data class AgentLanChatTextRoles(
 fun agentLanChatTextRoles(): AgentLanChatTextRoles = AgentLanChatTextRoles(
     userBubble = MaterialTheme.colorScheme.primaryContainer,
     userBubbleText = MaterialTheme.colorScheme.onPrimaryContainer,
-    assistantProse = LocalAgentLanExtraColors.current.success,
+    assistantProse = MaterialTheme.colorScheme.onBackground,
 )
 
 @Composable

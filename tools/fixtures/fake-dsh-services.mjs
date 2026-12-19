@@ -37,14 +37,25 @@ const MODEL_CATALOG = Object.freeze({
           id: 'deepseek-flash',
           name: 'DeepSeek Flash',
           reasoning: {
-            efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+            efforts: [
+              { id: 'off', name: 'Off' },
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
             defaultEffort: 'low',
           },
         },
         {
           id: 'deepseek-pro',
           name: 'DeepSeek Pro',
-          reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+          reasoning: {
+            efforts: [
+              { id: 'off', name: 'Off' },
+              { id: 'low', name: 'Low' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
         },
         {
           id: 'deepseek-chat',
@@ -57,8 +68,8 @@ const MODEL_CATALOG = Object.freeze({
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function cloneCatalog() {
-  return JSON.parse(JSON.stringify(MODEL_CATALOG));
+function cloneCatalog(catalog = MODEL_CATALOG) {
+  return JSON.parse(JSON.stringify(catalog));
 }
 
 function textParts(content) {
@@ -90,6 +101,7 @@ export async function createFakeDshServices({ keep = false } = {}) {
   const workspaces = new Map();
   const subscribers = new Set();
   const interactionHandlers = new Set();
+  let modelCatalog = cloneCatalog();
   const calls = {
     listSessions: 0,
     searchSessions: [],
@@ -186,6 +198,16 @@ export async function createFakeDshServices({ keep = false } = {}) {
         handlers.onAgentStatus?.(sessionId, row.running);
       } catch {
         // ignore
+      }
+    }
+  }
+
+  function emitCatalogChanged() {
+    for (const handlers of [...subscribers]) {
+      try {
+        handlers.onCatalogChanged?.();
+      } catch {
+        // adapter callbacks report their own failures
       }
     }
   }
@@ -448,13 +470,13 @@ export async function createFakeDshServices({ keep = false } = {}) {
     },
 
     async modelCatalog() {
-      return cloneCatalog();
+      return cloneCatalog(modelCatalog);
     },
 
     async selectModel({ sessionId, provider, model, reasoningEffort }) {
       calls.selectModel.push({ sessionId, provider, model, reasoningEffort });
       const row = rowOf(sessionId);
-      const group = MODEL_CATALOG.groups.find((entry) => entry.id === provider);
+      const group = modelCatalog.groups.find((entry) => entry.id === provider);
       const entry = group?.models.find((candidate) => candidate.id === model);
       if (!entry) throw new HostError('bad-request', `Unknown model: ${provider}/${model}`);
       if (reasoningEffort !== undefined && !(entry.reasoning?.efforts ?? []).some((effort) => effort.id === reasoningEffort)) {
@@ -466,6 +488,7 @@ export async function createFakeDshServices({ keep = false } = {}) {
         ...(reasoningEffort ?? entry.reasoning?.defaultEffort ? { reasoningEffort: reasoningEffort ?? entry.reasoning?.defaultEffort } : {}),
       };
       row.selectedModel = { ...selected };
+      emit(sessionId, 'model/selection', { ...selected });
       return { selected: { ...selected } };
     },
 
@@ -701,6 +724,13 @@ export async function createFakeDshServices({ keep = false } = {}) {
     emit,
     emitStream,
     setRunning,
+    setModelCatalog(next) {
+      modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);
+    },
+    getModelCatalog() {
+      return cloneCatalog(modelCatalog);
+    },
+    emitCatalogChanged,
     beginTurn,
     appendAssistant,
     appendToolCall,

@@ -47,11 +47,19 @@ export function userItemIdForRequest(requestId) {
   return `user_${requestId}`;
 }
 
-function userItemIdForMessage(message, seq) {
+/**
+ * Deterministic user item id for one durable DSH `user/message` event.
+ *
+ * A prompt admitted through `sessionController.prompt` carries its `requestId`
+ * as `source.rpcId`, so its item id matches `userItemIdForRequest(requestId)`.
+ * Prompts started outside AgentLAN use the message id, then the event seq.
+ */
+export function userItemIdForEvent(event) {
+  const message = event?.data;
   const rpcId = message?.source?.rpcId;
   if (typeof rpcId === 'string' && rpcId.length > 0) return `user_${rpcId}`;
   if (typeof message?.id === 'string' && message.id.length > 0) return `user_${message.id}`;
-  return `user_evt_${seq}`;
+  return `user_evt_${event?.seq}`;
 }
 
 function attachmentsFromContent(content) {
@@ -154,6 +162,7 @@ export class TranscriptState {
     this.order = [];
     this.turnOfItem = new Map();
     this.attempts = new Map();
+    this.turns = new Map();
     this.lastSeq = -1;
     this.currentTurn = null;
   }
@@ -175,6 +184,74 @@ export class TranscriptState {
   /** Current item text (used for delta computation). */
   textOf(itemId) {
     return this.items.get(itemId)?.text ?? '';
+  }
+
+  /** Turn-timing block for one DSH turn, or undefined when its start is unknown. */
+  turnTimingFor(turn) {
+    if (!Number.isFinite(turn)) return undefined;
+    const record = this.turns.get(turn);
+    if (!record || typeof record.startedAt !== 'number') return undefined;
+    return compact({
+      startedAt: record.startedAt,
+      ...(typeof record.endedAt === 'number' ? { endedAt: record.endedAt } : {}),
+      status: record.status,
+    });
+  }
+
+  /** Record a durable `turn/start` timestamp (events without a time add no timing). */
+  startTurn(turn, time) {
+    if (!Number.isFinite(turn) || typeof time !== 'number' || !Number.isFinite(time)) return;
+    this.turns.set(turn, { turn, startedAt: time, status: 'running' });
+  }
+
+  /** Record a durable `turn/end` timestamp and refresh that turn's user item. */
+  finishTurn(turn, reason, time) {
+    if (!Number.isFinite(turn)) return;
+    const existing = this.turns.get(turn);
+    if (!existing || typeof existing.startedAt !== 'number') return;
+    const status = mapTurnEndReason(reason).status;
+    const next = { ...existing, status };
+    if (typeof time === 'number' && Number.isFinite(time)) next.endedAt = time;
+    this.turns.set(turn, next);
+    const block = this.turnTimingFor(turn);
+    for (const id of [...this.order]) {
+      const item = this.items.get(id);
+      if (!item || item.role !== 'user' || item.kind !== 'message') continue;
+      if (this.turnOfItem.get(id) !== turn) continue;
+      this.touch({ ...item, turn: { ...block } });
+    }
+  }
+
+  /**
+   * Attach or merge a delivery block on a user item in place. Delivery state
+   * is live information carried in transcript snapshots/sessions.open so a
+   * reconnecting client sees the strongest state the host still knows.
+   *
+   * @param {string} itemId
+   * @param {object} delivery partial or complete delivery block
+   * @returns {boolean} true when a user item was updated
+   */
+  setDelivery(itemId, delivery) {
+    const existing = this.items.get(itemId);
+    if (!existing || existing.role !== 'user') return false;
+    const merged = compact({ ...(existing.delivery ?? {}), ...(delivery ?? {}) });
+    if (Object.keys(merged).length === 0) return false;
+    existing.delivery = merged;
+    return true;
+  }
+
+  /**
+   * Id of the first (prompt) user item belonging to a run, or undefined.
+   * A DSH turn can hold queued follow-up user messages; delivery ticks always
+   * target the prompt that created the run.
+   */
+  findUserItemIdForRun(runId) {
+    if (typeof runId !== 'string' || runId.length === 0) return undefined;
+    for (const id of this.order) {
+      const item = this.items.get(id);
+      if (item && item.role === 'user' && item.runId === runId) return item.id;
+    }
+    return undefined;
   }
 
   touch(item) {
@@ -216,9 +293,13 @@ export class TranscriptState {
     const data = event.data;
     switch (event.type) {
       case 'turn/start':
-        if (typeof data?.turn === 'number') this.currentTurn = data.turn;
+        if (typeof data?.turn === 'number') {
+          this.currentTurn = data.turn;
+          this.startTurn(data.turn, event.time);
+        }
         return [];
       case 'turn/end': {
+        this.finishTurn(data?.turn, data?.reason, event.time);
         const events = this.finalizeTurn(data?.turn, itemStatusForTurnEnd(data?.reason));
         return live ? events : [];
       }
@@ -241,7 +322,7 @@ export class TranscriptState {
     const message = event.data;
     if (!message || typeof message !== 'object' || message.role !== 'user') return [];
     if (message.source?.kind !== 'user') return [];
-    const id = userItemIdForMessage(message, event.seq);
+    const id = userItemIdForEvent(event);
     if (this.items.has(id)) return [];
     const text = joinTextBlocks(message.content);
     const attachments = attachmentsFromContent(message.content);
@@ -255,8 +336,10 @@ export class TranscriptState {
       status: 'complete',
       runId: turn === null ? undefined : this.runIdForTurn(turn),
       attachments,
+      turn: turn === null ? undefined : this.turnTimingFor(turn),
     });
     this.touch(item);
+    if (turn !== null) this.turnOfItem.set(id, turn);
     return emit ? [{ type: 'transcript', sessionId: this.sessionId, items: this.snapshot() }] : [];
   }
 

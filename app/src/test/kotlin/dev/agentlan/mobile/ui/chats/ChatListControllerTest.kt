@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.chats
 import dev.agentlan.mobile.data.CachedTranscript
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HostCommands
 import dev.agentlan.mobile.proto.InteractionEvent
 import dev.agentlan.mobile.proto.ProtocolJson
@@ -205,6 +206,42 @@ class ChatListControllerTest {
         assertNull(state.cachedAt)
         assertFalse(state.loading)
         assertTrue(state.drafts.isEmpty())
+    }
+
+    @Test
+    fun catalogEventReplacesCapabilitiesAndRegroupsSections() = runBlocking {
+        val pinned = session("p1", "Pinned", updatedAt = 30, pinned = true)
+        val active = session("a1", "Active", updatedAt = 20)
+        val archived = session("r1", "Archived", updatedAt = 10, archived = true)
+        cache.saveSessionList("c1", listOf(pinned, active, archived), TestCapabilities.full, now = 1_234L)
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.loadCached()
+        assertEquals(listOf("p1"), controller.state.value.sections.pinned.map { it.id })
+        assertEquals(listOf("r1"), controller.state.value.sections.archived.map { it.id })
+
+        controller.onHostEvent(
+            CatalogEvent(
+                capabilities = TestCapabilities.full.copy(pin = false, archive = false, deliveryTicks = true),
+            ),
+        )
+        val state = controller.state.value
+        assertFalse(state.capabilities.pin)
+        assertFalse(state.capabilities.archive)
+        assertTrue(state.capabilities.deliveryTicks)
+        // Without pin/archive capabilities both groups collapse into Chats.
+        assertTrue(state.sections.pinned.isEmpty())
+        assertTrue(state.sections.archived.isEmpty())
+        assertEquals(setOf("p1", "a1", "r1"), state.sections.chats.map { it.id }.toSet())
+        assertTrue(transport.calls.isEmpty())
+
+        // An authoritative catalog with all capabilities false is adopted, not
+        // replaced by stale cached capabilities.
+        controller.onHostEvent(CatalogEvent(capabilities = TestCapabilities.none))
+        val noCaps = controller.state.value
+        assertEquals(TestCapabilities.none, noCaps.capabilities)
+        assertEquals(setOf("p1", "a1", "r1"), noCaps.sections.chats.map { it.id }.toSet())
     }
 
     @Test

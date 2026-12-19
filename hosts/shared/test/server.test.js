@@ -1019,3 +1019,164 @@ test('stop completes after a WebSocket client vanished without a close frame', a
     if (!stopped) await server.close();
   }
 });
+
+test('catalog updates broadcast an additive catalog event and refresh hello/info', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.close());
+  const a = await openClient(server, t);
+  const b = await openClient(server, t);
+  const nextCapabilities = { ...server.host.capabilities, search: false, thinkingPicker: true };
+  const models = [
+    {
+      id: 'acme/unseen-1',
+      label: 'Unseen One',
+      provider: 'Acme',
+      supportsThinking: true,
+      thinking: [
+        { id: 'turbo', label: 'Turbo' },
+        { id: 'zen', label: 'Zen' },
+        { id: 'quantum', label: 'Quantum' },
+      ],
+      defaultThinking: 'zen',
+    },
+    { id: 'acme/no-levels', label: 'No Levels', supportsThinking: false, thinking: [] },
+  ];
+  const thinking = [
+    { id: 'turbo', label: 'Turbo' },
+    { id: 'zen', label: 'Zen' },
+    { id: 'quantum', label: 'Quantum' },
+  ];
+  const result = server.host.applyCatalog({
+    models,
+    thinking,
+    defaultModel: 'acme/unseen-1',
+    defaultThinking: 'zen',
+    capabilities: nextCapabilities,
+  });
+  assert.equal(result.changed, true);
+  assert.equal(result.payload.type, 'catalog');
+  assert.equal('sessionId' in result.payload, false);
+  for (const { client } of [a, b]) {
+    const event = await client.waitFor((message) => message.type === 'catalog', 1000);
+    assert.deepEqual(event.models, models);
+    assert.deepEqual(event.thinking, thinking);
+    assert.equal(event.defaultModel, 'acme/unseen-1');
+    assert.equal(event.defaultThinking, 'zen');
+    assert.equal(event.capabilities.search, false);
+    assert.equal(event.capabilities.thinkingPicker, true);
+    assert.equal('sessionId' in event, false /* connection-wide, not session-scoped */);
+  }
+
+  // Re-applying the same catalog is a no-op and does not notify clients again.
+  const beforeA = a.client.messages.length;
+  const again = server.host.applyCatalog({
+    models,
+    thinking,
+    defaultModel: 'acme/unseen-1',
+    defaultThinking: 'zen',
+    capabilities: nextCapabilities,
+  });
+  assert.equal(again.changed, false);
+  assert.equal(again.payload, null);
+  await sleep(30);
+  assert.equal(a.client.messages.slice(beforeA).some((message) => message.type === 'catalog'), false);
+
+  // /info reflects refreshed capability flags, and new connections get the new hello.
+  const info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.body.capabilities.search, false);
+  const auth = await login(server.baseUrl, server.pin);
+  const fresh = await connectWs(server.wsUrl, auth.cookie);
+  t.after(() => fresh.close());
+  const hello = await fresh.waitFor((message) => message.type === 'hello');
+  assert.deepEqual(hello.models, models);
+  assert.deepEqual(hello.thinking, thinking);
+  assert.equal(hello.defaultModel, 'acme/unseen-1');
+  assert.equal(hello.defaultThinking, 'zen');
+  assert.equal(hello.capabilities.search, false);
+  assert.equal(hello.capabilities.thinkingPicker, true);
+});
+
+test('an adapter refreshCatalog hook runs before /info and hello and updates the advertised catalog', async (t) => {
+  const adapter = createFakeAdapter();
+  const contexts = [];
+  let serverRef = null;
+  let generation = 0;
+  adapter.refreshCatalog = async ({ context } = {}) => {
+    contexts.push(context);
+    generation += 1;
+    serverRef.host.applyCatalog(
+      {
+        models: [
+          {
+            id: 'acme/one',
+            label: 'One',
+            supportsThinking: true,
+            thinking: [
+              { id: 'alpha', label: 'Alpha' },
+              { id: 'beta', label: 'Beta' },
+            ],
+            defaultThinking: 'alpha',
+          },
+          ...(generation >= 2 ? [{ id: 'acme/two', label: 'Two', supportsThinking: false, thinking: [] }] : []),
+        ],
+        thinking: [
+          { id: 'alpha', label: 'Alpha' },
+          { id: 'beta', label: 'Beta' },
+        ],
+        defaultModel: 'acme/one',
+        defaultThinking: 'alpha',
+        capabilities: { ...serverRef.host.capabilities, modelPicker: true, thinkingPicker: true },
+      },
+      { broadcast: false },
+    );
+  };
+  const server = await startTestServer({ adapter });
+  serverRef = server;
+  t.after(() => server.close());
+
+  const info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.status, 200);
+  assert.deepEqual(contexts, ['info']);
+  assert.equal(info.body.capabilities.modelPicker, true);
+
+  const auth = await login(server.baseUrl, server.pin);
+  const client = await connectWs(server.wsUrl, auth.cookie);
+  t.after(() => client.close());
+  const hello = await client.waitFor((message) => message.type === 'hello');
+  assert.deepEqual(contexts, ['info', 'hello']);
+  assert.deepEqual(hello.models.map((model) => model.id), ['acme/one', 'acme/two']);
+  assert.deepEqual(hello.models[0].thinking.map((level) => [level.id, level.label]), [
+    ['alpha', 'Alpha'],
+    ['beta', 'Beta'],
+  ]);
+  assert.deepEqual(hello.models[1].thinking, []);
+  assert.equal(hello.models[0].defaultThinking, 'alpha');
+  assert.deepEqual(hello.thinking.map((level) => level.id), ['alpha', 'beta']);
+  assert.equal(hello.defaultModel, 'acme/one');
+  assert.equal(hello.defaultThinking, 'alpha');
+  assert.equal(hello.capabilities.thinkingPicker, true);
+});
+
+test('a failing adapter catalog refresh falls back to the cached catalog', async (t) => {
+  const adapter = createFakeAdapter();
+  const contexts = [];
+  adapter.refreshCatalog = async ({ context } = {}) => {
+    contexts.push(context);
+    throw new Error('provider registry unavailable');
+  };
+  const server = await startTestServer({ adapter });
+  t.after(() => server.close());
+
+  const info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.status, 200);
+  assert.deepEqual(contexts, ['info']);
+  assert.equal(info.body.capabilities.pin, true);
+
+  const auth = await login(server.baseUrl, server.pin);
+  const client = await connectWs(server.wsUrl, auth.cookie);
+  t.after(() => client.close());
+  const hello = await client.waitFor((message) => message.type === 'hello');
+  assert.deepEqual(contexts, ['info', 'hello']);
+  assert.deepEqual(hello.models.map((model) => model.id), ['model-one', 'model-two']);
+  assert.equal(hello.defaultModel, 'model-one');
+});

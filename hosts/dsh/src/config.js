@@ -26,6 +26,10 @@ export const DSH_HOST_VERSION = '0.1.0';
  *   messages is not exposed by the host controller.
  * - `interactions` is true: DSH approvals (`approval/request`) and user
  *   questions (`user-questions/request`) are normalized into interactions.
+ * - `deliveryTicks` is true: DSH exposes no cloud prefill boundary, so the
+ *   helper emits the documented approximation. `sent` when DSH starts an
+ *   assistant stream attempt (the engine request is issued) and `read` when
+ *   the first model output chunk arrives.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -44,7 +48,7 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   stop: true,
   interactions: true,
   alerts: true,
-  deliveryTicks: false,
+  deliveryTicks: true,
   liveFollow: true,
 });
 

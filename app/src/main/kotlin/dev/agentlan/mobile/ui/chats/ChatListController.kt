@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.chats
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.Capabilities
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HostCommands
 import dev.agentlan.mobile.proto.HostEvent
 import dev.agentlan.mobile.proto.RunEvent
@@ -42,12 +43,19 @@ class ChatListController(
     /**
      * Applies host capabilities. While offline or connecting, runtime
      * capabilities can be empty; the capabilities cached with the last list
-     * are kept so pinned/archived grouping stays correct offline.
+     * are kept so pinned/archived grouping stays correct offline. When
+     * [authoritative] is true (online hello or a connection-wide `catalog`
+     * replacement), even an all-false set is adopted because the host sent a
+     * complete capability snapshot.
      */
-    fun setCapabilities(capabilities: Capabilities) {
+    fun setCapabilities(capabilities: Capabilities, authoritative: Boolean = false) {
         val cached = cachedCapabilities
-        val effective = if (capabilities == Capabilities() && cached != null) cached else capabilities
-        if (effective != Capabilities()) cachedCapabilities = effective
+        val effective = if (!authoritative && capabilities == Capabilities() && cached != null) {
+            cached
+        } else {
+            capabilities
+        }
+        if (authoritative || effective != Capabilities()) cachedCapabilities = effective
         _state.update { current ->
             current.copy(
                 capabilities = effective,
@@ -277,6 +285,8 @@ class ChatListController(
             }
 
             is RunEvent -> if (event.isTerminal) onTerminalRun(event)
+
+            is CatalogEvent -> setCapabilities(event.capabilities, authoritative = true)
 
             else -> Unit
         }

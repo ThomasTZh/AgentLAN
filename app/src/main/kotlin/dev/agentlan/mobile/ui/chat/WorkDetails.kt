@@ -18,6 +18,11 @@ data class WorkDetailsGroup(
     val key: String,
     val items: List<TranscriptItem>,
     val turnIndex: Int,
+    /**
+     * User message that starts this turn; null for a leading turn before any
+     * user message. Its optional `turn` block carries real host turn timing.
+     */
+    val userItem: TranscriptItem? = null,
 )
 
 /** Top-level transcript entries after work items are folded into their turn group. */
@@ -47,10 +52,16 @@ object WorkDetailsBuilder {
     fun build(items: List<TranscriptItem>): WorkDetailsLayout {
         var turn = 0
         val turnOf = IntArray(items.size)
+        val userOfTurn = HashMap<Int, TranscriptItem>()
+        var currentUser: TranscriptItem? = null
         for (index in items.indices) {
             val item = items[index]
-            if (item.role == "user" && item.kind == "message") turn += 1
+            if (item.role == "user" && item.kind == "message") {
+                turn += 1
+                currentUser = item
+            }
             turnOf[index] = turn
+            if (currentUser != null) userOfTurn[turn] = currentUser
         }
         val currentTurnIndex = turn
 
@@ -62,7 +73,12 @@ object WorkDetailsBuilder {
             }
         }
         val groupsByTurn = workByTurn.mapValues { (turnIndex, list) ->
-            WorkDetailsGroup(key = list.first().id, items = list, turnIndex = turnIndex)
+            WorkDetailsGroup(
+                key = list.first().id,
+                items = list,
+                turnIndex = turnIndex,
+                userItem = userOfTurn[turnIndex],
+            )
         }
 
         val entries = ArrayList<TranscriptEntry>(items.size)
@@ -88,10 +104,12 @@ object WorkDetailsBuilder {
     /**
      * Group status: Running while the turn's run is active; a terminal run
      * event maps finished → Completed, error → Failed, stopped → Stopped.
-     * Without an observed run: Running if any member is streaming/running, else
-     * Failed if any member's item status is failed, else Stopped if any member's
-     * item status is stopped, else Completed. A tool row whose own output status
-     * is Error does not fail the group by itself.
+     * Without an observed run, the starting user item's `turn.status` is the
+     * host's authoritative turn status for history/reconnect (running, finished,
+     * stopped, error). Without either, members decide: Running if any member is
+     * streaming/running, else Failed if any member's item status is failed, else
+     * Stopped if any member's item status is stopped, else Completed. A tool row
+     * whose own output status is Error does not fail the group by itself.
      */
     fun groupStatus(
         group: WorkDetailsGroup,
@@ -117,6 +135,12 @@ object WorkDetailsBuilder {
                 }
             }
         }
+        when (group.userItem?.turn?.status) {
+            "running" -> return WorkDetailsGroupStatus.RUNNING
+            "finished" -> return WorkDetailsGroupStatus.COMPLETED
+            "stopped" -> return WorkDetailsGroupStatus.STOPPED
+            "error" -> return WorkDetailsGroupStatus.FAILED
+        }
         return historyStatus(group)
     }
 
@@ -131,6 +155,136 @@ object WorkDetailsBuilder {
         item.status == "streaming" ||
             item.status == "running" ||
             (item.kind == "tool" && item.tool?.status == "running")
+}
+
+/**
+ * DSH-style Work details header text (host-protocol section 8.7):
+ * - running: the live activity title derived from the group's current items
+ *   (latest running tool category, else "Analyzing the request");
+ * - completed: `Completed in <duration>` when the turn is finished and both
+ *   real host timestamps exist, else `Completed` with no duration;
+ * - stopped/error: `Stopped` / `Failed` with no duration.
+ *
+ * Timing prefers the starting user item's `turn` block (history/reconnect and
+ * the exact live turn start) and uses the exact live `run` timing for the
+ * terminal end and as the start fallback. Missing data never produces a
+ * fabricated duration.
+ */
+object WorkDetailsHeader {
+    /** Header colour role: only the live activity uses Accent; settled headers stay neutral. */
+    enum class Tone { ACTIVE, NEUTRAL }
+
+    fun tone(status: WorkDetailsGroupStatus): Tone =
+        if (status == WorkDetailsGroupStatus.RUNNING) Tone.ACTIVE else Tone.NEUTRAL
+
+    const val ANALYZING = "Analyzing the request"
+    const val RUNNING_COMMANDS = "Running commands"
+    const val READING_FILES = "Reading files"
+    const val READING_IMAGES = "Reading images"
+    const val WRITING_FILES = "Writing files"
+    const val EDITING_FILES = "Editing files"
+    const val SEARCHING_CODE = "Searching code"
+    const val RUNNING_CODE = "Running code"
+    const val SEARCHING_WEB = "Searching the web"
+    const val VISITING_PAGES = "Visiting web pages"
+    const val COORDINATING_SUBAGENTS = "Coordinating subagents"
+    const val UPDATING_PLAN = "Updating the plan"
+    const val WAITING_ACTION = "Waiting for your action"
+    const val CALLING_TOOLS = "Calling tools"
+
+    fun headerText(
+        group: WorkDetailsGroup,
+        status: WorkDetailsGroupStatus,
+        runOutcomes: Map<String, String>,
+        runTimings: Map<String, RunTiming>,
+    ): String = when (status) {
+        WorkDetailsGroupStatus.RUNNING -> activityTitle(group)
+        WorkDetailsGroupStatus.COMPLETED -> completedText(group, runOutcomes, runTimings)
+        WorkDetailsGroupStatus.STOPPED -> "Stopped"
+        WorkDetailsGroupStatus.FAILED -> "Failed"
+    }
+
+    /** Live activity title: latest running tool's category, else analyzing the request. */
+    fun activityTitle(group: WorkDetailsGroup): String {
+        val runningTool = group.items.lastOrNull { item ->
+            item.kind == "tool" && (
+                item.tool?.status == "running" ||
+                    item.status == "running" ||
+                    item.status == "streaming"
+                )
+        } ?: return ANALYZING
+        return toolActivityTitle(runningTool.tool?.name)
+    }
+
+    /** DSH tool-name to activity category mapping (host-protocol section 8.7). */
+    fun toolActivityTitle(name: String?): String {
+        val tool = name?.trim()?.lowercase().orEmpty()
+        return when {
+            tool.isEmpty() -> CALLING_TOOLS
+            tool == "bash" || tool == "pwsh" || tool == "exec_command" ||
+                tool == "write_stdin" || tool.startsWith("terminal_") -> RUNNING_COMMANDS
+            tool == "read" -> READING_FILES
+            tool == "read_image" || tool == "view_image" -> READING_IMAGES
+            tool == "write" -> WRITING_FILES
+            tool == "edit" || tool == "apply_patch" -> EDITING_FILES
+            tool == "grep" || tool == "glob" || tool.endsWith("_inspect") -> SEARCHING_CODE
+            tool == "run_code" -> RUNNING_CODE
+            tool == "web_search" -> SEARCHING_WEB
+            tool == "web_fetch" -> VISITING_PAGES
+            tool.startsWith("subagent") -> COORDINATING_SUBAGENTS
+            tool == "todo_write" || tool == "create_goal" ||
+                tool == "update_goal" || tool == "get_goal" -> UPDATING_PLAN
+            tool == "ask_user_question" || tool == "request_user_input" -> WAITING_ACTION
+            else -> CALLING_TOOLS
+        }
+    }
+
+    /**
+     * `Completed in <duration>` only for a finished turn with both real host
+     * timestamps. A live terminal `finished` run supplies the end and start
+     * fallback; the user item's `turn` block supplies/replaces them for history
+     * and reconnect. Without both boundaries the neutral `Completed` shows.
+     */
+    private fun completedText(
+        group: WorkDetailsGroup,
+        runOutcomes: Map<String, String>,
+        runTimings: Map<String, RunTiming>,
+    ): String {
+        val turn = group.userItem?.turn
+        val runIds = group.items.mapNotNull { it.runId?.takeIf(String::isNotBlank) }.distinct()
+        val finishedRunId = runIds.firstOrNull { runOutcomes[it] == "finished" }
+        val liveFinished = finishedRunId != null
+        val finishedStatus = when (turn?.status) {
+            "stopped", "error" -> false
+            "finished" -> true
+            "running" -> liveFinished
+            null -> true
+            else -> liveFinished
+        }
+        if (!finishedStatus) return "Completed"
+        val liveTiming = finishedRunId?.let { runTimings[it] }
+            ?: runIds.firstNotNullOfOrNull { runId -> runOutcomes[runId]?.let { runTimings[runId] } }
+        val startedAt = turn?.startedAt ?: liveTiming?.startedAt
+        val endedAt = turn?.endedAt ?: liveTiming?.endedAt
+        if (startedAt == null || endedAt == null) return "Completed"
+        val elapsedMs = maxOf(MIN_DURATION_MS, endedAt - startedAt)
+        return "Completed in ${formatDuration(elapsedMs)}"
+    }
+
+    /** DSH TurnProcessNodeView duration rule: max(1000, end-start), seconds always. */
+    fun formatDuration(elapsedMs: Long): String {
+        val total = maxOf(0L, elapsedMs / 1000L)
+        val hours = total / 3600L
+        val minutes = (total % 3600L) / 60L
+        val seconds = total % 60L
+        val parts = mutableListOf<String>()
+        if (hours > 0L) parts.add("$hours ${if (hours == 1L) "hour" else "hours"}")
+        if (hours > 0L || minutes > 0L) parts.add("$minutes ${if (minutes == 1L) "minute" else "minutes"}")
+        parts.add("$seconds ${if (seconds == 1L) "second" else "seconds"}")
+        return parts.joinToString(" ")
+    }
+
+    private const val MIN_DURATION_MS = 1000L
 }
 
 /**

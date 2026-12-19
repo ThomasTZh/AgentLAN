@@ -6,10 +6,12 @@ import {
   isAlertEvent,
   modelThinkingIds,
   normalizeAttachment,
+  normalizeCatalogUpdate,
   normalizeInteraction,
   normalizeModelOption,
   normalizeSessionSummary,
   normalizeTranscriptItem,
+  normalizeTurnTiming,
   normalizeWorkspace,
   resolveModelThinking,
   validateInteractionAnswer,
@@ -315,4 +317,126 @@ test('publishable events and alert classification', () => {
     [{ type: 'transcript' }, false],
   ];
   for (const [event, expected] of alertKinds) assert.equal(isAlertEvent(event), expected, `${event.type}/${event.status ?? event.action}`);
+});
+
+test('normalizeCatalogUpdate preserves arbitrary model thinking ids, labels and order', () => {
+  const previous = {
+    models: [{ id: 'old-model', label: 'Old Model', thinking: [{ id: 'legacy', label: 'Legacy' }] }],
+    thinking: [{ id: 'legacy', label: 'Legacy' }],
+    defaultModel: 'old-model',
+    defaultThinking: 'legacy',
+    capabilities: { rename: true, pin: true, search: true, deliveryTicks: true },
+  };
+  const next = normalizeCatalogUpdate(
+    {
+      models: [
+        {
+          id: 'acme/unseen-1',
+          label: 'Unseen One',
+          provider: 'Acme',
+          supportsThinking: true,
+          thinking: [
+            { id: 'turbo', label: 'Turbo' },
+            { id: 'zen', label: 'Zen' },
+            { id: 'quantum', label: 'Quantum' },
+          ],
+          defaultThinking: 'zen',
+        },
+        { id: 'acme/no-levels', label: 'No Levels', supportsThinking: false, thinking: [] },
+      ],
+      thinking: [
+        { id: 'turbo', label: 'Turbo' },
+        { id: 'zen', label: 'Zen' },
+        { id: 'quantum', label: 'Quantum' },
+      ],
+      defaultModel: 'acme/unseen-1',
+      defaultThinking: 'zen',
+      capabilities: { rename: true, modelPicker: true, thinkingPicker: true, deliveryTicks: true },
+    },
+    previous,
+  );
+  assert.deepEqual(next.models, [
+    {
+      id: 'acme/unseen-1',
+      label: 'Unseen One',
+      provider: 'Acme',
+      supportsThinking: true,
+      thinking: [
+        { id: 'turbo', label: 'Turbo' },
+        { id: 'zen', label: 'Zen' },
+        { id: 'quantum', label: 'Quantum' },
+      ],
+      defaultThinking: 'zen',
+    },
+    {
+      id: 'acme/no-levels',
+      label: 'No Levels',
+      supportsThinking: false,
+      thinking: [],
+    },
+  ]);
+  assert.deepEqual(next.thinking.map((level) => [level.id, level.label]), [
+    ['turbo', 'Turbo'],
+    ['zen', 'Zen'],
+    ['quantum', 'Quantum'],
+  ]);
+  assert.equal(next.defaultModel, 'acme/unseen-1');
+  assert.equal(next.defaultThinking, 'zen');
+  assert.equal(next.capabilities.rename, true);
+  assert.equal(next.capabilities.modelPicker, true);
+  assert.equal(next.capabilities.thinkingPicker, true);
+  assert.equal(next.capabilities.deliveryTicks, true);
+  assert.equal(next.capabilities.pin, false);
+
+  // Omitted fields keep their previous values; null/undefined/'' clears a default.
+  const kept = normalizeCatalogUpdate({ defaultModel: null, defaultThinking: '' }, previous);
+  assert.deepEqual(kept.models, previous.models);
+  assert.deepEqual(kept.thinking, previous.thinking);
+  assert.equal(kept.defaultModel, undefined);
+  assert.equal(kept.defaultThinking, undefined);
+  assert.equal(kept.capabilities.rename, true);
+  assert.equal(kept.capabilities.search, true);
+
+  // Empty catalogs are valid replacements (models with no levels or no models).
+  const empty = normalizeCatalogUpdate({ models: [], thinking: [] }, previous);
+  assert.deepEqual(empty.models, []);
+  assert.deepEqual(empty.thinking, []);
+
+  assert.throws(() => normalizeCatalogUpdate({ models: 'nope' }, previous), TypeError);
+  assert.throws(() => normalizeCatalogUpdate({ thinking: 'nope' }, previous), TypeError);
+  assert.throws(() => normalizeCatalogUpdate({ defaultModel: 42 }, previous), TypeError);
+  assert.throws(() => normalizeCatalogUpdate('nope', previous), TypeError);
+});
+
+test('normalizeTurnTiming validates and preserves turn timing on user items', () => {
+  assert.deepEqual(normalizeTurnTiming({ startedAt: 1000 }), { startedAt: 1000, status: 'running' });
+  assert.deepEqual(normalizeTurnTiming({ startedAt: 1000, endedAt: 2500, status: 'finished' }), {
+    startedAt: 1000,
+    endedAt: 2500,
+    status: 'finished',
+  });
+  assert.deepEqual(normalizeTurnTiming({ startedAt: 1000, endedAt: 2500 }), {
+    startedAt: 1000,
+    endedAt: 2500,
+    status: 'finished',
+  });
+  for (const status of ['running', 'finished', 'stopped', 'error']) {
+    assert.equal(normalizeTurnTiming({ startedAt: 1, endedAt: 2, status }).status, status);
+  }
+  assert.throws(() => normalizeTurnTiming({ startedAt: 2000, endedAt: 1000 }), /endedAt must not be before/);
+  assert.throws(() => normalizeTurnTiming({ startedAt: 1000, status: 'done' }), /status must be one of/);
+  assert.throws(() => normalizeTurnTiming({ endedAt: 1000 }), /startedAt must be a finite number/);
+  assert.throws(() => normalizeTurnTiming('nope'), TypeError);
+
+  const user = normalizeTranscriptItem({
+    id: 'u1',
+    role: 'user',
+    kind: 'message',
+    text: 'Hello',
+    createdAt: 1000,
+    turn: { startedAt: 1000, endedAt: 2600, status: 'finished' },
+  });
+  assert.deepEqual(user.turn, { startedAt: 1000, endedAt: 2600, status: 'finished' });
+  const withoutTurn = normalizeTranscriptItem({ id: 'u2', role: 'user', kind: 'message', text: 'Hi', createdAt: 1 });
+  assert.equal(withoutTurn.turn, undefined);
 });

@@ -138,7 +138,7 @@ test('README documents the DSH helper install, configuration, pairing and limita
     '| `delete` | `false` |',
     '| `editMessage`, `retryMessage` | `false` |',
     '| `stop`, `alerts`, `liveFollow` | `true` |',
-    '| `deliveryTicks` | `false` |',
+    '| `deliveryTicks` | `true` |',
   ]) {
     assert.ok(readme.includes(row), `README must document capability row ${row}`);
   }
@@ -153,7 +153,7 @@ test('DSH capability defaults cover every shared capability key', () => {
   assert.equal(DSH_DEFAULT_CAPABILITIES.editMessage, false);
   assert.equal(DSH_DEFAULT_CAPABILITIES.retryMessage, false);
   assert.equal(DSH_DEFAULT_CAPABILITIES.interactions, true);
-  assert.equal(DSH_DEFAULT_CAPABILITIES.deliveryTicks, false);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.deliveryTicks, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.rename, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.pin, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.archive, true);

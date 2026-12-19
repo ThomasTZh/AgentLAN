@@ -9,12 +9,14 @@ import dev.agentlan.mobile.net.LocalNetworkPolicy
 import dev.agentlan.mobile.net.ReconnectBackoff
 import dev.agentlan.mobile.proto.Attachment
 import dev.agentlan.mobile.proto.Capabilities
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HelloMessage
 import dev.agentlan.mobile.proto.HostCommands
 import dev.agentlan.mobile.proto.HostEvent
 import dev.agentlan.mobile.proto.HostInfo
 import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.proto.UploadLimits
+import dev.agentlan.mobile.proto.withCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -115,6 +117,25 @@ class HostConnection(
     @Volatile
     private var lastInfo: HostInfo? = null
 
+    /**
+     * Latest connection-wide `catalog` event for the current socket. Kept under
+     * [catalogLock] so an event that races the `hello` -> Online transition is
+     * applied to the Online hello instead of being lost. Reset for each socket;
+     * a fresh `hello` is authoritative for a new connection.
+     */
+    private val catalogLock = Any()
+    private var pendingCatalog: CatalogEvent? = null
+
+    @Volatile
+    private var onlineEpoch = 0L
+
+    /**
+     * Increments whenever a fresh handshake becomes the Online phase. Catalog
+     * refreshes update the Online hello in place and keep this epoch, so
+     * observers can tell a real reconnect from a catalog-only phase update.
+     */
+    val connectionEpoch: Long get() = onlineEpoch
+
     /** In-memory session cookie only; never persisted, never logged. */
     @Volatile
     private var cookie: String? = null
@@ -161,6 +182,20 @@ class HostConnection(
         closeCurrentSocket()
         attempt = 0
         launchLoop()
+    }
+
+    /**
+     * Restarts an offline loop immediately instead of waiting out the current
+     * backoff step. Called when the app returns to the foreground or the
+     * default network changes: after a long offline period the backoff is held
+     * at its maximum, and a returning user should not wait another full step
+     * for a host that is already reachable again. A connecting/online attempt
+     * (and an intentional auth stop) is left untouched.
+     */
+    fun retryIfOffline() {
+        if (!desired) return
+        if (_phase.value !is ConnectionPhase.Offline) return
+        retryNow()
     }
 
     /**
@@ -338,7 +373,13 @@ class HostConnection(
 
         everOnline = true
         attempt = 0
-        _phase.value = ConnectionPhase.Online(helloMessage, hostInfo)
+        synchronized(catalogLock) {
+            // A catalog can arrive immediately after hello, before this coroutine
+            // resumes from the handshake; apply it to the initial Online snapshot.
+            val initialHello = pendingCatalog?.let { helloMessage.withCatalog(it) } ?: helloMessage
+            onlineEpoch += 1
+            _phase.value = ConnectionPhase.Online(initialHello, hostInfo)
+        }
 
         val termination = socket?.awaitTermination() ?: AgentLanSocket.Termination.Closed(0, "")
         if (!desired) return CycleOutcome.Stop
@@ -375,7 +416,8 @@ class HostConnection(
 
     private suspend fun openSocket(cookieValue: String, path: String): AgentLanSocket.Handshake {
         closeCurrentSocket()
-        val fresh = AgentLanSocket(wsClient) { event -> _events.tryEmit(event) }
+        synchronized(catalogLock) { pendingCatalog = null }
+        val fresh = AgentLanSocket(wsClient) { event -> onSocketEvent(event) }
         val handshake = fresh.connect(
             baseUrl = connection.baseUrl,
             path = path,
@@ -387,6 +429,27 @@ class HostConnection(
             fresh.close()
         }
         return handshake
+    }
+
+    /**
+     * Relays socket events to collectors. A connection-wide `catalog` event is
+     * also a full replacement of the Online `hello` snapshot (models, thinking
+     * catalog, defaults and capabilities), so every screen observing [phase]
+     * and [capabilities] refreshes without a reconnect. The event itself is
+     * still delivered to [events] for listeners that consume it directly.
+     */
+    private fun onSocketEvent(event: HostEvent) {
+        if (event is CatalogEvent) {
+            synchronized(catalogLock) {
+                pendingCatalog = event
+                val online = _phase.value as? ConnectionPhase.Online
+                if (online != null) {
+                    _phase.value = online.copy(hello = online.hello.withCatalog(event))
+                }
+                lastInfo = lastInfo?.copy(capabilities = event.capabilities)
+            }
+        }
+        _events.tryEmit(event)
     }
 
     private fun closeCurrentSocket() {

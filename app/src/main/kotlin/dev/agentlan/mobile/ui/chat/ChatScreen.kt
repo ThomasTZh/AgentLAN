@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +97,9 @@ fun ChatScreen(
     }
     val state by controller.state.collectAsStateWithLifecycle()
     val online = phase is ConnectionPhase.Online
+    // One successful handshake is one open epoch. Catalog/handshake value
+    // updates inside the same epoch must not re-open the transcript.
+    var lastOpenedEpoch by remember(runtime, controller) { mutableLongStateOf(-1L) }
 
     var showCamera by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
@@ -105,6 +109,11 @@ fun ChatScreen(
     val activeInteraction = state.activeInteraction
     val showApproval = state.online && activeInteraction != null && approvalOpen
 
+    // Cached transcript loads once per controller; phase changes and backoff
+    // retries must not re-read and decode the cached transcript from disk.
+    LaunchedEffect(runtime, controller) {
+        controller.loadCached()
+    }
     // Keyed on the controller as well: changing session/runtime creates a new
     // controller, which must be initialized and receive host events like the first one.
     LaunchedEffect(runtime, phase, controller) {
@@ -114,8 +123,10 @@ fun ChatScreen(
             uploadLimits = runtime.info?.upload,
         )
         controller.setConnection(connectionUi(phase))
-        controller.loadCached()
-        if (online) controller.open()
+        if (online && lastOpenedEpoch != runtime.connectionEpoch) {
+            lastOpenedEpoch = runtime.connectionEpoch
+            controller.open()
+        }
     }
     LaunchedEffect(runtime, controller) {
         runtime.events.collect { event -> controller.onHostEvent(event) }

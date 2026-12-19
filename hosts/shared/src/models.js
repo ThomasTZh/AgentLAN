@@ -26,6 +26,7 @@ const ROLES = Object.freeze(['user', 'assistant', 'system']);
 const ITEM_KINDS = Object.freeze(['message', 'thinking', 'tool', 'notice', 'error']);
 const ITEM_STATUSES = Object.freeze(['streaming', 'complete', 'failed', 'stopped']);
 const TOOL_STATUSES = Object.freeze(['running', 'completed', 'error']);
+const TURN_STATUSES = Object.freeze(['running', 'finished', 'stopped', 'error']);
 const INTERACTION_STATUSES = Object.freeze(['pending', 'answered', 'expired', 'cancelled']);
 const QUESTION_KINDS = Object.freeze(['confirm', 'choice', 'text', 'editor']);
 
@@ -173,6 +174,43 @@ export function createHello({
   return hello;
 }
 
+/**
+ * Normalize a connection-wide catalog update (`catalog` event payload).
+ *
+ * Omitted `models`, `thinking` and `capabilities` keep their previous value.
+ * A present `defaultModel` / `defaultThinking` replaces it; null, undefined or
+ * an empty string clears it. Used by HostServer.applyCatalog().
+ *
+ * @param {object} raw catalog update fields
+ * @param {object} [previous] previous normalized catalog state
+ */
+export function normalizeCatalogUpdate(raw = {}, previous = {}) {
+  if (!isPlainObject(raw)) throw new TypeError('catalog update must be an object');
+  const prev = isPlainObject(previous) ? previous : {};
+  const modelsRaw = raw.models === undefined ? prev.models ?? [] : raw.models;
+  if (!Array.isArray(modelsRaw)) throw new TypeError('catalog.models must be an array');
+  const thinkingRaw = raw.thinking === undefined ? prev.thinking ?? [] : raw.thinking;
+  if (!Array.isArray(thinkingRaw)) throw new TypeError('catalog.thinking must be an array');
+  const readDefault = (key) => {
+    if (Object.hasOwn(raw, key)) {
+      const value = raw[key];
+      if (value === undefined || value === null || value === '') return undefined;
+      if (typeof value !== 'string') throw new TypeError(`catalog.${key} must be a string`);
+      return value;
+    }
+    const fallback = prev[key];
+    return typeof fallback === 'string' && fallback.length > 0 ? fallback : undefined;
+  };
+  const capabilitiesRaw = raw.capabilities === undefined ? prev.capabilities : raw.capabilities;
+  return {
+    models: modelsRaw.map(normalizeModelOption),
+    thinking: thinkingRaw.map(normalizeThinkingOption),
+    defaultModel: readDefault('defaultModel'),
+    defaultThinking: readDefault('defaultThinking'),
+    capabilities: normalizeCapabilities(capabilitiesRaw),
+  };
+}
+
 /** Build a normalized Workspace object from a path. */
 export function workspaceFromPath(workspacePath, { known = false, exists } = {}) {
   const resolved = requireString(workspacePath, 'workspace.path');
@@ -266,6 +304,28 @@ export function normalizeDeliveryBlock(raw) {
   });
 }
 
+/**
+ * Normalize the optional turn-timing block carried on a user transcript item.
+ * `status` follows the run status vocabulary; when omitted it is derived from
+ * whether an end timestamp exists.
+ */
+export function normalizeTurnTiming(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('item.turn must be an object');
+  const startedAt = requireNumber(raw.startedAt, 'item.turn.startedAt');
+  const endedAt =
+    raw.endedAt === undefined || raw.endedAt === null
+      ? undefined
+      : requireNumber(raw.endedAt, 'item.turn.endedAt');
+  if (endedAt !== undefined && endedAt < startedAt) {
+    throw new TypeError('item.turn.endedAt must not be before item.turn.startedAt');
+  }
+  const status = raw.status === undefined ? (endedAt !== undefined ? 'finished' : 'running') : raw.status;
+  if (!TURN_STATUSES.includes(status)) {
+    throw new TypeError(`item.turn.status must be one of: ${TURN_STATUSES.join(', ')}`);
+  }
+  return compact({ startedAt, endedAt, status });
+}
+
 /** Normalize a transcript item (message, thinking, tool, notice or error). */
 export function normalizeTranscriptItem(raw) {
   if (!isPlainObject(raw)) throw new TypeError('transcript item must be an object');
@@ -292,6 +352,7 @@ export function normalizeTranscriptItem(raw) {
     attachments,
     tool: raw.tool === undefined || raw.tool === null ? undefined : normalizeTool(raw.tool),
     delivery: raw.delivery === undefined || raw.delivery === null ? undefined : normalizeDeliveryBlock(raw.delivery),
+    turn: raw.turn === undefined || raw.turn === null ? undefined : normalizeTurnTiming(raw.turn),
     editOf: optionalStringValue(raw.editOf, 'item.editOf'),
     retryOf: optionalStringValue(raw.retryOf, 'item.retryOf'),
     meta: isPlainObject(raw.meta) ? raw.meta : undefined,

@@ -10,6 +10,8 @@
  *   STUB_PI_LOG             JSONL file receiving spawn/command/ui records.
  *   STUB_PI_SESSION_DIR     Directory where scripted session files are written.
  *   STUB_PI_LOAD_MS         Delay before the assistant stream starts (default 15).
+ *   STUB_PI_PREFILL_MS      Delay between the assistant message_start and the
+ *                           first output event, simulating a long prefill (default 0).
  *   STUB_PI_STEP_MS         Delay between scripted stream events (default 5).
  *   STUB_PI_HOLD_MS         Safety timeout for a held prompt (default 30000).
  *   STUB_PI_MODELS          JSON array of available models.
@@ -27,6 +29,9 @@ const LOG_PATH = process.env.STUB_PI_LOG || '';
 const LOAD_MS = Number.isInteger(Number(process.env.STUB_PI_LOAD_MS)) && process.env.STUB_PI_LOAD_MS !== undefined
   ? Number(process.env.STUB_PI_LOAD_MS)
   : 15;
+const PREFILL_MS = Number.isInteger(Number(process.env.STUB_PI_PREFILL_MS)) && process.env.STUB_PI_PREFILL_MS !== undefined
+  ? Number(process.env.STUB_PI_PREFILL_MS)
+  : 0;
 const STEP_MS = Number.isInteger(Number(process.env.STUB_PI_STEP_MS)) && process.env.STUB_PI_STEP_MS !== undefined
   ? Number(process.env.STUB_PI_STEP_MS)
   : 5;
@@ -342,6 +347,10 @@ async function defaultRun(prompt, command) {
     timestamp: Date.now(),
   };
   emit({ type: 'message_start', message: assistantPending });
+  // The provider stream has started (Sent). A long prefill delays the first
+  // output event (Read) without moving the message_start.
+  await delay(PREFILL_MS);
+  if (state.abortRequested) return finishAborted();
   if (trigger.includes('TRIGGER_ERROR')) {
     await delay(STEP_MS);
     const errorMessage = 'Simulated provider failure.';

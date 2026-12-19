@@ -15,7 +15,8 @@ import kotlin.math.pow
  * dual-mode tokens (white light page, pure black dark page, neutral surfaces,
  * Body/Accent/Success/Error/Subtle/Muted and the code colours), contrast
  * targets, the Muted metadata-only exception and the removal of the v1.0 mint
- * and deep-green palette.
+ * and deep-green palette. v1.2 adds the assistant-prose role: prose uses Body
+ * (#202124 light, #E8EAED dark) while Success stays for success markers.
  */
 class ThemeTest {
 
@@ -118,6 +119,52 @@ class ThemeTest {
         assertEquals(Color(0xFF81C995), DarkExtraColors.success)
         assertEquals(Color(0xFFF28B82), DarkColors.error)
         assertEquals(Color(0xFF2A2B2E), DarkColors.primaryContainer)
+    }
+
+    @Test
+    fun v12AssistantProseUsesBodyColoursWhileSuccessStaysForSuccessMarkers() {
+        // v1.2: assistant message prose moves from Success to Body: #202124 in
+        // light mode and #E8EAED in dark mode. Success remains the semantic
+        // colour for actual success markers (Completed, Read, Connected and
+        // diff additions), so both extra.success tokens stay intact.
+        assertEquals(Color(0xFF202124), LightColors.onBackground)
+        assertEquals(Color(0xFFE8EAED), DarkColors.onBackground)
+        assertEquals(Color(0xFF188038), LightExtraColors.success)
+        assertEquals(Color(0xFF81C995), DarkExtraColors.success)
+
+        val theme = mainSourceFiles().first { it.name == "Theme.kt" }.readText()
+        assertTrue(
+            "assistant prose must resolve to Body (onBackground)",
+            theme.contains("assistantProse = MaterialTheme.colorScheme.onBackground"),
+        )
+        assertFalse(
+            "assistant prose must not resolve to Success",
+            theme.contains("assistantProse = LocalAgentLanExtraColors.current.success"),
+        )
+
+        val markdown = mainSourceFiles().first { it.name == "MarkdownView.kt" }.readText()
+        assertTrue(
+            "MarkdownView must colour prose through the shared chat role",
+            markdown.contains("agentLanChatTextRoles().assistantProse"),
+        )
+        assertFalse(
+            "MarkdownView prose must not hardcode Success",
+            Regex("""prose\w*\s*=\s*.*\.success\b""").containsMatchIn(markdown),
+        )
+        assertTrue(
+            "code diff markers must keep the Success role",
+            markdown.contains("success = extra.success"),
+        )
+
+        val chat = mainSourceFiles().first { it.name == "ChatContent.kt" }.readText()
+        assertTrue(
+            "user bubble text must keep Body colour",
+            chat.contains("color = chatRoles.userBubbleText"),
+        )
+        assertTrue(
+            "Connected must keep the Success marker colour",
+            Regex("""is ChatConnectionUi\.Online -> extra\.success""").containsMatchIn(chat),
+        )
     }
 
     @Test
@@ -255,6 +302,22 @@ class ThemeTest {
                 assertContrast("$label Body on $name", scheme.onBackground, color, 7.0)
             }
             assertContrast("$label user bubble Body on primaryContainer", scheme.onPrimaryContainer, scheme.primaryContainer, 7.0)
+        }
+    }
+
+    @Test
+    fun deliveryTickIconsReachNonTextContrastOnTheUserBubble() {
+        for ((label, scheme, extra) in listOf(
+            Triple("light", LightColors, LightExtraColors),
+            Triple("dark", DarkColors, DarkExtraColors),
+        )) {
+            // The ticks are drawn glyphs inside the user bubble: Sent is Subtle,
+            // Read is Success and a failed delivery is Error. Non-text UI needs
+            // 3:1; light Success is 4.16:1 here, which is why the glyph is drawn
+            // rather than set as text (whose AA target would be 4.5:1).
+            assertContrast("$label Sent tick Subtle on primaryContainer", scheme.onSurfaceVariant, scheme.primaryContainer, 3.0)
+            assertContrast("$label Read tick Success on primaryContainer", extra.success, scheme.primaryContainer, 3.0)
+            assertContrast("$label failed tick Error on primaryContainer", scheme.error, scheme.primaryContainer, 3.0)
         }
     }
 

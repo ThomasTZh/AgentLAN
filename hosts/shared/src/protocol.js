@@ -63,7 +63,7 @@ export const ERROR_HTTP_STATUS = Object.freeze({
   'upload-failed': 400,
 });
 
-/** Event message types a host can publish for a session. */
+/** Event message types a host can publish (session events plus the connection-wide catalog event). */
 export const EVENT_TYPES = Object.freeze([
   'session',
   'transcript',
@@ -73,6 +73,7 @@ export const EVENT_TYPES = Object.freeze([
   'run',
   'delivery',
   'interaction',
+  'catalog',
 ]);
 
 /** Event types a host adapter may publish with host.publish(). `session` is server managed. */

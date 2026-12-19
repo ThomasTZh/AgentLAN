@@ -12,11 +12,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Regression tests for the v1.1 theme values that production chat code reads
- * from the active theme: inherited text/icons (LocalContentColor), the white
- * light page and pure black dark page, the neutral user bubble with Body text,
- * assistant Markdown prose in Success, Accent/Error and the fenced-code
- * background and punctuation roles.
+ * Regression tests for the theme values that production chat code reads from
+ * the active theme: inherited text/icons (LocalContentColor), the white light
+ * page and pure black dark page, the neutral user bubble with Body text,
+ * Body-coloured assistant Markdown prose (v1.2) while Success stays reserved
+ * for success markers, Accent/Error and the fenced-code background and
+ * punctuation roles.
  */
 @RunWith(AndroidJUnit4::class)
 class ThemeContentColorTest {
@@ -29,6 +30,7 @@ class ThemeContentColorTest {
     private var userBubble: Color? = null
     private var userBubbleText: Color? = null
     private var assistantProse: Color? = null
+    private var success: Color? = null
     private var accent: Color? = null
     private var error: Color? = null
     private var codeBackground: Color? = null
@@ -46,6 +48,7 @@ class ThemeContentColorTest {
                 accent = MaterialTheme.colorScheme.primary
                 error = MaterialTheme.colorScheme.error
                 val extra = LocalAgentLanExtraColors.current
+                success = extra.success
                 codeBackground = extra.codeBackground
                 codePunctuation = extra.codePunctuation
             }
@@ -54,7 +57,7 @@ class ThemeContentColorTest {
     }
 
     @Test
-    fun darkThemeUsesBodyOnBlackNeutralBubbleAndSuccessAssistant() {
+    fun darkThemeUsesBodyOnBlackNeutralBubbleAndBodyAssistant() {
         composeInTheme(ThemeMode.DARK)
         rule.runOnIdle {
             assertEquals(Color(0xFF000000), pageBackground)
@@ -63,8 +66,11 @@ class ThemeContentColorTest {
             assertEquals(Color(0xFF2A2B2E), userBubble)
             assertEquals(Color(0xFFE8EAED), userBubbleText)
             assertEquals(inheritedContentColor, userBubbleText)
-            // Assistant Markdown prose is explicitly Success.
-            assertEquals(Color(0xFF81C995), assistantProse)
+            // v1.2 assistant Markdown prose is Body (#E8EAED), not Success.
+            assertEquals(Color(0xFFE8EAED), assistantProse)
+            assertEquals(inheritedContentColor, assistantProse)
+            // Success stays green for actual success markers.
+            assertEquals(Color(0xFF81C995), success)
             assertEquals(Color(0xFF8AB4F8), accent)
             assertEquals(Color(0xFFF28B82), error)
             assertEquals(Color(0xFF1A1A1D), codeBackground)
@@ -73,7 +79,7 @@ class ThemeContentColorTest {
     }
 
     @Test
-    fun lightThemeUsesBodyOnWhiteNeutralBubbleAndSuccessAssistant() {
+    fun lightThemeUsesBodyOnWhiteNeutralBubbleAndBodyAssistant() {
         composeInTheme(ThemeMode.LIGHT)
         rule.runOnIdle {
             assertEquals(Color(0xFFFFFFFF), pageBackground)
@@ -82,8 +88,11 @@ class ThemeContentColorTest {
             assertEquals(Color(0xFFE8EAED), userBubble)
             assertEquals(Color(0xFF202124), userBubbleText)
             assertEquals(inheritedContentColor, userBubbleText)
-            // Assistant Markdown prose is explicitly Success.
-            assertEquals(Color(0xFF188038), assistantProse)
+            // v1.2 assistant Markdown prose is Body (#202124), not Success.
+            assertEquals(Color(0xFF202124), assistantProse)
+            assertEquals(inheritedContentColor, assistantProse)
+            // Success stays green for actual success markers.
+            assertEquals(Color(0xFF188038), success)
             assertEquals(Color(0xFF1967D2), accent)
             assertEquals(Color(0xFFC5221F), error)
             assertEquals(Color(0xFFFFFFFF), codeBackground)

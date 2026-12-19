@@ -2,9 +2,9 @@
 
 This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
-the Android app, how to pair a phone (including the v1.1 first-run
-nearby-device permission), and how to stop and uninstall each part. The app
-version described here is **1.1** (`versionCode` 3).
+the Android app, how to pair a phone (including the first-run nearby-device
+permission), and how to stop and uninstall each part. The app version described
+here is **1.2** (`versionCode` 4).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -72,7 +72,11 @@ protocol listener; it is not a separate daemon.
   files (when the DSH services exist), stop, alerts and live follow are
   advertised. `interactions` is advertised for approvals and questions (it is
   gated `false` only when the DSH Cordis interaction seam is unavailable).
-  Delivery ticks are off (they are Pi-only). DSH host services expose no
+  Delivery ticks are on (Sent when DSH sends the request to the engine, Read at
+  the first thinking/tool/answering output; the cloud host exposes no prefill
+  boundary). Per-model thinking levels come from the same live DSH model
+  catalog the DSH web picker uses and refresh when that catalog changes.
+  DSH host services expose no
   permanent session deletion and no message edit/retry seam, so the helper does
   not advertise `delete`, `editMessage` or `retryMessage`; archive hides a
   chat. Search and folder browsing fall back to a bounded host-side
@@ -91,10 +95,22 @@ bash hosts/dsh/scripts/install-into-profile.sh
 
 `DSH_HOME` (default `~/.dsh`) and `DSH_PROFILE` (default `web`) override the
 target. The script symlinks `hosts/dsh` into
-`$DSH_HOME/local-plugins/agentlan-dsh-host`, runs `pnpm add -w link:...` in the
-profile directory, and appends the `- insert:` row for `@agentlan/dsh-host`
+`$DSH_HOME/local-plugins/agentlan-dsh-host`, links both `@agentlan/dsh-host`
+and its `@agentlan/host-shared` toolkit into the profile with
+`pnpm add -w link:...`, and appends the `- insert:` row for `@agentlan/dsh-host`
 (port 3083) to `$DSH_HOME/profiles/web/cordis.patch.yml` if it is absent. It
-does not restart DSH.
+also refreshes a marker comment in that patch (and the shared files' mtimes) so
+a running DSH's live profile reload reconciles both module trees. It does not
+restart DSH.
+
+The helper imports the shared toolkit from `hosts/shared`, and DSH's live
+profile reload watches the real directories behind linked packages in the
+profile's `node_modules`. Link both packages: if only `hosts/dsh` is linked, a
+live reload can re-import the helper against a cached older `hosts/shared`
+module; the import fails, the helper entry stays inactive and port 3083 stops
+answering, which the phone reports as "The host refused the connection."
+Re-running the install script repairs an affected running DSH without restarting
+it; if the helper still does not answer, restart `dsh web` once.
 
 The equivalent manual steps (from
 [`hosts/dsh/README.md`](../hosts/dsh/README.md)) are:
@@ -107,8 +123,9 @@ PROFILE_DIR="$DSH_HOME/profiles/web"
 mkdir -p "$DSH_HOME/local-plugins"
 ln -sfn "$PWD/hosts/dsh" "$DSH_HOME/local-plugins/agentlan-dsh-host"
 
-# 2. Add the linked package to the web profile (pnpm workspace add).
+# 2. Add the linked plugin and shared packages to the web profile.
 (cd "$PROFILE_DIR" && pnpm add -w "link:$DSH_HOME/local-plugins/agentlan-dsh-host")
+(cd "$PROFILE_DIR" && pnpm add -w "link:$PWD/hosts/shared")
 
 # 3. Add the plugin row to the profile patch: copy the insert block from
 #    hosts/dsh/cordis.patch.yml into $PROFILE_DIR/cordis.patch.yml if it is
@@ -360,7 +377,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.1`, versionCode 3,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.2`, versionCode 4,
 minSdk 29, targetSdk 36).
 
 ### Install and uninstall
@@ -387,11 +404,11 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.1** (`versionCode` 3). The v1.1 GitHub Release publishes
-a signed APK named `AgentLAN-v1.1.apk` with an `AgentLAN-v1.1.apk.sha256`
-checksum file; the v1.0 release and its `AgentLAN-v1.0.apk` asset remain
-available and unchanged. Both releases are signed with the same release key, so
-v1.1 installs as an update over v1.0. Build it from source with:
+The app version is **1.2** (`versionCode` 4). The v1.2 GitHub Release publishes
+a signed APK named `AgentLAN-v1.2.apk` with an `AgentLAN-v1.2.apk.sha256`
+checksum file; the v1.1 and v1.0 releases and their artifacts remain available
+and unchanged. All releases are signed with the same release key, so v1.2
+installs as an update over v1.1 or v1.0. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -417,38 +434,69 @@ zipalign -c -v 4 app/build/outputs/apk/release/app-release.apk
 ```
 
 The debug APK is the artifact exercised by the automated suites; the release
-APK is built from the same source and signed with the release key. The v1.1
-release disables the Play-only SDK dependency metadata block
+APK is built from the same source and signed with the release key. The release
+disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
-clean builds of the same source produce the same release APK (32,282,326 bytes;
-SHA-256 `fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`).
+clean builds of the same source produce the same release APK
+(32,364,246 bytes; SHA-256 `27f3b5b26be0ffaa71f276e8eb461333dce6dc284ef80f3063f4ac15d2a722ad`).
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.1 theme palette is specified in
-[v1.1-interaction-spec.md](v1.1-interaction-spec.md) section 2 (v1.0 is
-[theme.md](theme.md)) and the launcher icon provenance is in
-[assets/icon/README.md](../assets/icon/README.md).
+switch app icons with the system theme. The v1.2 app uses the v1.1 theme
+palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
+section 2 with the v1.2 element mappings in [theme.md](theme.md) section 7
+(v1.0 record is section 1-6 of [theme.md](theme.md)); the launcher icon
+provenance is in [assets/icon/README.md](../assets/icon/README.md).
 
-### v1.1 app behaviour
+### v1.2 app behaviour
 
 - **Palette:** light page `#FFFFFF` with neutral near-white surfaces; dark page
   `#000000`; exact Body/Accent/Success/Error/Subtle/Muted and code tokens; the
-  user bubble is neutral `primaryContainer`; assistant prose is unlabelled
-  Success Markdown. Full values: [v1.1-interaction-spec.md](v1.1-interaction-spec.md).
+  user bubble is neutral `primaryContainer`. From v1.2 assistant prose is
+  unlabelled Markdown in Body colours (`#202124` light / `#E8EAED` dark), not
+  Success. Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md);
+  current mappings and measurements: [theme.md](theme.md) section 7.
+- **Complete Markdown:** headings, ordered/unordered/nested/task lists,
+  blockquotes, GFM tables with per-column alignment and horizontal scroll,
+  horizontal rules, fenced code with language label, line-number gutter,
+  syntax colours and symbol-only `Copy code`, inline code, bold, italic,
+  strikethrough, links and autolinks.
+- **Delivery ticks:** one check (`Sent`), two checks (`Read`) and an exclamation
+  (`Delivery failed`) are drawn inside the user bubble at the bottom-right.
+  Pi/local is exact: Sent at prefill start after any model loading, Read when
+  prefill ends and the model starts thinking, calling a tool or answering; no
+  tick while the model loads into memory. DSH/cloud is approximate: Sent when
+  the request is sent to the engine and Read at the first thinking,
+  tool-calling or answering output. Ticks are shown only when the host
+  advertises `deliveryTicks`, never downgrade, and a restored transcript shows
+  only delivery state the host can reconstruct.
 - **Chat display:** Settings > Chat display has `Work details` (Compact,
   Standard, Detailed, Verbose; default Detailed) and `When to Collapse Work
   Details` (On completion, On next message; default On completion). Each
   assistant turn's thinking/tool items are one collapsible, box-less
   `Work details` group; member rows appear only inside an expanded group.
-  Chat actions are symbol-only with accessibility labels and appear only on
-  fully shown, settled content.
-- **Model-specific thinking:** the composer Thinking chip lists only the
-  levels valid for the selected model; a model with no levels hides the chip;
-  an invalid session level resolves to the model's default or first valid
-  level. Legacy hosts without per-model fields use the top-level catalog.
+  The group header is DSH-style: while running it shows a live activity title
+  derived from the thinking/tool events (`Analyzing the request`, `Running
+  commands`, `Calling tools`, ...); when finished it shows
+  `Completed in <duration>` from real host turn timing (live run boundaries or
+  the persisted timing on the user message after reconnect). Stopped and
+  failed turns show `Stopped`/`Failed` without a duration, and no duration is
+  faked when the host has no timing. Only the live running header is Accent;
+  completed, stopped and failed headers are neutral Subtle. Chat actions are
+  symbol-only with accessibility labels and appear only on fully shown,
+  settled content.
+- **Model-specific thinking (v1.2):** the composer Thinking chip lists only
+  the levels currently offered for the selected model, from the host's live
+  per-model catalog with the host's ids, labels and order preserved. The host
+  refreshes that catalog from the harness runtime and broadcasts a full
+  `catalog` replacement when it changes (the DSH helper also refreshes before
+  `/info`/`hello`, on model selection and on DSH provider/settings changes);
+  a model with no levels hides the chip; an invalid session level resolves to
+  that model's default or first valid level. DeepSeek Flash showing exactly
+  Off/Low/High/Max is the result of this mechanism, not a hardcoded list.
+  Legacy hosts without per-model fields use the top-level catalog.
 - **Background stop:** swiping AgentLAN from Recents, or `Stop AgentLAN` in
   Settings > Background or the ongoing notification, fully stops background
   alerts and withdraws all AgentLAN notifications; Back and Home do not stop
@@ -501,9 +549,11 @@ switch app icons with the system theme. The v1.1 theme palette is specified in
    expiry.
 6. In a chat, the composer's Model and Thinking chips appear only when the host
    advertises `modelPicker` / `thinkingPicker`; the Thinking sheet lists only
-   the selected model's levels. `Settings` > `Chat display` sets `Work details`
-   and `When to Collapse Work Details`. `Settings` > `Background` and the
-   ongoing `AgentLAN alerts` notification both have `Stop AgentLAN`.
+   the selected model's levels. The `Work details` group header shows a live
+   activity title while the turn runs and `Completed in ...` when it finishes
+   (including after reopening the chat). `Settings` > `Chat display` sets
+   `Work details` and `When to Collapse Work Details`. `Settings` > `Background`
+   and the ongoing `AgentLAN alerts` notification both have `Stop AgentLAN`.
 
 A newly added harness id that the app does not know is identified and shown as
 "not supported yet"; the v1 app knows `dsh` and `pi`.
@@ -522,20 +572,73 @@ that answer on each selected interface. Hosts now bind their advertiser to the
 physical LAN interfaces and exclude overlay/CGNAT routes, so a VPN default
 route no longer hides them. Discovery also needs the Wi-Fi access point to
 forward multicast between the phone and the computer; typed address entries and
-QR pairing do not. After updating host code, restart the host process so the
-new mDNS binding and per-model thinking catalog are loaded: reload or restart
-`dsh web` for the DSH helper, or run `hosts/pi/scripts/stop.sh` and `serve.sh`
-for the Pi host. On the phone, discovery results are logged in redacted form by
+QR pairing do not. After updating host code, run
+`bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
+both packages and triggers the live reload) or restart `dsh web` once if the
+helper does not return (that ends active DSH sessions); for Pi run
+`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.2 changes (DSH
+delivery ticks, durable turn timing, the runtime thinking catalog and live
+`catalog` broadcasts) and the v1.1 mDNS binding load only after that
+reload/restart; on the phone, discovery results are logged in redacted form by
 the app's `AgentLANDiscovery` tag; `adb logcat -s AgentLANDiscovery` helps
 compare the scan with the host diagnostic. The daily phone was unavailable for
-v1.1; device checks ran on the ASUS Android 15 testing phone.
+v1.2; device checks ran on the ASUS Android 15 testing phone.
+
+### "The host refused the connection" on the phone
+
+The chat list shows `Offline` with the specific reason and a `Retry` button;
+tapping `Retry` reconnects without re-entering anything when the saved PIN and
+host are still correct. A refused connection means nothing is listening at the
+saved LAN address and port. It is not an auth failure: a wrong PIN says "That
+PIN was not accepted", and a rejected non-LAN device says "The host refused this
+device". The old dsh-mobile (DSH Pocket) and pi-mobile (pi-rpc-web) host servers
+are separate services; AgentLAN talks only to its own hosts:
+
+| Saved connection | What must be running | Check on the computer |
+| --- | --- | --- |
+| DSH (default 3083) | `dsh web` with the AgentLAN DSH helper active (`@agentlan/dsh-host` in the `web` profile) | `curl -s http://127.0.0.1:3083/agentlan/v1/info` |
+| Pi (default 7691) | AgentLAN Pi host (`bash hosts/pi/scripts/serve.sh` or the AgentLAN Pi launcher) | `curl -s http://127.0.0.1:7691/agentlan/v1/info` |
+
+These are different host programs from the old dsh-mobile and pi-mobile apps. If
+an old app's launcher is still what starts on the computer, AgentLAN has no
+host to connect to: start the AgentLAN DSH helper (inside DSH) and/or install
+and start the AgentLAN Pi launcher (`bash hosts/pi/launcher/install.sh`, then
+open **AgentLAN Pi**; `hosts/pi/scripts/serve.sh` starts the same host directly).
+
+DSH:
+
+1. Check the DSH launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`)
+   for the `AgentLAN DSH host:` pairing banner at startup. If the helper was
+   active earlier and later started refusing connections, the usual cause is a
+   live profile reload after host code changed while `hosts/shared` was not
+   watched. Run `bash hosts/dsh/scripts/install-into-profile.sh` once: it links
+   both packages and triggers a live reload, and `/agentlan/v1/info` should
+   answer `200` again.
+2. If the helper was never active after installation, restart `dsh web` once
+   (this ends active DSH sessions) or look for an `agentlan-dsh: host failed to
+   start:` error in the launcher log.
+3. Do not point an AgentLAN DSH connection at the old DSH Pocket port (3081):
+   that server is the old dsh-mobile host and does not speak the AgentLAN
+   protocol.
+
+Pi:
+
+1. Start the AgentLAN Pi host with `bash hosts/pi/scripts/serve.sh` (default
+   port 7691) or the installed AgentLAN Pi launcher. The
+   `hosts/pi/scripts/status.sh` script reports running or stopped.
+2. The old Pi LAN host on port 7690 (pi-rpc-web) is not an AgentLAN host;
+   AgentLAN Pi connections use 7691.
+
+After the host answers `/agentlan/v1/info`, tap `Retry` on the phone. A saved
+PIN that is still valid needs no re-entry; if the host's PIN file changed, use
+the connection's Edit sheet to update the PIN.
 
 ## 7. Uninstall summary
 
 | Part | How to remove | What stays |
 | --- | --- | --- |
 | Shared host toolkit | Delete the checkout. | Nothing installed. |
-| DSH helper | Remove the helper row and local-package link from the DSH profile, restart/reload DSH; optionally delete `~/.config/agentlan/dsh/`. | DSH itself, its sessions and its web UI. |
+| DSH helper | Remove the helper row, the `AgentLAN DSH host links` marker line and both linked packages (`@agentlan/dsh-host`, `@agentlan/host-shared`) and local plugin link from the DSH profile, restart/reload DSH; optionally delete `~/.config/agentlan/dsh/`. | DSH itself, its sessions and its web UI. |
 | Pi host | Stop the host, run the launcher uninstall step, delete the `hosts/pi` directory; optionally delete `~/.config/agentlan/pi/`. | Pi itself, its configuration and its session files. |
 | Android app | `adb uninstall dev.agentlan.mobile`. | Nothing on the phone; host-side sessions end at the host restart or TTL. |
 
@@ -546,7 +649,8 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5 for the v1.1 record).
+  [docs/testing.md](testing.md) section 5 for the v1.2 record and sections 5.2
+  and 5.3 for the kept v1.1 and v1.0 records).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -557,13 +661,15 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   `app/build.gradle.kts`; the Android verification record notes the build and
   test results and APK path. No step in this guide requires a local language
   model; real Pi runs need a Pi model configured by you.
-- The v1.1 first-run permission flow, discovery, work-details settings,
-  background stop and per-model thinking were verified on the ASUS Android 15
-  testing phone with fake DSH/Pi hosts; the daily phone was unavailable. See
-  the root [README](../README.md) and [testing.md](testing.md) section 5.1 for
-  the recorded limitations, and [verification/README.md](verification/README.md)
+- The v1.2 Markdown, assistant colours, delivery ticks, work-details headers,
+  dynamic thinking, live DSH/Pi connections and the v1.1 permission, background
+  stop, settings, icon and theme regressions were verified on the ASUS Android
+  15 testing phone with protocol-faithful fixture hosts plus read-only real DSH
+  and Pi connections; the daily phone was unavailable. See the root
+  [README](../README.md) and [testing.md](testing.md) section 5.1 for the
+  recorded limitations, and [verification/README.md](verification/README.md)
   for the screenshots and measured values.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.1/3), the release signing variables and `android.includeDependencyInfoInApks=false`.
-  The release APK named in section 6 is the v1.1 artifact; the v1.0 record is
-  in the v1.0 release.
+  (1.2/4), the release signing variables and `android.includeDependencyInfoInApks=false`.
+  The release APK named in section 6 is the v1.2 artifact; the v1.0 and v1.1
+  records are in their releases.

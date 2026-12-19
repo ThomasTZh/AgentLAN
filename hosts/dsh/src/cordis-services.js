@@ -863,6 +863,24 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
         }
       });
     }
+    if (typeof handlers.onCatalogChanged === 'function') {
+      // The same host events that make the DSH web model picker reload its
+      // catalog (see dsh-client-ui-model-selection ModelDirectoryResolver).
+      for (const name of [
+        'llm/adapters-updated',
+        'settings/document-updated',
+        'credentials/record-updated',
+        'credentials/reference-updated',
+      ]) {
+        register(name, () => {
+          try {
+            handlers.onCatalogChanged();
+          } catch (error) {
+            logger?.warn?.('agentlan: catalog change handler failed', { event: name, message: error?.message ?? String(error) });
+          }
+        });
+      }
+    }
     return () => {
       for (const dispose of disposers) {
         try {

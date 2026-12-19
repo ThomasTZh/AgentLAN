@@ -198,18 +198,24 @@ records become AgentLAN `assistant`, `thinking`, `tool`, `run`, `delivery`,
 
 Public Pi events are sufficient; no status extension is installed:
 
-- **Sent** is emitted at the first assistant `message_start`, which Pi emits
-  when the provider stream starts (after the provider request/response handshake
-  and prefill start). The host emits nothing at prompt submission, `agent_start`
-  or `turn_start`, so a model still loading into memory shows no tick.
-- **Read** is emitted at the first thinking/text/tool-call output
+- **Sent** is emitted at the first assistant `message_start`: the point where
+  the message reaches the LLM engine after any prefill preparation such as
+  model loading has finished and prefill has just begun (Pi emits it when the
+  provider stream starts, after the provider handshake). The host emits nothing
+  at prompt submission, `agent_start` or `turn_start`, so a model still loading
+  into memory shows no tick. A long prefill (after `message_start`, before the
+  first output event) shows only Sent.
+- **Read** is emitted when prefill is done and the next stage begins: the first
+  thinking, text or tool-call output
   (`thinking_start`/`text_start`/`toolcall_start`/delta or
-  `tool_execution_start`). If output arrives without a prior
-  `message_start`, Sent is emitted first so ticks never invert.
-- Ticks never downgrade: once Read is emitted no Failed tick follows. A run
-  that fails before Read emits `delivery failed` with the error message. User
-  item `delivery` is carried live and omitted when history is reloaded from a
-  session file (the host cannot reconstruct it after a restart).
+  `tool_execution_start`). If output arrives without a prior `message_start`,
+  Sent is emitted first so ticks never invert.
+- Ticks are per run: at most one Sent and one Read; later steps or provider
+  retries add none. Ticks never downgrade: once Read is emitted no Failed tick
+  follows. A run that fails before Read emits `delivery failed` with the error
+  message. User item `delivery` is carried live and omitted when history is
+  reloaded from a session file (the host cannot reconstruct it after a
+  restart).
 
 ### Extension dialogs → interactions
 
@@ -262,16 +268,22 @@ Pi advertises: `rename`, `delete`, `search`, `create`, `browse`, `modelPicker`,
 `thinkingPicker`, `images`, `files`, `stop`, `interactions`, `alerts`,
 `deliveryTicks`, `liveFollow` = `true`; `pin`, `archive`, `editMessage`,
 `retryMessage` = `false`. `modelPicker`/`thinkingPicker` require a non-empty
-catalog (probe or explicit options). Pi exposes one global thinking level list
-from `get_available_thinking_levels`; every model with `supportsThinking: true`
-advertises that list (plus the host `defaultThinking` when valid) and models
-without reasoning advertise `thinking: []`. Top-level `thinking` is the union
-for old clients. `session.setThinking` validates against the current model's
-list, and `session.setModel`/`sessions.create` normalize invalid levels in the
-documented order (live children receive the normalized level). Disabled
-commands fail before validation with the documented `Not supported yet: ...`
-messages (`pinning chats`, `archiving chats`, `editing messages`, `retrying
-messages`, `model selection`, `thinking selection`).
+catalog (probe or explicit options). Thinking levels are model-driven: a Pi
+model that carries its own `thinkingLevelMap` gets exactly the levels Pi's
+`getSupportedThinkingLevels` rules allow for that model (`null` removes a
+level; `xhigh`/`max` exist only when mapped), and an explicit per-model
+`thinking` list in host options is preserved verbatim (arbitrary ids, labels
+and order). A model with thinking support and no own list falls back to the
+catalog-wide list (`get_available_thinking_levels` from the probe, or the
+`thinking` option), with the host `defaultThinking` only when valid for that
+model; models without reasoning advertise `thinking: []`. Top-level `thinking`
+is the deduplicated union in model order for old clients. `session.setThinking`
+validates against the current model's list, and `session.setModel`/
+`sessions.create` normalize invalid levels in the documented order (live
+children receive the normalized level). Disabled commands fail before
+validation with the documented `Not supported yet: ...` messages (`pinning
+chats`, `archiving chats`, `editing messages`, `retrying messages`, `model
+selection`, `thinking selection`).
 
 ### Security
 
@@ -327,10 +339,22 @@ starts with a stub Pi and never sends a prompt).
   lease is enforced. A standalone Pi terminal session is not live-followed: it
   appears in the list once persisted, and the host starts its own child when it
   is prompted/resumed.
-- The model/thinking catalog is read at host start; reconnect (new `hello`) to
-  refresh. Pi reports a thinking level list for the probed model rather than
-  per-model level lists, so all reasoning models share that list and Pi itself
-  clamps any level it does not support for a model.
+- The model/thinking catalog is read at host start; restart the Pi host to pick
+  up changes in Pi's model catalogue (the Pi host does not publish live
+  `catalog` events or re-probe on every `hello`). Per-model `thinkingLevelMap`
+  differences are honoured when Pi reports them; a reasoning model without its
+  own map falls back to the probed catalog-wide list, and Pi itself clamps any
+  level it does not support for that model.
+- **Work details timing (v1.2):** live runs attach
+  `turn: { startedAt, endedAt?, status }` to the user item from the host run
+  boundaries (`run started`/terminal `run` events carry the same times).
+  Reloaded history derives each turn from the persisted user message entry
+  timestamp to the latest assistant message entry timestamp; a turn without an
+  assistant completion carries no timing, and `stopReason` error/aborted maps
+  to `error`/`stopped` (a tool-use-only unfinished turn is `stopped`, normal
+  stop/length is `finished`). No duration is fabricated. The live activity
+  title needs no host field; the client derives it from streaming
+  thinking/tool item events.
 - The installed desktop entry embeds this checkout's absolute path (generated
   by `launcher/install.sh`); rerun the installer after moving the repository.
   No machine-specific absolute paths are stored in the repository itself.

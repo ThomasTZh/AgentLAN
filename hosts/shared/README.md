@@ -15,7 +15,7 @@ node --test
 | Module | Exports |
 | --- | --- |
 | `src/protocol.js` | Protocol constants, `PATHS`, `ERROR_CODES`, `CAPABILITY_KEYS`, `COMMAND_NAMES`, `HostError`, capability and parameter validation. |
-| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models (including optional per-model `thinking`/`defaultThinking`); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `validateInteractionAnswer`; event validation. |
+| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models (including optional per-model `thinking`/`defaultThinking` and user-item `turn` timing); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `validateInteractionAnswer`; event validation. |
 | `src/interactions.js` | `InteractionStore`: pending/settled interaction lifecycle with first-answer-wins semantics, timeouts and cancellation. |
 | `src/auth.js` | PIN file helpers (`loadOrCreatePin`, `defaultPinPath`), `AuthStore` (constant-time PIN check, per-IP lockout, session tokens), cookie helpers, `RateLimiter`. |
 | `src/network.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard` (private-LAN peer guard). |
@@ -98,14 +98,34 @@ half-open upgraded socket is not left behind in the first place.
 
 Protocol 1 optionally adds per-model `thinking` arrays and `defaultThinking` on
 `hello.models[]` (see `docs/host-protocol.md` section 7). `normalizeModelOption`
-preserves and validates them: an explicit `thinking: []` is kept as a
-no-levels model, an unknown `defaultThinking` is ignored, and duplicate level
-ids are removed. `modelThinkingIds(model)` returns the valid ids;
-`resolveModelThinking(model, current)` implements the host fallback order:
-keep the current level when valid, else the model's `defaultThinking`, else the
-first level, else `undefined`. Adapters use the helper so `session.setModel`,
-`sessions.create` and every SessionSummary keep a valid model/thinking pair;
-top-level `thinking` stays the union catalog for old clients.
+preserves and validates them: arbitrary level ids and labels keep their host
+order, an explicit `thinking: []` is kept as a no-levels model, an unknown
+`defaultThinking` is ignored, and duplicate level ids are removed.
+`modelThinkingIds(model)` returns the valid ids; `resolveModelThinking(model,
+current)` implements the host fallback order: keep the current level when
+valid, else the model's `defaultThinking`, else the first level, else
+`undefined`. Adapters use the helper so `session.setModel`, `sessions.create`
+and every SessionSummary keep a valid model/thinking pair; top-level `thinking`
+stays the union catalog for old clients. `normalizeCatalogUpdate(raw,
+previous)` applies the same normalizers to live `catalog` updates, and
+`HostServer.applyCatalog()` replaces the catalog/capabilities and broadcasts the
+additive `catalog` event when something changed.
+
+## Turn timing on user items
+
+Protocol 1 optionally adds `turn: { startedAt, endedAt?, status }` to the user
+message item that starts an assistant turn (see `docs/host-protocol.md` section
+8.7). `normalizeTurnTiming` validates it: `startedAt` is required, `endedAt` is
+optional and must not precede `startedAt`, and `status` is `running`,
+`finished`, `stopped` or `error` (defaulting to `finished` when `endedAt` is
+present, otherwise `running`). `normalizeTranscriptItem` preserves the block as
+`item.turn`. Adapters put only real host boundaries there (DSH `turn/start` and
+`turn/end` event times; Pi run start/end or persisted user-to-final-assistant
+message entry times for history) and omit it when timing is unknown. Live run
+events already carry `startedAt`/`endedAt`; the user item's `turn` block makes
+the same timing available in `sessions.open` and `transcript` snapshots after
+reconnect. Client derivation of the DSH-style header is documented in the
+protocol document; no host activity string is added.
 
 ## mDNS advertisement and LAN interface selection
 
@@ -181,6 +201,7 @@ Optional hooks:
 | --- | --- |
 | `alertsSnapshot(ctx)` | Returns `{ pending: [{ session, interaction }], activeRuns: [{ session, runId, startedAt }] }` for `alerts.watch` snapshots (reconnect resync). |
 | `getSessionSummary(sessionId)` | Synchronous; returns a `SessionSummary` or null. Used to enrich alert copies and `session` events. |
+| `refreshCatalog({ context })` | Optional async hook awaited before `hello` and `/info` (8 s bound; failures fall back to the cached catalog). Refresh the adapter's runtime catalog, then call `host.applyCatalog(...)`. |
 | `saveUpload({ sessionId, kind, filename, mime, data, fields, ctx })` | Stores one upload and returns an `Attachment`. Access it through the authenticated `/agentlan/v1/upload` endpoint. |
 | `handleHttp(req, res, url, ctx)` | Return `true` to serve an extra page (loopback pairing page, Pi desktop page) on non-protocol paths. These pages must enforce their own access policy. |
 
@@ -198,13 +219,22 @@ host.publish(sessionId, { type: 'interaction', action: 'requested', interaction 
 host.publish(sessionId, { type: 'interaction', action: 'resolved', interaction });
 host.publish(sessionId, { type: 'transcript', items });
 host.publishError({ code: 'bad-request', message: 'Provider failed.', sessionId });
+
+// Model/thinking catalog or capability change (connection-wide, server managed):
+host.applyCatalog({ models, thinking, defaultModel, defaultThinking, capabilities });
+// Non-command session summary update (for example a selected-model change):
+host.broadcastSession(sessionId, 'updated', summary);
 ```
 
 `publish()` validates the event type and shape, sends all events to connections
 that opened the session, and sends alert events (interaction events, terminal
 run events) plus `publishError` events to `alerts.watch` subscribers with the
-session summary attached. `host.broadcastSession` is used internally for
-rename/pin/archive/delete; adapters do not call it.
+session summary attached. `catalog` is not published through `publish()`;
+`applyCatalog()` validates/normalizes the full replacement, updates `/info` and
+future `hello`, and broadcasts the additive `catalog` event to every connection
+that already received `hello` when anything changed. `host.broadcastSession` is
+used internally for rename/pin/archive/delete and by adapters for non-command
+session updates such as a selected-model change.
 
 ## Uploads and workspaces
 

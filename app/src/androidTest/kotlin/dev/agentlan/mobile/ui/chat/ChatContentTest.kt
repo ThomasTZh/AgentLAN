@@ -24,15 +24,17 @@ import dev.agentlan.mobile.ui.UiFixtures
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
  * Compose UI tests for the native chat screen: transcript item rendering,
- * message action rows and capability gating, thinking/tool/system cards, Pi
- * delivery ticks, composer send/stop, attachments, model/thinking chips,
- * offline read-only state and approval banners.
+ * message action rows and capability gating, thinking/tool/system cards,
+ * host-gated delivery ticks drawn inside user bubbles (sent/read/failed),
+ * composer send/stop, attachments, model/thinking chips, offline read-only
+ * state and approval banners.
  */
 @RunWith(AndroidJUnit4::class)
 class ChatContentTest {
@@ -144,9 +146,10 @@ class ChatContentTest {
             ),
         )
         scrollTo("work-details-group-th1")
-        // History turn: one collapsed group header, no member rows or actions.
+        // History turn: one collapsed DSH-style header, no member rows or actions.
         rule.onNodeWithTag("work-details-group-th1").assertExists()
-        rule.onNodeWithText("Work details").assertExists()
+        rule.onNodeWithTag("work-details-toggle-th1")
+            .assertContentDescriptionEquals("Work details, Completed, collapsed")
         rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Completed")
         rule.onNodeWithTag("item-th1").assertDoesNotExist()
         rule.onNodeWithTag("thinking-toggle-th1").assertDoesNotExist()
@@ -190,8 +193,9 @@ class ChatContentTest {
             ),
         )
         scrollTo("work-details-group-th1")
-        rule.onNodeWithText("Work details").assertExists()
-        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Running")
+        rule.onNodeWithTag("work-details-toggle-th1")
+            .assertContentDescriptionEquals("Work details, Analyzing the request")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Analyzing the request")
         // Running Detailed: group expanded, member collapsed with brief + thinking…; no Copy.
         rule.onNodeWithTag("item-th1").assertExists()
         rule.onNodeWithTag("thinking-toggle-th1").assertExists()
@@ -287,12 +291,76 @@ class ChatContentTest {
     }
 
     @Test
+    fun deliveryTicksDrawInsideTheUserBubbleAtItsBottomRight() {
+        setContent(
+            ChatFixtures.state(
+                capabilities = UiFixtures.full.copy(deliveryTicks = true),
+                items = listOf(
+                    ChatFixtures.user(
+                        id = "u1",
+                        text = "Run the tests",
+                        delivery = DeliveryState(sentAt = 10, readAt = 20),
+                    ),
+                ),
+            ),
+        )
+        val bubble = rule.onNodeWithTag("bubble-u1").fetchSemanticsNode().boundsInRoot
+        val tick = rule.onNodeWithTag("ticks-u1").fetchSemanticsNode().boundsInRoot
+        rule.onNodeWithTag("item-u1").assertExists()
+        assertTrue(
+            "tick must be laid out inside the bubble: bubble=$bubble tick=$tick",
+            tick.left >= bubble.left && tick.right <= bubble.right &&
+                tick.top >= bubble.top && tick.bottom <= bubble.bottom,
+        )
+        assertTrue("tick must sit on the right side of the bubble", tick.right > bubble.center.x)
+        assertTrue("tick must sit at the bottom of the bubble", tick.bottom > bubble.center.y)
+
+        // The drawn glyph replaces visible label text; TalkBack gets the state.
+        rule.onNodeWithText("Sent").assertDoesNotExist()
+        rule.onNodeWithText("Read").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Read").assertExists()
+
+        // Actions stay below the bubble as before.
+        rule.onNodeWithTag("copy-u1").assertExists()
+        rule.onNodeWithTag("edit-u1").assertExists()
+    }
+
+    @Test
+    fun deliveryTicksAdvanceOnLiveStateFromNoSignalToSentToRead() {
+        val state = mutableStateOf(
+            ChatFixtures.state(
+                capabilities = UiFixtures.piLike,
+                items = listOf(ChatFixtures.user(id = "u1", text = "Hello")),
+            ),
+        )
+        rule.setContent { ChatContent(state = state.value, actions = ChatActions()) }
+        rule.onNodeWithTag("ticks-u1").assertDoesNotExist()
+
+        state.value = state.value.copy(deliveries = mapOf("u1" to DeliveryState(sentAt = 10)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Sent")
+
+        state.value = state.value.copy(deliveries = mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20)))
+        rule.waitForIdle()
+        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Read")
+
+        // A late failure never downgrades the read double check.
+        state.value = state.value.copy(
+            deliveries = mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20, failedAt = 30, error = "late")),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Read")
+    }
+
+    @Test
     fun hostWithoutDeliveryTicksNeverShowsTicks() {
         val items = listOf(
             ChatFixtures.user(id = "u1", delivery = DeliveryState(sentAt = 10, readAt = 20)),
         )
         setContent(ChatFixtures.state(capabilities = UiFixtures.piLike.copy(deliveryTicks = false), items = items))
         rule.onNodeWithTag("ticks-u1").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Sent").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Read").assertDoesNotExist()
         rule.onNodeWithText("Sent").assertDoesNotExist()
         rule.onNodeWithText("Read").assertDoesNotExist()
     }

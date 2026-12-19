@@ -1,11 +1,15 @@
 package dev.agentlan.mobile.ui.chat
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.ui.theme.AgentLanTheme
@@ -15,10 +19,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Compose rendering checks for the v1.1 fenced-code presentation: the Muted
- * line-number gutter appears only for blocks with two or more lines, the code
- * text stays raw, the language label falls back to `Code`, the Copy action
- * copies the plain code (excluding the gutter) and diff fences render.
+ * Compose rendering checks for the Markdown surface: the v1.1 fenced-code
+ * presentation (Muted line-number gutter only for two or more lines, raw code
+ * text, `Code` language fallback, Copy of the plain code excluding the gutter
+ * and diff fences) plus the v1.2 blocks: GFM tables with horizontal overflow,
+ * nested lists, task checkboxes, strikethrough and horizontal rules.
  */
 @RunWith(AndroidJUnit4::class)
 class MarkdownViewTest {
@@ -95,5 +100,56 @@ class MarkdownViewTest {
         rule.onNodeWithTag("code-gutter").assertExists().assertTextEquals("1\n2\n3")
         rule.onNodeWithTag("code-text").assertTextEquals(diff)
         rule.onNodeWithText("diff").assertExists()
+    }
+
+    @Test
+    fun rendersTablesNestedListsTaskItemsStrikethroughAndRules() {
+        val markdown = """
+            | Name | Status |
+            | --- | :---: |
+            | **Build** | ~~old~~ new |
+
+            - parent
+              - child
+            - [ ] todo
+            - [x] done
+
+            ---
+        """.trimIndent()
+        rule.setContent {
+            AgentLanTheme(themeMode = ThemeMode.LIGHT) {
+                MarkdownView(text = markdown, onCopyCode = {})
+            }
+        }
+        rule.onNodeWithTag("markdown-table").assertExists()
+        rule.onNodeWithText("Name").assertExists()
+        rule.onNodeWithText("Status").assertExists()
+        rule.onNodeWithText("Build").assertExists()
+        rule.onNodeWithText("old new").assertExists()
+        rule.onNodeWithText("parent").assertExists()
+        rule.onNodeWithText("child").assertExists()
+        rule.onNodeWithText("todo").assertExists()
+        rule.onNodeWithText("done").assertExists()
+        rule.onNodeWithContentDescription("Not completed task").assertExists()
+        rule.onNodeWithContentDescription("Completed task").assertExists()
+    }
+
+    @Test
+    fun wideTableKeepsEveryColumnInTheScrollableTable() {
+        rule.setContent {
+            AgentLanTheme(themeMode = ThemeMode.DARK) {
+                MarkdownView(
+                    text = "| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |",
+                    onCopyCode = {},
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+        }
+        rule.onNodeWithTag("markdown-table").assertExists()
+        rule.onNodeWithText("First").assertExists()
+        rule.onNodeWithText("Second").assertExists()
+        rule.onNodeWithText("Third").assertExists()
+        rule.onNodeWithText("Fourth").assertExists()
+        rule.onNodeWithText("4").assertExists()
     }
 }

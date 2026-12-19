@@ -213,3 +213,161 @@ test('non-live model/thinking selection persists to the session file and applies
     await t.cleanup();
   }
 });
+
+test('explicit per-model thinking lists preserve arbitrary ids, labels, order and empty lists', async () => {
+  const t = await startTestPiHost({
+    piOptions: {
+      catalogProbe: false,
+      models: [
+        {
+          id: 'prov/unseen',
+          label: 'Unseen',
+          provider: 'prov',
+          supportsThinking: true,
+          thinking: [
+            { id: 'turbo', label: 'Turbo' },
+            { id: 'zen', label: 'Zen' },
+            { id: 'quantum', label: 'Quantum' },
+          ],
+          defaultThinking: 'zen',
+        },
+        { id: 'prov/plain', label: 'Plain', provider: 'prov', supportsThinking: false, thinking: [] },
+        { id: 'prov/default-list', label: 'Default List', provider: 'prov', supportsThinking: true },
+      ],
+      thinking: ['low', 'high'],
+      defaultModel: 'prov/unseen',
+      defaultThinking: 'high',
+    },
+  });
+  try {
+    const { cookie } = await t.login();
+    const ws = await t.connect(cookie);
+    const hello = await ws.waitFor((message) => message.type === 'hello');
+    assert.deepEqual(hello.models, [
+      {
+        id: 'prov/unseen',
+        label: 'Unseen',
+        provider: 'prov',
+        supportsThinking: true,
+        thinking: [
+          { id: 'turbo', label: 'Turbo' },
+          { id: 'zen', label: 'Zen' },
+          { id: 'quantum', label: 'Quantum' },
+        ],
+        defaultThinking: 'zen',
+      },
+      { id: 'prov/plain', label: 'Plain', provider: 'prov', supportsThinking: false, thinking: [] },
+      {
+        id: 'prov/default-list',
+        label: 'Default List',
+        provider: 'prov',
+        supportsThinking: true,
+        thinking: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' },
+        ],
+        defaultThinking: 'high',
+      },
+    ]);
+    assert.deepEqual(hello.thinking.map((level) => [level.id, level.label]), [
+      ['turbo', 'Turbo'],
+      ['zen', 'Zen'],
+      ['quantum', 'Quantum'],
+      ['low', 'Low'],
+      ['high', 'High'],
+    ]);
+    assert.equal(hello.defaultModel, 'prov/unseen');
+    assert.equal(hello.defaultThinking, 'zen');
+
+    const created = await ws.request('sessions.create', { workspaceId: t.env.workspace });
+    assert.equal(created.session.model, 'prov/unseen');
+    assert.equal(created.session.thinking, 'zen');
+    const chosen = await ws.request('session.setThinking', { sessionId: created.session.id, thinking: 'quantum' });
+    assert.equal(chosen.session.thinking, 'quantum');
+    await assert.rejects(
+      ws.request('session.setThinking', { sessionId: created.session.id, thinking: 'low' }),
+      (error) => error.code === 'bad-request' && /for this model/.test(error.message),
+    );
+    const plain = await ws.request('session.setModel', { sessionId: created.session.id, model: 'prov/plain' });
+    assert.equal(plain.session.model, 'prov/plain');
+    assert.equal(plain.session.thinking, undefined);
+    await ws.close();
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('Pi per-model thinkingLevelMap differences flow into hello and session validation', async () => {
+  const models = [
+    {
+      id: 'stub-a',
+      name: 'Stub A',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: 'none', minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+    },
+    {
+      id: 'stub-b',
+      name: 'Stub B',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: null, high: 'high', xhigh: 'xhigh' },
+    },
+    { id: 'stub-plain', name: 'Stub Plain', provider: 'stub', reasoning: false, input: ['text'] },
+  ];
+  const t = await startTestPiHost({
+    stubEnv: {
+      STUB_PI_MODELS: JSON.stringify(models),
+      STUB_PI_THINKING: JSON.stringify(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+      STUB_PI_STATE_MODEL: JSON.stringify(models[0]),
+      STUB_PI_LOAD_MS: '5',
+      STUB_PI_STEP_MS: '1',
+    },
+  });
+  try {
+    const { cookie } = await t.login();
+    const ws = await t.connect(cookie);
+    const hello = await ws.waitFor((message) => message.type === 'hello');
+    assert.deepEqual(
+      hello.models.find((model) => model.id === 'stub/stub-a').thinking,
+      [
+        { id: 'off', label: 'Off' },
+        { id: 'low', label: 'Low' },
+        { id: 'high', label: 'High' },
+        { id: 'max', label: 'Max' },
+      ],
+    );
+    assert.deepEqual(
+      hello.models.find((model) => model.id === 'stub/stub-b').thinking,
+      [
+        { id: 'minimal', label: 'Minimal' },
+        { id: 'low', label: 'Low' },
+        { id: 'medium', label: 'Medium' },
+        { id: 'high', label: 'High' },
+        { id: 'xhigh', label: 'Extra high' },
+      ],
+    );
+    assert.deepEqual(hello.models.find((model) => model.id === 'stub/stub-plain').thinking, []);
+    assert.deepEqual(hello.thinking.map((level) => level.id), ['off', 'low', 'high', 'max', 'minimal', 'medium', 'xhigh']);
+
+    const created = await ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'stub/stub-a' });
+    assert.equal(created.session.thinking, 'low');
+    const chosenA = await ws.request('session.setThinking', { sessionId: created.session.id, thinking: 'max' });
+    assert.equal(chosenA.session.thinking, 'max');
+    // stub-b has no max level; switching keeps a valid common level or default.
+    const switched = await ws.request('session.setModel', { sessionId: created.session.id, model: 'stub/stub-b' });
+    assert.equal(switched.session.model, 'stub/stub-b');
+    assert.equal(switched.session.thinking, 'low');
+    await assert.rejects(
+      ws.request('session.setThinking', { sessionId: created.session.id, thinking: 'max' }),
+      (error) => error.code === 'bad-request' && /for this model/.test(error.message),
+    );
+    const chosenB = await ws.request('session.setThinking', { sessionId: created.session.id, thinking: 'xhigh' });
+    assert.equal(chosenB.session.thinking, 'xhigh');
+    await ws.close();
+  } finally {
+    await t.cleanup();
+  }
+});

@@ -17,6 +17,7 @@
  * Environment:
  *   STUB_PI_MODELS / STUB_PI_THINKING / STUB_PI_STATE_MODEL  catalogs (JSON)
  *   STUB_PI_STEP_MS    delay between streamed events (default 3)
+ *   STUB_PI_PREFILL_MS delay between the assistant message_start and first output (default 0)
  *   STUB_PI_HOLD_MS    safety timeout for HOLD runs (default 30000)
  */
 
@@ -48,6 +49,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const STEP_MS = Number.isInteger(Number(process.env.STUB_PI_STEP_MS)) && process.env.STUB_PI_STEP_MS !== undefined
   ? Number(process.env.STUB_PI_STEP_MS)
   : 3;
+const PREFILL_MS = Number.isInteger(Number(process.env.STUB_PI_PREFILL_MS)) && process.env.STUB_PI_PREFILL_MS !== undefined
+  ? Number(process.env.STUB_PI_PREFILL_MS)
+  : 0;
 const HOLD_MS = Number.isInteger(Number(process.env.STUB_PI_HOLD_MS)) && process.env.STUB_PI_HOLD_MS !== undefined
   ? Number(process.env.STUB_PI_HOLD_MS)
   : 30_000;
@@ -293,6 +297,9 @@ async function defaultRun(userMessageRecord) {
     timestamp: Date.now(),
   };
   emit({ type: 'message_start', message: { role: 'assistant', content: [], provider: firstAssistant.provider, model: firstAssistant.model, stopReason: 'pending', timestamp: Date.now() } });
+  // The provider stream started (Sent); a long prefill delays the first output (Read).
+  await sleep(PREFILL_MS);
+  if (state.abortRequested) return finishAborted();
   emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
   await sleep(STEP_MS);
   emit({ type: 'message_update', usage: {}, assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Thinking...' } });

@@ -329,4 +329,84 @@ class ThinkingUiTest {
         rule.onNodeWithTag("picker-option-high").assertExists()
         rule.onNodeWithTag("thinking-chip").assertDoesNotExist()
     }
+
+    @Test
+    fun unseenModelLevelsRenderFaithfullyAndCatalogRefreshReplacesThem() {
+        fun nova(levels: List<ThinkingOption>, default: String?) = ModelOption(
+            id = "nova-9b-preview",
+            label = "Nova 9B Preview",
+            supportsThinking = true,
+            thinking = levels,
+            defaultThinking = default,
+        )
+        val eco = ThinkingOption("eco", "Eco")
+        val balanced = ThinkingOption("balanced", "Balanced")
+        val turbo = ThinkingOption("turbo", "Turbo Max")
+        val quantum = ModelOption(
+            id = "quantum-1",
+            label = "Quantum 1",
+            supportsThinking = true,
+            thinking = emptyList(),
+        )
+        val holder = mutableStateOf(
+            state(
+                models = listOf(nova(listOf(eco, balanced, turbo), "balanced"), quantum),
+                thinking = listOf(ThinkingOption("legacy", "Legacy")),
+                sessionModel = "nova-9b-preview",
+                sessionThinking = "balanced",
+            ),
+        )
+        rule.setContent {
+            AgentLanTheme(themeMode = ThemeMode.LIGHT) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ChatContent(state = holder.value, actions = ChatActions())
+                    ThinkingPickerSheet(
+                        state = holder.value,
+                        enabled = true,
+                        onSelect = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Model: Nova 9B Preview").assertExists()
+        rule.onNodeWithText("Thinking: Balanced").assertExists()
+        rule.onNodeWithTag("picker-option-eco").assertExists()
+        rule.onNodeWithTag("picker-option-balanced").assertExists()
+        rule.onNodeWithTag("picker-option-turbo").assertExists()
+        // The top-level legacy list and other models' levels are never used.
+        rule.onNodeWithTag("picker-option-legacy").assertDoesNotExist()
+
+        // A catalog refresh replaces the model's level list; a stale selection
+        // resolves within the new list (its default), without another model's data.
+        holder.value = state(
+            models = listOf(nova(listOf(eco, turbo), "eco"), quantum),
+            thinking = listOf(eco, turbo),
+            sessionModel = "nova-9b-preview",
+            sessionThinking = "balanced",
+        )
+        rule.waitForIdle()
+        rule.onNodeWithText("Thinking: Eco").assertExists()
+        rule.onNodeWithText("Thinking: Balanced").assertDoesNotExist()
+        rule.onNodeWithTag("picker-option-eco").assertExists()
+        rule.onNodeWithTag("picker-option-turbo").assertExists()
+        rule.onNodeWithTag("picker-option-balanced").assertDoesNotExist()
+
+        // The host-confirmed session update adopts the refreshed selection.
+        holder.value = holder.value.copy(
+            session = holder.value.session?.copy(thinking = "turbo"),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithText("Thinking: Turbo Max").assertExists()
+
+        // Switching to a model with no levels hides the chip and the sheet.
+        holder.value = holder.value.copy(
+            session = holder.value.session?.copy(model = "quantum-1", thinking = null),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("thinking-chip").assertDoesNotExist()
+        rule.onNodeWithTag("picker-option-eco").assertDoesNotExist()
+        rule.onNodeWithText("Thinking").assertDoesNotExist()
+    }
 }

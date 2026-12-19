@@ -667,6 +667,7 @@ test('Pi: sessions.open + live events, delivery ticks, normalized items and aler
   assert.equal(userItem.role, 'user');
   assert.equal(userItem.kind, 'message');
   assert.equal(userItem.text, 'Hello live');
+  assert.deepEqual(userItem.turn, { startedAt: runStarted.startedAt, status: 'running' });
 
   // Normalized assistant/thinking/tool items reach done state with growing text.
   const itemEvents = a.client.allMessages().filter((message) => ['assistant', 'thinking', 'tool'].includes(message.type) && message.sessionId === sessionId);
@@ -717,6 +718,11 @@ test('Pi: sessions.open + live events, delivery ticks, normalized items and aler
   assert.ok(reopened.transcript.items.some((item) => item.role === 'assistant' && item.kind === 'message' && item.text === 'Done.'));
   assert.ok(reopened.transcript.items.some((item) => item.kind === 'tool' && item.tool?.name === 'bash'));
   assert.equal(reopened.activeRun, null);
+  assert.deepEqual(reopened.transcript.items.find((item) => item.id === prompted.userItemId).turn, {
+    startedAt: runStarted.startedAt,
+    endedAt: finished.endedAt,
+    status: 'finished',
+  });
 
   // Alert watcher: terminal run + session summary only, no item/delivery events.
   const alertRun = await waitForEvent(watcher.client, (message) => message.type === 'run' && message.status === 'finished' && message.runId === prompted.runId);

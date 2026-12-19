@@ -6,6 +6,7 @@ import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Attachment
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.DeliveryEvent
 import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.ErrorEvent
@@ -104,8 +105,8 @@ class ChatControllerTest {
         capabilities: dev.agentlan.mobile.proto.Capabilities = TestCapabilities.full,
         models: List<ModelOption> = listOf(ModelOption("m1", "Model One"), ModelOption("m2", "Model Two")),
         thinking: List<ThinkingOption> = listOf(ThinkingOption("low", "Low"), ThinkingOption("high", "High")),
-        defaultModel: String = "m1",
-        defaultThinking: String = "low",
+        defaultModel: String? = "m1",
+        defaultThinking: String? = "low",
     ) = HelloMessage(
         protocol = 1,
         harness = "dsh",
@@ -293,6 +294,60 @@ class ChatControllerTest {
         controller.updateComposerText("typed by user")
         controller.loadCached()
         assertEquals("typed by user", controller.state.value.composer.text)
+    }
+
+    @Test
+    fun reconnectKeepsTheStrongestTickWhenHistoryOmitsDelivery() = runBlocking {
+        // DSH keeps delivery for the host process; Pi/history from before a
+        // restart omits it. The client keeps the strongest tick state it has
+        // seen and advances it when live delivery events resume.
+        cache.saveTranscript(
+            CachedTranscript(
+                connectionId = "c1",
+                sessionId = "s1",
+                session = session(title = "Reconnect chat"),
+                items = listOf(
+                    userItem(id = "u1", delivery = DeliveryState(sentAt = 10)),
+                    assistantItem(id = "a1"),
+                ),
+                savedAt = 4,
+            ),
+        )
+        val controller = controller()
+        controller.updateRuntime(hello(TestCapabilities.piLike), TestCapabilities.piLike)
+        controller.setConnection(ChatConnectionUi.Offline("Host restarting"))
+        controller.loadCached()
+
+        val open = SessionOpen(
+            session = session(title = "Reconnect chat"),
+            transcript = Transcript(
+                items = listOf(
+                    userItem(id = "u1", createdAt = 10, delivery = null),
+                    assistantItem(id = "a1", createdAt = 20),
+                ),
+            ),
+        )
+        respondWith("sessions.open" to { openOk(open) })
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.open()
+
+        var state = controller.state.value
+        // History without a delivery block must not erase the cached tick.
+        assertEquals(DeliveryState(sentAt = 10), state.deliveries["u1"])
+        assertEquals(
+            DeliveryTickState.SENT,
+            deliveryTickState(effectiveDelivery(state.items.first { it.id == "u1" }, state.deliveries)),
+        )
+
+        // Live delivery events after reconnect advance the same state.
+        controller.onHostEvent(DeliveryEvent("s1", "u1", "r1", "read", 20, null))
+        state = controller.state.value
+        assertEquals(
+            DeliveryTickState.READ,
+            deliveryTickState(effectiveDelivery(state.items.first { it.id == "u1" }, state.deliveries)),
+        )
+        // The persisted cache carries the strongest state for the next offline open.
+        assertEquals(20L, cache.loadTranscript("c1", "s1")!!.items.first { it.id == "u1" }.delivery!!.readAt)
     }
 
     @Test
@@ -1137,6 +1192,53 @@ class ChatControllerTest {
     }
 
     @Test
+    fun runEventsRecordExactTimingForWorkDetailsWithoutFabricatingStarts() = runBlocking {
+        val controller = controller()
+        online(controller)
+
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1_000))
+        assertEquals(RunTiming(startedAt = 1_000, endedAt = null), controller.state.value.runTimings["r1"])
+        controller.onHostEvent(RunEvent("s1", "r1", "finished", endedAt = 6_500))
+        assertEquals(RunTiming(startedAt = 1_000, endedAt = 6_500), controller.state.value.runTimings["r1"])
+
+        controller.onHostEvent(RunEvent("s1", "r2", "started", startedAt = 2_000))
+        controller.onHostEvent(RunEvent("s1", "r2", "stopped", endedAt = 3_000))
+        assertEquals(RunTiming(2_000, 3_000), controller.state.value.runTimings["r2"])
+
+        controller.onHostEvent(RunEvent("s1", "r3", "started", startedAt = 4_000))
+        controller.onHostEvent(RunEvent("s1", "r3", "error", error = RunError("bad-request", "Boom"), endedAt = 5_000))
+        assertEquals(RunTiming(4_000, 5_000), controller.state.value.runTimings["r3"])
+        assertEquals("error", controller.state.value.runOutcomes["r3"])
+
+        // A missing host start keeps startedAt null even though activeRun uses
+        // now() as a UI fallback; Work details must not turn that into a duration.
+        controller.onHostEvent(RunEvent("s1", "r4", "started"))
+        assertEquals(RunTiming(startedAt = null, endedAt = null), controller.state.value.runTimings["r4"])
+        assertTrue(controller.state.value.activeRun!!.startedAt > 0L)
+        controller.onHostEvent(RunEvent("s1", "r4", "finished", endedAt = 9_000))
+        assertEquals(RunTiming(startedAt = null, endedAt = 9_000), controller.state.value.runTimings["r4"])
+
+        // A reconnect snapshot supplies activeRun.startedAt; the terminal end
+        // completes the real range for a live turn that never saw run started.
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(items = emptyList()),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r5", 100),
+                    ),
+                )
+            },
+        )
+        controller.open()
+        assertEquals("r5", controller.state.value.activeRun?.runId)
+        controller.onHostEvent(RunEvent("s1", "r5", "finished", endedAt = 600))
+        assertEquals(RunTiming(startedAt = 100, endedAt = 600), controller.state.value.runTimings["r5"])
+    }
+
+    @Test
     fun acceptedPromptAndRetryIncrementThePromptSubmitCounterOnlyOnSuccess() = runBlocking {
         val controller = controller()
         online(controller)
@@ -1187,6 +1289,7 @@ class ChatControllerTest {
         controller.open()
         assertTrue(controller.state.value.items.any { it.kind == "thinking" })
         assertTrue("history groups use the member lifecycle, not run outcomes", controller.state.value.runOutcomes.isEmpty())
+        assertTrue("history timing comes from item.turn, not live run timing", controller.state.value.runTimings.isEmpty())
         assertEquals(0, controller.state.value.promptSubmitCount)
     }
 
@@ -1247,6 +1350,192 @@ class ChatControllerTest {
             """{"sessions":[${summaries.joinToString(",") { ProtocolJson.encodeToString(SessionSummary.serializer(), it) }}]}""",
         ),
     )
+
+    @Test
+    fun catalogEventFullyReplacesModelsLevelsDefaultsAndCapabilities() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        assertEquals(listOf("low", "high"), controller.state.value.thinkingOptions.map { it.id })
+
+        val nova = ModelOption(
+            id = "nova-9b-preview",
+            label = "Nova 9B Preview",
+            supportsThinking = true,
+            thinking = listOf(
+                ThinkingOption("eco", "Eco"),
+                ThinkingOption("balanced", "Balanced"),
+                ThinkingOption("turbo", "Turbo Max"),
+            ),
+            defaultThinking = "balanced",
+        )
+        val quantum = ModelOption(
+            id = "quantum-1",
+            label = "Quantum 1",
+            supportsThinking = true,
+            thinking = emptyList(),
+        )
+        val catalog = CatalogEvent(
+            models = listOf(nova, quantum),
+            thinking = listOf(ThinkingOption("eco", "Eco"), ThinkingOption("turbo", "Turbo Max")),
+            defaultModel = "nova-9b-preview",
+            defaultThinking = "eco",
+            capabilities = TestCapabilities.full.copy(thinkingPicker = true, deliveryTicks = true),
+        )
+        controller.onHostEvent(catalog)
+
+        val replaced = controller.state.value
+        assertEquals(listOf("nova-9b-preview", "quantum-1"), replaced.models.map { it.id })
+        assertEquals(listOf("eco", "turbo"), replaced.thinking.map { it.id })
+        assertEquals("nova-9b-preview", replaced.defaultModel)
+        assertEquals("eco", replaced.defaultThinking)
+        assertTrue(replaced.capabilities.deliveryTicks)
+        assertTrue(replaced.capabilities.thinkingPicker)
+
+        // The host follows a catalog change with the updated session summary.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "nova-9b-preview", thinking = "balanced")))
+        val novaState = controller.state.value
+        assertEquals(listOf("eco", "balanced", "turbo"), novaState.thinkingOptions.map { it.id })
+        assertEquals("balanced", novaState.currentThinkingId)
+        assertEquals("Balanced", novaState.currentThinkingLabel)
+        assertTrue(novaState.showThinkingPicker)
+
+        // A refreshed catalog can drop levels; stale session thinking resolves
+        // within the model's new list (its new default), never another model.
+        val refreshedNova = nova.copy(
+            thinking = listOf(ThinkingOption("eco", "Eco"), ThinkingOption("turbo", "Turbo Max")),
+            defaultThinking = "eco",
+        )
+        controller.onHostEvent(
+            CatalogEvent(
+                models = listOf(refreshedNova, quantum),
+                thinking = listOf(ThinkingOption("eco", "Eco"), ThinkingOption("turbo", "Turbo Max")),
+                defaultModel = "nova-9b-preview",
+                defaultThinking = "eco",
+                capabilities = TestCapabilities.full.copy(thinkingPicker = true),
+            ),
+        )
+        val afterRefresh = controller.state.value
+        assertEquals(listOf("eco", "turbo"), afterRefresh.thinkingOptions.map { it.id })
+        assertEquals("eco", afterRefresh.currentThinkingId)
+        assertEquals("Eco", afterRefresh.currentThinkingLabel)
+        assertFalse(afterRefresh.capabilities.deliveryTicks)
+
+        // The host confirms the resolved pair; a model with no levels hides the picker.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "nova-9b-preview", thinking = "turbo")))
+        assertEquals("turbo", controller.state.value.currentThinkingId)
+        assertEquals("Turbo Max", controller.state.value.currentThinkingLabel)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "quantum-1", thinking = null)))
+        val noLevels = controller.state.value
+        assertEquals("quantum-1", noLevels.currentModelId)
+        assertEquals(emptyList<ThinkingOption>(), noLevels.thinkingOptions)
+        assertNull(noLevels.currentThinkingId)
+        assertEquals("Thinking", noLevels.currentThinkingLabel)
+        assertFalse(noLevels.showThinkingPicker)
+
+        // A refreshed capability set hides the picker even for a model with levels.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "nova-9b-preview", thinking = "eco")))
+        assertTrue(controller.state.value.showThinkingPicker)
+        controller.onHostEvent(
+            CatalogEvent(
+                models = listOf(refreshedNova, quantum),
+                thinking = listOf(ThinkingOption("eco", "Eco"), ThinkingOption("turbo", "Turbo Max")),
+                defaultModel = "nova-9b-preview",
+                defaultThinking = "eco",
+                capabilities = TestCapabilities.full.copy(thinkingPicker = false, modelPicker = true),
+            ),
+        )
+        assertFalse(controller.state.value.capabilities.thinkingPicker)
+        assertFalse(controller.state.value.showThinkingPicker)
+        assertTrue(controller.state.value.showModelPicker)
+    }
+
+    @Test
+    fun refreshedHelloFullyReplacesCatalogAndClearsOmittedDefaults() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        assertEquals("m1", controller.state.value.defaultModel)
+        assertEquals("low", controller.state.value.defaultThinking)
+
+        val refreshed = hello(
+            capabilities = TestCapabilities.full.copy(
+                thinkingPicker = true,
+                deliveryTicks = true,
+                editMessage = false,
+                retryMessage = false,
+            ),
+            models = listOf(
+                ModelOption(
+                    id = "unseen-llm-7",
+                    label = "Unseen LLM 7",
+                    supportsThinking = true,
+                    thinking = listOf(ThinkingOption("fast", "Fast"), ThinkingOption("deep", "Deep")),
+                    defaultThinking = "deep",
+                ),
+            ),
+            thinking = listOf(ThinkingOption("fast", "Fast"), ThinkingOption("deep", "Deep")),
+            defaultModel = null,
+            defaultThinking = null,
+        )
+        controller.updateRuntime(refreshed, refreshed.capabilities)
+
+        val replaced = controller.state.value
+        assertEquals(listOf("unseen-llm-7"), replaced.models.map { it.id })
+        assertEquals(listOf("fast", "deep"), replaced.thinking.map { it.id })
+        assertNull(replaced.defaultModel)
+        assertNull(replaced.defaultThinking)
+        assertTrue(replaced.capabilities.deliveryTicks)
+        assertFalse(replaced.capabilities.editMessage)
+
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "unseen-llm-7", thinking = "deep")))
+        val resolved = controller.state.value
+        assertEquals(listOf("fast", "deep"), resolved.thinkingOptions.map { it.id })
+        assertEquals("deep", resolved.currentThinkingId)
+        assertEquals("Deep", resolved.currentThinkingLabel)
+
+        // Going offline/connecting with a null hello keeps the refreshed catalog.
+        controller.updateRuntime(null, dev.agentlan.mobile.proto.Capabilities())
+        assertEquals(listOf("unseen-llm-7"), controller.state.value.models.map { it.id })
+        assertEquals(listOf("fast", "deep"), controller.state.value.thinking.map { it.id })
+        assertEquals("deep", controller.state.value.currentThinkingId)
+        assertTrue(controller.state.value.capabilities.deliveryTicks)
+    }
+
+    @Test
+    fun catalogRefreshClearsFailedFallbackSuppressionAndReconcilesWithinTheModel() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = null)) },
+            "session.setThinking" to { HostResult.Err("bad-request", "Unknown thinking level for this model: medium") },
+        )
+        assertNull(controller.setModel("m2"))
+        assertTrue(controller.state.value.thinkingSelectionSuppressed)
+
+        // A catalog refresh that advertises the selected model's levels reconciles
+        // the chip again; resolution stays inside m2's own list.
+        val refreshedM2 = modelPlus().copy(
+            thinking = listOf(ThinkingOption("medium", "Balanced"), ThinkingOption("high", "High")),
+            defaultThinking = "medium",
+        )
+        controller.onHostEvent(
+            CatalogEvent(
+                models = listOf(modelFlash(), refreshedM2, modelChat()),
+                thinking = topThinking(),
+                defaultModel = "m1",
+                defaultThinking = "low",
+                capabilities = TestCapabilities.full,
+            ),
+        )
+        val state = controller.state.value
+        assertFalse(state.thinkingSelectionSuppressed)
+        assertTrue(state.showThinkingPicker)
+        assertEquals(listOf("medium", "high"), state.thinkingOptions.map { it.id })
+        assertEquals("medium", state.currentThinkingId)
+        assertEquals("Balanced", state.currentThinkingLabel)
+    }
 
     @Test
     fun setModelAdoptsTheHostSummaryAndSkipsSetThinkingWhenTheReturnedLevelIsValid() = runBlocking {

@@ -41,6 +41,7 @@ import {
   TranscriptState,
   maxEventSeq,
   openTurnFromEvents,
+  userItemIdForEvent,
   userItemIdForRequest,
   mapTurnEndReason,
 } from './transcript.js';
@@ -48,6 +49,59 @@ import {
 export const DEFAULT_LIST_LIMIT = 100;
 export const DEFAULT_SEARCH_LIMIT = 20;
 export const MAX_PENDING_UPLOADS = 64;
+/** Upper bound for a DSH catalog refresh before falling back to the cached catalog. */
+const CATALOG_REFRESH_TIMEOUT_MS = 6000;
+/** Coalesce bursts of DSH catalog-change events into one refresh. */
+const CATALOG_REFRESH_DEBOUNCE_MS = 25;
+
+function withTimeout(promise, ms, message = 'The DSH model catalog refresh timed out.') {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Chunk markers that carry no model output; every other assistant chunk marks output start. */
+const NON_OUTPUT_CHUNK_TYPES = new Set(['usage', 'finish']);
+
+/** True for a model-output stream chunk (reasoning, tool call or answer text). */
+function isEngineOutputChunk(chunk) {
+  return isPlainObject(chunk) && typeof chunk.type === 'string' && !NON_OUTPUT_CHUNK_TYPES.has(chunk.type);
+}
+
+/** True for a durable DSH user message created by a person (not injected context or a reply). */
+function isUserPromptEvent(event) {
+  const message = event?.data;
+  return isPlainObject(message) && message.role === 'user' && message.source?.kind === 'user';
+}
+
+/**
+ * True when a durable DSH event proves assistant output began without relying
+ * on transient assistant-stream frames. Used as the read-tick fallback.
+ */
+function isDurableOutputEvent(event) {
+  if (!isPlainObject(event)) return false;
+  if (event.type === 'assistant/message') {
+    const content = event.data?.message?.content;
+    return (
+      Array.isArray(content) &&
+      content.some(
+        (block) =>
+          isPlainObject(block) && (block.type === 'text' || block.type === 'reasoning' || block.type === 'tool-call'),
+      )
+    );
+  }
+  if (event.type === 'tool/call') return true;
+  if (event.type === 'assistant/attempt') {
+    const stream = event.data?.stream;
+    return Array.isArray(stream) && stream.length > 0;
+  }
+  return false;
+}
 
 function createDeferred() {
   let resolveFn;
@@ -217,7 +271,10 @@ export class DshAdapter {
     this.roots = this.config.roots;
     this.host = null;
     this.capabilities = null;
+    this.available = {};
     this.catalog = buildCatalogPresentation(null);
+    this.catalogRefreshQueue = Promise.resolve();
+    this.catalogRefreshTimer = null;
     this.started = false;
     this.subscription = null;
     this.pairingHandler = null;
@@ -226,6 +283,9 @@ export class DshAdapter {
     this.transcripts = new Map();
     this.runs = new Map();
     this.turnRuns = new Map();
+    // Delivery state that survives a reconnect/session reopen inside this host
+    // process: sessionId -> Map(userItemId -> delivery block).
+    this.deliveries = new Map();
     this.lastSeq = new Map();
     this.uploads = new Map();
     this.queues = new Map();
@@ -255,6 +315,7 @@ export class DshAdapter {
       getSessionSummary: (sessionId) => this.getSessionSummary(sessionId),
       saveUpload: (input) => this.saveUpload(input),
       handleHttp: (req, res, url, ctx) => this.handleHttp(req, res, url, ctx),
+      refreshCatalog: (options) => this.refreshCatalog(options),
     };
   }
 
@@ -270,6 +331,7 @@ export class DshAdapter {
     this.catalog = buildCatalogPresentation(rawCatalog);
     const available = { ...(this.services.available ?? {}) };
     if (typeof this.services.subscribeInteractions !== 'function') available.interactions = false;
+    this.available = available;
     this.capabilities = computeDshCapabilities({
       available,
       capabilities: this.config.capabilities,
@@ -281,6 +343,7 @@ export class DshAdapter {
         onSessionEvent: (sessionId, event) => this.handleIncomingEvent(sessionId, event),
         onAssistantStream: (sessionId, frame) => this.handleIncomingFrame(sessionId, frame),
         onAgentStatus: (sessionId, running) => this.handleIncomingStatus(sessionId, running),
+        onCatalogChanged: () => this.scheduleCatalogRefresh(),
         onError: (error, context) => this.handleIncomingError(error, context),
       });
     }
@@ -308,6 +371,102 @@ export class DshAdapter {
     };
   }
 
+  // ------------------------------------------------------------ catalogs --
+
+  /**
+   * Refresh the model/thinking catalog from the same DSH runtime source the
+   * DSH picker uses (`sessionController.modelCatalog`). The current catalog is
+   * kept when the runtime call fails or times out.
+   *
+   * @param {{ context?: string, broadcast?: boolean, refreshSessions?: boolean }} [options]
+   * @returns {Promise<boolean>} true when the host catalog changed
+   */
+  refreshCatalog({ context = 'manual', broadcast = true, refreshSessions = true } = {}) {
+    if (typeof this.services.modelCatalog !== 'function') return Promise.resolve(false);
+    const run = () => this.performCatalogRefresh({ context, broadcast, refreshSessions });
+    this.catalogRefreshQueue = this.catalogRefreshQueue.then(run, run);
+    return this.catalogRefreshQueue;
+  }
+
+  async performCatalogRefresh({ context, broadcast, refreshSessions }) {
+    let rawCatalog;
+    try {
+      rawCatalog = await withTimeout(this.services.modelCatalog(), CATALOG_REFRESH_TIMEOUT_MS);
+    } catch (error) {
+      this.logger.warn('DSH model catalog refresh failed', {
+        context,
+        message: error?.message ?? String(error),
+      });
+      return false;
+    }
+    this.catalog = buildCatalogPresentation(rawCatalog);
+    this.capabilities = computeDshCapabilities({
+      available: this.available,
+      capabilities: this.config.capabilities,
+      models: this.catalog.models,
+      thinking: this.catalog.thinking,
+    });
+    const description = this.describe();
+    if (this.host && typeof this.host.applyCatalog === 'function') {
+      const result = this.host.applyCatalog(
+        { ...description, capabilities: this.capabilities },
+        { broadcast },
+      );
+      const changed = result?.changed === true;
+      if (changed && refreshSessions && typeof this.host.broadcastSession === 'function') {
+        // A catalog change can make stored thinking levels invalid for the
+        // selected model; republish every session summary we already loaded so
+        // open clients see the refreshed valid pair after the catalog event.
+        for (const [sessionId, info] of [...this.infoCache]) {
+          const summary = this.summaryFromInfo(info);
+          if (summary) this.host.broadcastSession(sessionId, 'updated', summary);
+        }
+      }
+      return changed;
+    }
+    return false;
+  }
+
+  /**
+   * DSH recorded a session model/thinking selection (from AgentLAN, the DSH
+   * desktop or another client). Refresh the runtime catalog, then publish the
+   * session summary so every open client sees the new valid model/thinking
+   * pair and the levels currently available for the selected model.
+   */
+  async handleModelSelection(sessionId, selection) {
+    if (
+      isPlainObject(selection) &&
+      typeof selection.provider === 'string' &&
+      typeof selection.model === 'string'
+    ) {
+      const info = this.infoCache.get(sessionId);
+      if (info) {
+        info.selectedModel = {
+          provider: selection.provider,
+          model: selection.model,
+          ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort.length > 0
+            ? { reasoningEffort: selection.reasoningEffort }
+            : {}),
+        };
+      }
+    }
+    await this.refreshCatalog({ context: 'model-selection' });
+    const summary = await this.refreshSummary(sessionId);
+    if (summary && this.host && typeof this.host.broadcastSession === 'function') {
+      this.host.broadcastSession(sessionId, 'updated', summary);
+    }
+  }
+
+  /** Coalesce DSH catalog-change events into one background refresh. */
+  scheduleCatalogRefresh() {
+    if (this.catalogRefreshTimer !== null) return;
+    this.catalogRefreshTimer = setTimeout(() => {
+      this.catalogRefreshTimer = null;
+      this.enqueue('_catalog', () => this.refreshCatalog({ context: 'dsh-event' }));
+    }, CATALOG_REFRESH_DEBOUNCE_MS);
+    this.catalogRefreshTimer.unref?.();
+  }
+
   /** Attach the shared host server used for publishing events. */
   attachHost(host) {
     this.host = host;
@@ -320,6 +479,10 @@ export class DshAdapter {
 
   /** Stop live subscriptions, cancel pending interactions and drop queued work. */
   async stop() {
+    if (this.catalogRefreshTimer !== null) {
+      clearTimeout(this.catalogRefreshTimer);
+      this.catalogRefreshTimer = null;
+    }
     if (this.interactionSubscription) {
       try {
         this.interactionSubscription();
@@ -358,6 +521,125 @@ export class DshAdapter {
     } catch (publishError) {
       this.logger.warn('DSH error publish failed', { message: publishError?.message ?? String(publishError) });
     }
+  }
+
+  // ------------------------------------------------------ delivery ticks --
+
+  /** True when the host advertises delivery ticks and must publish them. */
+  deliveryEnabled() {
+    return this.capabilities?.deliveryTicks === true;
+  }
+
+  /** Build run bookkeeping shared by AgentLAN prompts and desktop-started turns. */
+  createRun({ runId, turn, startedAt, userItemId }) {
+    return {
+      runId,
+      turn,
+      startedAt,
+      ...(typeof userItemId === 'string' && userItemId.length > 0 ? { userItemId } : {}),
+      delivery: {},
+      delivered: new Set(),
+      // attemptId -> { turn, step }, from assistant-stream start frames, so
+      // chunk frames (which carry only attemptId) resolve to this run's turn.
+      attempts: new Map(),
+    };
+  }
+
+  /** Compact delivery block for the transcript item; undefined when no tick yet. */
+  deliveryBlockFor(run) {
+    const delivery = run?.delivery ?? {};
+    const block = {};
+    if (delivery.sentAt !== undefined) block.sentAt = delivery.sentAt;
+    if (delivery.readAt !== undefined) block.readAt = delivery.readAt;
+    if (delivery.failedAt !== undefined) block.failedAt = delivery.failedAt;
+    if (delivery.error !== undefined) block.error = delivery.error;
+    return Object.keys(block).length > 0 ? block : undefined;
+  }
+
+  /** Per-session map from user item id to the strongest known delivery block. */
+  sessionDeliveries(sessionId) {
+    let map = this.deliveries.get(sessionId);
+    if (!map) {
+      map = new Map();
+      this.deliveries.set(sessionId, map);
+    }
+    return map;
+  }
+
+  /** Refresh the user item's delivery block in the transcript and reopen map. */
+  syncRunDelivery(sessionId, run) {
+    if (!run?.userItemId) return;
+    const block = this.deliveryBlockFor(run);
+    if (!block) return;
+    this.sessionDeliveries(sessionId).set(run.userItemId, { ...block });
+    const state = this.transcripts.get(sessionId);
+    if (state) state.setDelivery(run.userItemId, block);
+  }
+
+  /** Publish each observed phase once, in sent -> read -> failed order. */
+  flushRunDelivery(sessionId, run) {
+    if (!this.deliveryEnabled() || !run?.userItemId) return;
+    const delivery = run.delivery ?? {};
+    const publishPhase = (phase, at, error) => {
+      if (at === undefined || run.delivered.has(phase)) return;
+      run.delivered.add(phase);
+      const payload = { type: 'delivery', itemId: run.userItemId, runId: run.runId, phase, at };
+      if (phase === 'failed' && typeof error === 'string' && error.length > 0) payload.error = error;
+      this.publish(sessionId, payload);
+    };
+    publishPhase('sent', delivery.sentAt);
+    publishPhase('read', delivery.readAt);
+    publishPhase('failed', delivery.failedAt, delivery.error);
+  }
+
+  /**
+   * Cloud `sent`: DSH just issued the engine request (assistant-stream start).
+   * Prompt submission and turn start are not used: they can include
+   * preparation before the engine request.
+   */
+  recordSent(sessionId, run, at = this.now()) {
+    if (!this.deliveryEnabled() || !run || run.delivery.sentAt !== undefined) return false;
+    run.delivery.sentAt = at;
+    this.syncRunDelivery(sessionId, run);
+    this.flushRunDelivery(sessionId, run);
+    return true;
+  }
+
+  /**
+   * Cloud `read`: the first model output chunk (or durable output) arrived,
+   * approximating the cloud prefill boundary. Emits sent first when absent.
+   */
+  recordRead(sessionId, run, at = this.now()) {
+    if (!this.deliveryEnabled() || !run) return false;
+    if (run.delivery.readAt !== undefined || run.delivery.failedAt !== undefined) return false;
+    if (run.delivery.sentAt === undefined) run.delivery.sentAt = at;
+    run.delivery.readAt = at;
+    this.syncRunDelivery(sessionId, run);
+    this.flushRunDelivery(sessionId, run);
+    return true;
+  }
+
+  /** `failed` only while the item is still at sent/none: never downgrade a read item. */
+  recordFailed(sessionId, run, message, at = this.now()) {
+    if (!this.deliveryEnabled() || !run) return false;
+    if (run.delivery.readAt !== undefined || run.delivery.failedAt !== undefined) return false;
+    run.delivery.failedAt = at;
+    if (typeof message === 'string' && message.length > 0) run.delivery.error = message;
+    this.syncRunDelivery(sessionId, run);
+    this.flushRunDelivery(sessionId, run);
+    return true;
+  }
+
+  /** Bind a run to the durable user item for its prompt, then flush pending ticks. */
+  bindRunUserItem(sessionId, itemId) {
+    const run = this.runs.get(sessionId);
+    if (!run || typeof itemId !== 'string' || itemId.length === 0) return;
+    if (run.userItemId !== itemId) {
+      if (run.userItemId !== undefined) this.deliveries.get(sessionId)?.delete(run.userItemId);
+      run.userItemId = itemId;
+    }
+    this.syncRunDelivery(sessionId, run);
+    this.flushRunDelivery(sessionId, run);
   }
 
   // -------------------------------------------------------------- live pipe --
@@ -419,12 +701,29 @@ export class DshAdapter {
       }
       return;
     }
+    if (event.type === 'model/selection') {
+      await this.handleModelSelection(sessionId, event.data);
+      return;
+    }
     if (event.type === 'user/message') {
       const reply = parseQuestionReply(event.data);
       if (reply) {
         await this.handleQuestionReplyEvent(sessionId, reply);
         return;
       }
+      // A person's prompt: ingest the transcript item, then bind the active
+      // run to its deterministic item id so delivery ticks target that item.
+      const prompt = isUserPromptEvent(event);
+      const events = state ? state.ingestDurable(event, { live: true }) : [];
+      if (prompt) {
+        const run = this.runs.get(sessionId);
+        if (run) {
+          const itemId = (state ? state.findUserItemIdForRun(run.runId) : undefined) ?? userItemIdForEvent(event);
+          this.bindRunUserItem(sessionId, itemId);
+        }
+      }
+      for (const outgoing of events) this.publish(sessionId, outgoing);
+      return;
     }
     if (event.type === 'turn/start') {
       if (state) state.ingestDurable(event, { live: true });
@@ -437,6 +736,10 @@ export class DshAdapter {
       await this.handleTurnEnd(sessionId, event);
       return;
     }
+    // Durable assistant output is the read-tick fallback when no stream chunk
+    // was observed. It is recorded before the item events are published.
+    const run = this.runs.get(sessionId);
+    if (run && isDurableOutputEvent(event)) this.recordRead(sessionId, run);
     if (state) {
       const events = state.ingestDurable(event, { live: true });
       for (const outgoing of events) this.publish(sessionId, outgoing);
@@ -444,6 +747,23 @@ export class DshAdapter {
   }
 
   async processStreamFrame(sessionId, frame) {
+    // Delivery ticks track the engine request/response even when no client has
+    // the session open; item events still need a transcript state.
+    if (isPlainObject(frame)) {
+      const run = this.runs.get(sessionId);
+      if (run) {
+        const attemptId =
+          typeof frame.attemptId === 'string' || typeof frame.attemptId === 'number' ? String(frame.attemptId) : undefined;
+        if (frame.type === 'start') {
+          if (attemptId) run.attempts.set(attemptId, { turn: frame.turn, step: frame.step });
+          if (Number.isFinite(frame.turn) && run.turn === frame.turn) this.recordSent(sessionId, run);
+        } else if (frame.type === 'chunk' && isEngineOutputChunk(frame.chunk)) {
+          const attempt = attemptId ? run.attempts.get(attemptId) : undefined;
+          const turn = attempt?.turn ?? frame.turn;
+          if (Number.isFinite(turn) && run.turn === turn) this.recordRead(sessionId, run);
+        }
+      }
+    }
     const state = this.transcripts.get(sessionId);
     if (!state) return;
     const events = state.handleStreamFrame(frame);
@@ -461,11 +781,11 @@ export class DshAdapter {
       }
       return;
     }
-    const run = {
+    const run = this.createRun({
       runId: `run_turn_${turn}`,
       turn,
       startedAt: typeof event.time === 'number' ? event.time : this.now(),
-    };
+    });
     this.runs.set(sessionId, run);
     this.rememberTurn(sessionId, turn, run.runId);
     const summary = await this.refreshSummary(sessionId);
@@ -484,8 +804,13 @@ export class DshAdapter {
     const run = this.runs.get(sessionId);
     if (run && run.turn !== null && run.turn !== undefined && run.turn !== turn) return;
     const runId = run?.runId ?? this.lookupRunId(sessionId, turn);
-    this.runs.delete(sessionId);
     const mapped = mapTurnEndReason(data.reason);
+    // A failed run that never reached output gets a failed tick; a read item
+    // is never downgraded, and a stopped run keeps the tick state it had.
+    if (run && mapped.status === 'error') {
+      this.recordFailed(sessionId, run, mapped.error?.message, this.now());
+    }
+    this.runs.delete(sessionId);
     const summary = await this.refreshSummary(sessionId);
     this.publish(sessionId, {
       type: 'run',
@@ -526,6 +851,13 @@ export class DshAdapter {
   }
 
   async getInfo(sessionId) {
+    // The list command remembers every session row it returned. Opening a chat,
+    // sending a prompt or changing model/thinking should not pay for another full
+    // session list through services.getSession(); the live session events keep
+    // the remembered title/running/model selection current. Only a miss (for
+    // example a deep link opened before the list arrived) asks DSH directly.
+    const cached = this.infoCache.get(sessionId);
+    if (cached) return cached;
     const info = await this.services.getSession(sessionId);
     const normalized = normalizeInfoRow(info);
     if (normalized) {
@@ -679,6 +1011,7 @@ export class DshAdapter {
       throw new HostError('workspace-invalid', 'That folder is outside the allowed workspace roots.');
     }
 
+    await this.refreshCatalog({ context: 'sessions.create' });
     let selection = null;
     if (params.model !== undefined || params.thinking !== undefined) {
       const modelId = params.model ?? this.catalog.defaultModel;
@@ -755,11 +1088,11 @@ export class DshAdapter {
 
     const openTurn = openTurnFromEvents(events);
     if (openTurn && !this.runs.has(sessionId)) {
-      const run = {
+      const run = this.createRun({
         runId: `run_turn_${openTurn.turn}`,
         turn: openTurn.turn,
         startedAt: openTurn.startedAt ?? this.now(),
-      };
+      });
       this.runs.set(sessionId, run);
       this.rememberTurn(sessionId, openTurn.turn, run.runId);
     }
@@ -770,7 +1103,21 @@ export class DshAdapter {
     });
     this.transcripts.set(sessionId, state);
 
+    // Restore the strongest delivery state this host process still tracks:
+    // reconnect reopens are rebuilt from the durable log, which has no ticks.
+    const deliveryMap = this.deliveries.get(sessionId);
+    if (deliveryMap && this.deliveryEnabled()) {
+      for (const [itemId, block] of deliveryMap) state.setDelivery(itemId, block);
+    }
     const run = this.runs.get(sessionId);
+    if (run) {
+      if (run.userItemId === undefined) {
+        const itemId = state.findUserItemIdForRun(run.runId);
+        if (itemId) run.userItemId = itemId;
+      }
+      this.syncRunDelivery(sessionId, run);
+      this.flushRunDelivery(sessionId, run);
+    }
     return {
       session: this.summaryFromInfo(info),
       transcript: { items: state.snapshot() },
@@ -838,7 +1185,12 @@ export class DshAdapter {
     if (running) throw new HostError('busy', 'The chat is already working.');
 
     const requestId = `req_${randomBytes(12).toString('base64url')}`;
-    const run = { runId: `run_${requestId}`, turn: null, startedAt: this.now() };
+    const run = this.createRun({
+      runId: `run_${requestId}`,
+      turn: null,
+      startedAt: this.now(),
+      userItemId: userItemIdForRequest(requestId),
+    });
     this.runs.set(sessionId, run);
     try {
       await this.services.prompt(sessionId, { requestId, content });
@@ -875,6 +1227,7 @@ export class DshAdapter {
     const sessionId = params.sessionId;
     const info = await this.getInfo(sessionId);
     if (!info) throw new HostError('not-found', 'Chat not found.');
+    await this.refreshCatalog({ context: 'session.setModel' });
     const modelInfo = this.catalog.modelMap.get(params.model);
     if (!modelInfo) throw new HostError('bad-request', `Unknown model: ${params.model}`);
     const currentThinking =
@@ -914,6 +1267,7 @@ export class DshAdapter {
     const sessionId = params.sessionId;
     const info = await this.getInfo(sessionId);
     if (!info) throw new HostError('not-found', 'Chat not found.');
+    await this.refreshCatalog({ context: 'session.setThinking' });
     let selection = info.selectedModel;
     if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') {
       if (!this.catalog.defaultSelection) throw new HostError('bad-request', 'Select a model first.');

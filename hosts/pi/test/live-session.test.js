@@ -152,8 +152,10 @@ test('busy rejection, alert snapshots and idempotent stop', async () => {
   }
 });
 
-test('delivery ticks: Sent at provider stream start, Read at first output, none while loading', async () => {
-  const t = await startTestPiHost({ stubEnv: { STUB_PI_LOAD_MS: '160', STUB_PI_STEP_MS: '3' } });
+test('delivery ticks: Sent at provider stream start after loading, Read at first output after prefill', async () => {
+  const t = await startTestPiHost({
+    stubEnv: { STUB_PI_LOAD_MS: '250', STUB_PI_PREFILL_MS: '400', STUB_PI_STEP_MS: '3' },
+  });
   try {
     const created = await t.host.sessionsCreate({ workspaceId: t.env.workspace, title: 'Ticks' });
     const sessionId = created.session.id;
@@ -164,14 +166,25 @@ test('delivery ticks: Sent at provider stream start, Read at first output, none 
     const before = collector.messages.length;
     const prompt = await collector.client.request('session.prompt', { sessionId, text: 'Tick test' });
 
-    // While the stub "loads the model" no delivery event may appear.
-    await sleep(70);
+    // While the stub "loads the model" no delivery event and no output may appear:
+    // the prompt has reached the host, the run started, but the engine stream has not.
+    await sleep(80);
     const early = collector.messages.slice(before);
     assert.equal(early.some((message) => message.type === 'delivery'), false);
+    assert.equal(early.some((message) => ['thinking', 'assistant', 'tool'].includes(message.type)), false);
     assert.equal(early.some((message) => message.type === 'run' && message.status === 'started'), true);
     assert.equal(early.some((message) => message.type === 'transcript'), true);
 
+    // Sent arrives when the provider stream starts (after loading). During the
+    // long prefill only Sent exists: Read waits for the first output event.
     const sent = await collector.client.waitFor((message) => message.type === 'delivery' && message.phase === 'sent', 3000);
+    assert.equal(sent.itemId, prompt.userItemId);
+    assert.equal(collector.messages.some((message) => message.type === 'delivery' && message.phase === 'read'), false);
+    assert.equal(collector.messages.some((message) => ['thinking', 'assistant', 'tool'].includes(message.type)), false);
+    await sleep(90);
+    assert.equal(collector.messages.some((message) => message.type === 'delivery' && message.phase === 'read'), false);
+    assert.equal(collector.messages.some((message) => ['thinking', 'assistant', 'tool'].includes(message.type)), false);
+
     const read = await collector.client.waitFor((message) => message.type === 'delivery' && message.phase === 'read', 3000);
     assert.equal(sent.itemId, prompt.userItemId);
     assert.equal(read.itemId, prompt.userItemId);
@@ -398,5 +411,70 @@ test('idle children stop, resume with --session, and restored transcripts invent
   } finally {
     await firstHost.host.stop().catch(() => {});
     await env.cleanup();
+  }
+});
+
+test('work-details turn timing is exact live and survives reopen/reconnect', async () => {
+  const t = await startTestPiHost({ stubEnv: { STUB_PI_LOAD_MS: '5', STUB_PI_STEP_MS: '1' } });
+  try {
+    const created = await t.host.sessionsCreate({ workspaceId: t.env.workspace, title: 'Timing' });
+    const sessionId = created.session.id;
+    const cookie = (await t.login()).cookie;
+    const collector = await t.connectCollector(cookie);
+    await collector.client.waitFor((message) => message.type === 'hello');
+    await collector.client.request('sessions.open', { sessionId });
+
+    const prompt = await collector.client.request('session.prompt', { sessionId, text: 'Time this run' });
+    const runStarted = await collector.client.waitFor(
+      (message) => message.type === 'run' && message.runId === prompt.runId && message.status === 'started',
+      3000,
+    );
+    const transcript = await collector.client.waitFor(
+      (message) => message.type === 'transcript' && message.items.some((item) => item.id === prompt.userItemId),
+      3000,
+    );
+    const liveUser = transcript.items.find((item) => item.id === prompt.userItemId);
+    assert.deepEqual(liveUser.turn, { startedAt: runStarted.startedAt, status: 'running' });
+    assert.equal('endedAt' in liveUser.turn, false);
+
+    const finished = await collector.client.waitFor(
+      (message) => message.type === 'run' && message.runId === prompt.runId && message.status === 'finished',
+      5000,
+    );
+    assert.ok(finished.endedAt >= runStarted.startedAt);
+    const opened = await collector.client.request('sessions.open', { sessionId });
+    const userItem = opened.transcript.items.find((item) => item.id === prompt.userItemId);
+    assert.deepEqual(userItem.turn, {
+      startedAt: runStarted.startedAt,
+      endedAt: finished.endedAt,
+      status: 'finished',
+    });
+
+    // A fresh connection sees identical history timing after reconnect.
+    const second = await t.connectCollector(cookie);
+    await second.client.waitFor((message) => message.type === 'hello');
+    const openedAgain = await second.client.request('sessions.open', { sessionId });
+    assert.deepEqual(openedAgain.transcript.items.find((item) => item.id === prompt.userItemId).turn, userItem.turn);
+    await second.client.close();
+
+    // A failed run carries real start/end and error status, not a fake duration.
+    const failing = await collector.client.request('session.prompt', { sessionId, text: 'TRIGGER_ERROR timing' });
+    const failStarted = await collector.client.waitFor(
+      (message) => message.type === 'run' && message.runId === failing.runId && message.status === 'started',
+      3000,
+    );
+    const failFinished = await collector.client.waitFor(
+      (message) => message.type === 'run' && message.runId === failing.runId && message.status === 'error',
+      5000,
+    );
+    const afterFail = await collector.client.request('sessions.open', { sessionId });
+    assert.deepEqual(afterFail.transcript.items.find((item) => item.id === failing.userItemId).turn, {
+      startedAt: failStarted.startedAt,
+      endedAt: failFinished.endedAt,
+      status: 'error',
+    });
+    await collector.client.close();
+  } finally {
+    await t.cleanup();
   }
 });

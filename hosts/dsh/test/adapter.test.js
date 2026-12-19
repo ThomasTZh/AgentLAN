@@ -108,7 +108,7 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
     stop: true,
     interactions: true,
     alerts: true,
-    deliveryTicks: false,
+    deliveryTicks: true,
     liveFollow: true,
   });
   assert.ok(!JSON.stringify(hello).includes(server.pin));
@@ -160,6 +160,43 @@ test('sessions.list sorts by activity, applies filters and paginates', async (t)
   const badCursor = await client.sendCommand('sessions.list', { cursor: 'not-a-cursor' });
   assert.equal(badCursor.type, 'error');
   assert.equal(badCursor.code, 'bad-request');
+});
+
+test('sessions.open reuses the session info remembered by sessions.list (no second full list)', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  // DSH's fixture getSession() is implemented through listSessions(): every
+  // uncached getInfo would increase this count and cost a full list in a real
+  // deployment (the live 100-session host takes ~1.5 s per list).
+  const listed = await client.request('sessions.list', { filter: 'all' });
+  assert.ok(listed.sessions.length >= 2);
+  const callsAfterList = server.fixture.calls.listSessions;
+
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.session.id, 's1');
+  assert.equal(opened.session.title, 'First chat');
+  assert.equal(
+    server.fixture.calls.listSessions,
+    callsAfterList,
+    'sessions.open must use the cached session info from sessions.list',
+  );
+
+  // A cache miss still asks DSH (deep links/open before the list arrived, as
+  // covered by the other open tests) and an unknown session fails not-found
+  // instead of using stale info.
+  const missing = await client.sendCommand('sessions.open', { sessionId: 'nope' });
+  assert.equal(missing.type, 'error');
+  assert.equal(missing.code, 'not-found');
+
+  // Pin/archive/model changes made through the adapter update the remembered
+  // info, so the next open sees the new state without another list.
+  await client.request('sessions.pin', { sessionId: 's1', pinned: true });
+  const beforePinnedOpen = server.fixture.calls.listSessions;
+  const pinnedOpen = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(pinnedOpen.session.pinned, true);
+  assert.equal(server.fixture.calls.listSessions, beforePinnedOpen, 'pin kept the remembered info current');
 });
 
 test('sessions.search merges title matches and DSH content hits', async (t) => {
@@ -950,4 +987,687 @@ test('logs never contain the PIN, cookie or upload bytes; pairing output is sepa
   assert.match(allLogs, /login failed/);
   // The pairing block is printed separately and is the only place the PIN appears.
   assert.ok(pairingText.includes(server.pin));
+});
+
+test('delivery ticks: Sent when the DSH engine request starts, Read at the first output (cloud approximation)', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client, hello } = await openClient(server, t);
+  assert.equal(hello.capabilities.deliveryTicks, true);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  const prompted = await client.request('session.prompt', { sessionId: 's1', text: 'Cloud tick' });
+  const requestId = prompted.runId.slice('run_'.length);
+  assert.equal(prompted.userItemId, `user_${requestId}`);
+  await client.waitFor((message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'started');
+
+  // Prompt accepted and the turn started, but the engine request has not been
+  // issued yet. DSH exposes no prefill boundary, so no tick may appear here.
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: requestId, text: 'Cloud tick' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === prompted.userItemId));
+  await sleep(40);
+  assert.equal(client.allMessages().some((message) => message.type === 'delivery'), false);
+
+  // Sent: DSH starts the assistant stream attempt (the engine request).
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_cloud_1', revision: 1, turn: 1, step: 1 });
+  const sent = await client.waitFor((message) => message.type === 'delivery' && message.phase === 'sent');
+  assert.equal(sent.itemId, prompted.userItemId);
+  assert.equal(sent.runId, prompted.runId);
+  assert.equal(typeof sent.at, 'number');
+
+  // Between the request start and the first chunk (cloud prefill) only Sent
+  // exists, and no assistant/thinking/tool item has started.
+  await sleep(40);
+  assert.equal(client.allMessages().some((message) => message.type === 'delivery' && message.phase === 'read'), false);
+  assert.equal(client.allMessages().some((message) => ['assistant', 'thinking', 'tool'].includes(message.type)), false);
+
+  // Read: the first model output (thinking) begins; the tick precedes the item.
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_cloud_1',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Think' },
+  });
+  const read = await client.waitFor((message) => message.type === 'delivery' && message.phase === 'read');
+  const thinking = await client.waitFor((message) => message.type === 'thinking');
+  assert.equal(read.itemId, prompted.userItemId);
+  assert.equal(read.runId, prompted.runId);
+  assert.equal(typeof read.at, 'number');
+  assert.ok(read.at >= sent.at);
+  let messages = client.allMessages();
+  assert.ok(messages.indexOf(sent) < messages.indexOf(read));
+  assert.ok(messages.indexOf(read) < messages.indexOf(thinking), 'Read precedes the first output item event');
+
+  // A second step/attempt in the same run adds no duplicate ticks.
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_cloud_2', revision: 1, turn: 1, step: 2 });
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_cloud_2',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'text-delta', index: 0, text: 'Answer' },
+  });
+  server.fixture.emitStream('s1', {
+    type: 'end',
+    attemptId: 'att_cloud_2',
+    revision: 1,
+    index: 1,
+    outcome: { kind: 'committed', eventType: 'assistant/message', seq: 99 },
+  });
+  server.fixture.appendAssistant('s1', { turn: 1, step: 1, text: 'Answer', reasoning: 'Think' });
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'finished');
+
+  let deliveries = client.allMessages().filter((message) => message.type === 'delivery' && message.runId === prompted.runId);
+  assert.deepEqual(deliveries.map((event) => event.phase), ['sent', 'read']);
+
+  // Reconnect/reopen keeps the delivery block this host process tracked.
+  const reopened = await client.request('sessions.open', { sessionId: 's1' });
+  const userItem = reopened.transcript.items.find((item) => item.id === prompted.userItemId);
+  assert.deepEqual(userItem.delivery, { sentAt: sent.at, readAt: read.at });
+
+  // A later run gets its own ticks on its own user item.
+  const second = await client.request('session.prompt', { sessionId: 's1', text: 'Second cloud tick' });
+  const secondRequestId = second.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === second.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 2, rpcId: secondRequestId, text: 'Second cloud tick' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === second.userItemId));
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_cloud_3', revision: 1, turn: 2, step: 1 });
+  const secondSent = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'sent' && message.runId === second.runId,
+  );
+  assert.equal(secondSent.itemId, second.userItemId);
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_cloud_3',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'text-delta', index: 0, text: 'Second answer' },
+  });
+  const secondRead = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'read' && message.runId === second.runId,
+  );
+  assert.equal(secondRead.itemId, second.userItemId);
+  server.fixture.endTurn('s1', { turn: 2, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === second.runId && message.status === 'finished');
+  deliveries = client.allMessages().filter((message) => message.type === 'delivery' && message.runId === second.runId);
+  assert.deepEqual(deliveries.map((event) => event.phase), ['sent', 'read']);
+  const reopenedAgain = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(
+    reopenedAgain.transcript.items.find((item) => item.id === second.userItemId).delivery,
+    { sentAt: secondSent.at, readAt: secondRead.at },
+  );
+});
+
+test('delivery ticks cover a desktop-started DSH turn bound to its durable user item', async (t) => {
+  const fixture = await createDshFixture();
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: 'req_desktop', text: 'Desktop prompt' });
+  const runStarted = await client.waitFor((message) => message.type === 'run' && message.status === 'started');
+  assert.equal(runStarted.runId, 'run_turn_1');
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === 'user_req_desktop'));
+
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_desktop', revision: 1, turn: 1, step: 1 });
+  const sent = await client.waitFor((message) => message.type === 'delivery' && message.phase === 'sent');
+  assert.equal(sent.itemId, 'user_req_desktop');
+  assert.equal(sent.runId, 'run_turn_1');
+
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_desktop',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'text-delta', index: 0, text: 'Desktop answer' },
+  });
+  const read = await client.waitFor((message) => message.type === 'delivery' && message.phase === 'read');
+  assert.equal(read.itemId, 'user_req_desktop');
+  assert.equal(read.runId, 'run_turn_1');
+  const assistant = await client.waitFor((message) => message.type === 'assistant');
+  assert.equal(assistant.itemId, 'asst_1_1');
+  const messages = client.allMessages();
+  assert.ok(messages.indexOf(sent) < messages.indexOf(read));
+  assert.ok(messages.indexOf(read) < messages.indexOf(assistant));
+
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === 'run_turn_1' && message.status === 'finished');
+  const reopened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(
+    reopened.transcript.items.find((item) => item.id === 'user_req_desktop').delivery,
+    { sentAt: sent.at, readAt: read.at },
+  );
+});
+
+test('DSH delivery fallback from durable output, failed ticks, and no downgrade after Read', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  // Fallback: durable assistant output without observed stream frames marks
+  // sent + read together before the assistant item event.
+  const fallback = await client.request('session.prompt', { sessionId: 's1', text: 'Fallback tick' });
+  const fallbackRequestId = fallback.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === fallback.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: fallbackRequestId, text: 'Fallback tick' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === fallback.userItemId));
+  server.fixture.appendAssistant('s1', { turn: 1, step: 1, text: 'Durable answer' });
+  const fallbackSent = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'sent' && message.runId === fallback.runId,
+  );
+  const fallbackRead = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'read' && message.runId === fallback.runId,
+  );
+  const fallbackAssistant = await client.waitFor((message) => message.type === 'assistant' && message.done === true);
+  assert.equal(fallbackSent.itemId, fallback.userItemId);
+  assert.equal(fallbackRead.itemId, fallback.userItemId);
+  assert.equal(fallbackAssistant.item.text, 'Durable answer');
+  let messages = client.allMessages();
+  assert.ok(messages.indexOf(fallbackSent) < messages.indexOf(fallbackRead));
+  assert.ok(messages.indexOf(fallbackRead) < messages.indexOf(fallbackAssistant));
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === fallback.runId && message.status === 'finished');
+  assert.deepEqual(
+    client.allMessages().filter((message) => message.type === 'delivery' && message.runId === fallback.runId).map((event) => event.phase),
+    ['sent', 'read'],
+  );
+
+  // Failure before Read: sent then failed, with the run's error message.
+  const failing = await client.request('session.prompt', { sessionId: 's1', text: 'Fail before read' });
+  const failingRequestId = failing.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === failing.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 2, rpcId: failingRequestId, text: 'Fail before read' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === failing.userItemId));
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_fail', revision: 1, turn: 2, step: 1 });
+  const failingSent = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'sent' && message.runId === failing.runId,
+  );
+  server.fixture.endTurn('s1', { turn: 2, reason: { kind: 'error', error: { message: 'Provider failed.' } } });
+  const failed = await client.waitFor(
+    (message) => message.type === 'delivery' && message.phase === 'failed' && message.runId === failing.runId,
+  );
+  const failedRun = await client.waitFor((message) => message.type === 'run' && message.runId === failing.runId && message.status === 'error');
+  assert.equal(failed.itemId, failing.userItemId);
+  assert.equal(failed.error, 'Provider failed.');
+  assert.ok(failed.at >= failingSent.at);
+  messages = client.allMessages();
+  assert.ok(messages.indexOf(failed) < messages.indexOf(failedRun), 'failed tick precedes the terminal run event');
+  assert.deepEqual(
+    client.allMessages().filter((message) => message.type === 'delivery' && message.runId === failing.runId).map((event) => event.phase),
+    ['sent', 'failed'],
+  );
+  const afterFail = await client.request('sessions.open', { sessionId: 's1' });
+  const failedItem = afterFail.transcript.items.find((item) => item.id === failing.userItemId);
+  assert.equal(failedItem.delivery.sentAt, failingSent.at);
+  assert.equal(failedItem.delivery.failedAt, failed.at);
+  assert.equal(failedItem.delivery.error, 'Provider failed.');
+  assert.equal(failedItem.delivery.readAt, undefined);
+
+  // Failure after Read never downgrades the tick: no failed delivery follows.
+  const readThenFail = await client.request('session.prompt', { sessionId: 's1', text: 'Read then fail' });
+  const readThenFailRequestId = readThenFail.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === readThenFail.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 3, rpcId: readThenFailRequestId, text: 'Read then fail' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === readThenFail.userItemId));
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_rf', revision: 1, turn: 3, step: 1 });
+  await client.waitFor((message) => message.type === 'delivery' && message.phase === 'sent' && message.runId === readThenFail.runId);
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_rf',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking' },
+  });
+  await client.waitFor((message) => message.type === 'delivery' && message.phase === 'read' && message.runId === readThenFail.runId);
+  server.fixture.endTurn('s1', { turn: 3, reason: { kind: 'error', error: { message: 'Failed after output.' } } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === readThenFail.runId && message.status === 'error');
+  await sleep(30);
+  assert.deepEqual(
+    client.allMessages().filter((message) => message.type === 'delivery' && message.runId === readThenFail.runId).map((event) => event.phase),
+    ['sent', 'read'],
+  );
+  const afterReadFail = await client.request('sessions.open', { sessionId: 's1' });
+  const readItem = afterReadFail.transcript.items.find((item) => item.id === readThenFail.userItemId);
+  assert.equal(readItem.delivery.readAt !== undefined, true);
+  assert.equal(readItem.delivery.failedAt, undefined);
+});
+
+test('DSH delivery ticks are gated by the deliveryTicks capability', async (t) => {
+  const server = await startDshTestHost({ config: { capabilities: { deliveryTicks: false } } });
+  t.after(() => server.close());
+  const { client, hello } = await openClient(server, t);
+  assert.equal(hello.capabilities.deliveryTicks, false);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  const prompted = await client.request('session.prompt', { sessionId: 's1', text: 'No ticks please' });
+  const requestId = prompted.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: requestId, text: 'No ticks please' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === prompted.userItemId));
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_off', revision: 1, turn: 1, step: 1 });
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_off',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking' },
+  });
+  server.fixture.appendAssistant('s1', { turn: 1, step: 1, text: 'Answer' });
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'finished');
+  await sleep(30);
+  assert.equal(client.allMessages().some((message) => message.type === 'delivery'), false);
+  const reopened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(reopened.transcript.items.find((item) => item.id === prompted.userItemId).delivery, undefined);
+});
+
+test('DSH delivery state is tracked for reconnect before any client opens the session', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  // No sessions.open yet: events are not delivered, but the host still tracks
+  // the run's ticks and the durable user item id.
+  const prompted = await client.request('session.prompt', { sessionId: 's1', text: 'Background ticks' });
+  const requestId = prompted.runId.slice('run_'.length);
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: requestId, text: 'Background ticks' });
+  server.fixture.emitStream('s1', { type: 'start', attemptId: 'att_bg', revision: 1, turn: 1, step: 1 });
+  server.fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_bg',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'text-delta', index: 0, text: 'Background answer' },
+  });
+  server.fixture.appendAssistant('s1', { turn: 1, step: 1, text: 'Background answer' });
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+
+  let userItem;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const opened = await client.request('sessions.open', { sessionId: 's1' });
+    userItem = opened.transcript.items.find((item) => item.id === prompted.userItemId);
+    if (userItem?.delivery?.readAt !== undefined) break;
+    await sleep(10);
+  }
+  assert.ok(userItem, 'the user item appears in the opened transcript');
+  assert.equal(typeof userItem.delivery?.sentAt, 'number');
+  assert.equal(typeof userItem.delivery?.readAt, 'number');
+  assert.ok(userItem.delivery.readAt >= userItem.delivery.sentAt);
+});
+
+function realisticThinkingCatalog() {
+  return {
+    default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+    groups: [
+      {
+        id: 'deepseek-official',
+        name: 'DeepSeek',
+        models: [
+          {
+            id: 'deepseek-flash',
+            name: 'DeepSeek Flash',
+            reasoning: {
+              efforts: [
+                { id: 'off', name: 'Off' },
+                { id: 'low', name: 'Low' },
+                { id: 'high', name: 'High' },
+                { id: 'max', name: 'Max' },
+              ],
+              defaultEffort: 'low',
+            },
+          },
+          { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+        ],
+      },
+      {
+        id: 'acme-cloud',
+        name: 'Acme Cloud',
+        models: [
+          {
+            id: 'unseen-1',
+            name: 'Unseen One',
+            reasoning: {
+              efforts: [
+                { id: 'turbo', name: 'Turbo' },
+                { id: 'zen', name: 'Zen' },
+                { id: 'quantum', name: 'Quantum' },
+              ],
+              defaultEffort: 'zen',
+            },
+          },
+          { id: 'silent', name: 'Silent Model' },
+        ],
+      },
+    ],
+  };
+}
+
+test('DSH catalog mirrors per-model runtime levels, including unseen models with novel level lists', async (t) => {
+  const fixture = await createDshFixture();
+  fixture.setModelCatalog(realisticThinkingCatalog());
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client, hello } = await openClient(server, t);
+  const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
+  const unseenId = encodeDshModelId('acme-cloud', 'unseen-1');
+  const silentId = encodeDshModelId('acme-cloud', 'silent');
+
+  const flash = hello.models.find((model) => model.id === flashId);
+  assert.deepEqual(flash.thinking, [
+    { id: 'off', label: 'Off' },
+    { id: 'low', label: 'Low' },
+    { id: 'high', label: 'High' },
+    { id: 'max', label: 'Max' },
+  ]);
+  assert.equal(flash.defaultThinking, 'low');
+  assert.equal(flash.supportsThinking, true);
+
+  const unseen = hello.models.find((model) => model.id === unseenId);
+  assert.deepEqual(unseen.thinking.map((level) => [level.id, level.label]), [
+    ['turbo', 'Turbo'],
+    ['zen', 'Zen'],
+    ['quantum', 'Quantum'],
+  ]);
+  assert.equal(unseen.defaultThinking, 'zen');
+
+  const silent = hello.models.find((model) => model.id === silentId);
+  assert.deepEqual(silent.thinking, []);
+  assert.equal(silent.supportsThinking, false);
+  assert.equal(silent.defaultThinking, undefined);
+
+  // Top-level union remains the deduplicated model-order list for old clients.
+  assert.deepEqual(hello.thinking.map((level) => [level.id, level.label]), [
+    ['off', 'Off'],
+    ['low', 'Low'],
+    ['high', 'High'],
+    ['max', 'Max'],
+    ['turbo', 'Turbo'],
+    ['zen', 'Zen'],
+    ['quantum', 'Quantum'],
+  ]);
+  assert.equal(hello.defaultModel, flashId);
+  assert.equal(hello.defaultThinking, 'low');
+
+  // A wholly unseen model drives its own validated thinking pair.
+  const switched = await client.request('session.setModel', { sessionId: 's1', model: unseenId });
+  assert.equal(switched.session.model, unseenId);
+  assert.equal(switched.session.thinking, 'zen');
+  assert.equal(server.fixture.calls.selectModel.at(-1).reasoningEffort, 'zen');
+  const chosen = await client.request('session.setThinking', { sessionId: 's1', thinking: 'quantum' });
+  assert.equal(chosen.session.thinking, 'quantum');
+  const foreign = await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'high' });
+  assert.equal(foreign.code, 'bad-request');
+  assert.match(foreign.message, /Unknown thinking level for this model: high/);
+
+  // A model with no runtime reasoning advertises no levels and clears thinking.
+  const noLevels = await client.request('session.setModel', { sessionId: 's1', model: silentId });
+  assert.equal(noLevels.session.model, silentId);
+  assert.equal(noLevels.session.thinking, undefined);
+  assert.equal(server.fixture.calls.selectModel.at(-1).reasoningEffort, undefined);
+  const noLevelThinking = await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'low' });
+  assert.equal(noLevelThinking.code, 'bad-request');
+  assert.match(noLevelThinking.message, /Unknown thinking level for this model: low/);
+});
+
+test('DSH host refreshes its catalog before /info and hello when providers arrive after startup', async (t) => {
+  const fixture = await createDshFixture();
+  fixture.setModelCatalog({
+    default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+    groups: [],
+  });
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+
+  // Startup saw no provider models: picker capabilities start false.
+  let info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.status, 200);
+  assert.equal(info.body.capabilities.modelPicker, false);
+  assert.equal(info.body.capabilities.thinkingPicker, false);
+
+  // Providers become available without a live event the host observed.
+  fixture.setModelCatalog(realisticThinkingCatalog());
+  info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.body.capabilities.modelPicker, true);
+  assert.equal(info.body.capabilities.thinkingPicker, true);
+
+  const { hello } = await openClient(server, t);
+  assert.equal(hello.capabilities.modelPicker, true);
+  const flash = hello.models.find((model) => model.id === encodeDshModelId('deepseek-official', 'deepseek-flash'));
+  assert.deepEqual(flash.thinking.map((level) => [level.id, level.label]), [
+    ['off', 'Off'],
+    ['low', 'Low'],
+    ['high', 'High'],
+    ['max', 'Max'],
+  ]);
+});
+
+test('DSH catalog change events broadcast a catalog event and refresh open session summaries', async (t) => {
+  const fixture = await createDshFixture();
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  // Start at medium on the default fixture catalog (low/medium/high).
+  const before = await client.request('session.setThinking', { sessionId: 's1', thinking: 'medium' });
+  assert.equal(before.session.thinking, 'medium');
+  await client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.thinking === 'medium',
+  );
+
+  // Runtime catalog changes: flash becomes Off/Low/High/Max and a new provider
+  // with a novel level list appears. The DSH catalog-change event notifies the host.
+  fixture.setModelCatalog(realisticThinkingCatalog());
+  fixture.emitCatalogChanged();
+  const catalogEvent = await client.waitFor((message) => message.type === 'catalog', 2000);
+  const flash = catalogEvent.models.find((model) => model.id === encodeDshModelId('deepseek-official', 'deepseek-flash'));
+  assert.deepEqual(flash.thinking.map((level) => [level.id, level.label]), [
+    ['off', 'Off'],
+    ['low', 'Low'],
+    ['high', 'High'],
+    ['max', 'Max'],
+  ]);
+  const unseen = catalogEvent.models.find((model) => model.id === encodeDshModelId('acme-cloud', 'unseen-1'));
+  assert.deepEqual(unseen.thinking.map((level) => [level.id, level.label]), [
+    ['turbo', 'Turbo'],
+    ['zen', 'Zen'],
+    ['quantum', 'Quantum'],
+  ]);
+  assert.equal(catalogEvent.capabilities.modelPicker, true);
+  assert.equal(catalogEvent.capabilities.thinkingPicker, true);
+  assert.equal('sessionId' in catalogEvent, false);
+
+  // The open session's stale medium level resolves to flash's valid default.
+  const updated = await client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.model === encodeDshModelId('deepseek-official', 'deepseek-flash') &&
+      message.session.thinking === 'low',
+    2000,
+  );
+  assert.equal(updated.session.thinking, 'low');
+  const listed = await client.request('sessions.list', {});
+  assert.equal(listed.sessions.find((session) => session.id === 's1').thinking, 'low');
+});
+
+test('DSH model selection from another client publishes an updated session summary to open chats', async (t) => {
+  const fixture = await createDshFixture();
+  fixture.setModelCatalog(realisticThinkingCatalog());
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const a = await openClient(server, t);
+  const b = await openClient(server, t);
+  await a.client.request('sessions.open', { sessionId: 's1' });
+  await b.client.request('sessions.open', { sessionId: 's1' });
+
+  const unseenId = encodeDshModelId('acme-cloud', 'unseen-1');
+  const switched = await a.client.request('session.setModel', { sessionId: 's1', model: unseenId });
+  assert.equal(switched.session.model, unseenId);
+  assert.equal(switched.session.thinking, 'zen');
+  const updated = await b.client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.model === unseenId,
+    2000,
+  );
+  assert.equal(updated.session.thinking, 'zen');
+});
+
+test('DSH model commands refresh the runtime catalog even when no catalog-change event was observed', async (t) => {
+  const fixture = await createDshFixture();
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  const next = fixture.getModelCatalog();
+  next.groups.push({
+    id: 'acme-cloud',
+    name: 'Acme Cloud',
+    models: [
+      {
+        id: 'unseen-1',
+        name: 'Unseen One',
+        reasoning: {
+          efforts: [
+            { id: 'turbo', name: 'Turbo' },
+            { id: 'zen', name: 'Zen' },
+            { id: 'quantum', name: 'Quantum' },
+          ],
+          defaultEffort: 'zen',
+        },
+      },
+    ],
+  });
+  fixture.setModelCatalog(next);
+  // No fixture.emitCatalogChanged(): the command itself must refresh before validation.
+  const unseenId = encodeDshModelId('acme-cloud', 'unseen-1');
+  const switched = await client.request('session.setModel', { sessionId: 's1', model: unseenId });
+  assert.equal(switched.session.model, unseenId);
+  assert.equal(switched.session.thinking, 'zen');
+  const catalogEvent = await client.waitFor((message) => message.type === 'catalog', 2000);
+  assert.ok(catalogEvent.models.some((model) => model.id === unseenId));
+  const created = await client.request('sessions.create', {
+    workspaceId: server.fixture.projectA,
+    model: unseenId,
+    thinking: 'quantum',
+  });
+  assert.equal(created.session.model, unseenId);
+  assert.equal(created.session.thinking, 'quantum');
+});
+
+test('work-details turn timing is exact live and on reconnect for completed, failed and stopped turns', async (t) => {
+  const fixture = await createDshFixture();
+  seedHistory(fixture, 's1', { turn: 1, rpcId: 'req_seed', text: 'Seed prompt', reply: 'Seed reply', reasoning: 'Seed think' });
+  const seedEvents = fixture.sessions.get('s1').events;
+  const seedStart = seedEvents.find((event) => event.type === 'turn/start').time;
+  const seedEnd = seedEvents.find((event) => event.type === 'turn/end').time;
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const second = await openClient(server, t);
+
+  // History/reconnect timing comes from the durable turn boundaries, identically
+  // for every connection that opens the session.
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  const seedUser = opened.transcript.items.find((item) => item.role === 'user');
+  assert.deepEqual(seedUser.turn, { startedAt: seedStart, endedAt: seedEnd, status: 'finished' });
+  const openedAgain = await second.client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(openedAgain.transcript.items.find((item) => item.role === 'user').turn, seedUser.turn);
+
+  // Live prompt: the user item starts with the host turn start, not prompt acceptance.
+  const prompted = await client.request('session.prompt', { sessionId: 's1', text: 'Time this turn' });
+  const requestId = prompted.runId.slice('run_'.length);
+  const runStarted = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'started',
+  );
+  assert.equal(typeof runStarted.startedAt, 'number');
+  fixture.beginTurn('s1', { turn: 2, rpcId: requestId, text: 'Time this turn' });
+  const transcript = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === prompted.userItemId),
+  );
+  const liveUser = transcript.items.find((item) => item.id === prompted.userItemId);
+  const liveTurnStart = fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/start').at(-1);
+  assert.deepEqual(liveUser.turn, { startedAt: liveTurnStart.time, status: 'running' });
+  assert.equal('endedAt' in liveUser.turn, false);
+
+  // Work items stream while the turn is live, then the terminal run event
+  // carries the exact turn end that a live client uses for the duration.
+  fixture.emitStream('s1', { type: 'start', attemptId: 'att_timing', revision: 1, turn: 2, step: 1 });
+  fixture.emitStream('s1', {
+    type: 'chunk',
+    attemptId: 'att_timing',
+    revision: 1,
+    index: 0,
+    chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking about timing' },
+  });
+  const thinking = await client.waitFor((message) => message.type === 'thinking');
+  assert.equal(thinking.runId, prompted.runId);
+  fixture.endTurn('s1', { turn: 2, reason: { kind: 'completed' } });
+  const finished = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === prompted.runId && message.status === 'finished',
+  );
+  const liveTurnEnd = fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/end').at(-1);
+  assert.equal(finished.endedAt, liveTurnEnd.time);
+
+  // A client that connects only after the turn ended (reconnect/reopen) reads the same timing.
+  const late = await openClient(server, t);
+  const reopened = await late.client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(reopened.transcript.items.find((item) => item.id === prompted.userItemId).turn, {
+    startedAt: liveTurnStart.time,
+    endedAt: finished.endedAt,
+    status: 'finished',
+  });
+
+  // Error turn: the host records terminal error status and real end time.
+  const failing = await client.request('session.prompt', { sessionId: 's1', text: 'Fail this turn' });
+  const failingRequestId = failing.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === failing.runId && message.status === 'started');
+  fixture.beginTurn('s1', { turn: 3, rpcId: failingRequestId, text: 'Fail this turn' });
+  const failingStart = fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/start').at(-1);
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === failing.userItemId));
+  fixture.endTurn('s1', { turn: 3, reason: { kind: 'error', error: { message: 'Provider failed.' } } });
+  const failed = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === failing.runId && message.status === 'error',
+  );
+  const afterError = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(afterError.transcript.items.find((item) => item.id === failing.userItemId).turn, {
+    startedAt: failingStart.time,
+    endedAt: failed.endedAt,
+    status: 'error',
+  });
+
+  // Stopped turn: terminal stopped status, no fabricated duration.
+  const stoppedPrompt = await client.request('session.prompt', { sessionId: 's1', text: 'Stop this turn' });
+  const stoppedRequestId = stoppedPrompt.runId.slice('run_'.length);
+  await client.waitFor(
+    (message) => message.type === 'run' && message.runId === stoppedPrompt.runId && message.status === 'started',
+  );
+  fixture.beginTurn('s1', { turn: 4, rpcId: stoppedRequestId, text: 'Stop this turn' });
+  const stoppedStart = fixture.sessions.get('s1').events.filter((event) => event.type === 'turn/start').at(-1);
+  await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === stoppedPrompt.userItemId),
+  );
+  fixture.endTurn('s1', { turn: 4, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+  const stopped = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === stoppedPrompt.runId && message.status === 'stopped',
+  );
+  const afterStop = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(afterStop.transcript.items.find((item) => item.id === stoppedPrompt.userItemId).turn, {
+    startedAt: stoppedStart.time,
+    endedAt: stopped.endedAt,
+    status: 'stopped',
+  });
 });

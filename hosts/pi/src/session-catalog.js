@@ -185,18 +185,43 @@ export async function parseSessionFile(filePath, { includeTranscript = false, ma
   let messageCount = 0;
 
   if (includeTranscript) {
+    // Persisted entry timestamps bound each user prompt's turn: a user message
+    // opens a turn and the latest assistant message's persisted timestamp ends
+    // it. Turns without an assistant completion keep no invented timing.
+    const turns = [];
+    let currentTurn = null;
     for (const entry of branch) {
       if (entry.type !== 'message' || !entry.message || typeof entry.message !== 'object') continue;
       messageCount += 1;
       const message = entry.message;
-      const timestamp = timestampOf(message, parseIsoTimestamp(entry.timestamp) ?? createdAt);
+      const entryTimestamp = parseIsoTimestamp(entry.timestamp);
+      const timestamp = timestampOf(message, entryTimestamp ?? createdAt);
       const entryId = typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : randomBytes(4).toString('hex');
       if (message.role === 'user') {
         const text = contentToText(message.content);
         if (firstPrompt === undefined && text.trim().length > 0) firstPrompt = textSnippet(text, 120);
         if (text.trim().length > 0) preview = previewSnippet(text);
-        items.push(normalizeUserMessage(message, { idBase: `u_${entryId}`, createdAt: timestamp }));
+        const userItem = normalizeUserMessage(message, { idBase: `u_${entryId}`, createdAt: timestamp });
+        items.push(userItem);
+        currentTurn = {
+          userItem,
+          startedAt: entryTimestamp ?? timestamp,
+          endedAt: undefined,
+          status: 'running',
+        };
+        turns.push(currentTurn);
       } else if (message.role === 'assistant') {
+        if (currentTurn) {
+          currentTurn.endedAt = entryTimestamp ?? timestamp;
+          currentTurn.status =
+            message.stopReason === 'error'
+              ? 'error'
+              : message.stopReason === 'aborted'
+                ? 'stopped'
+                : message.stopReason === 'toolUse'
+                  ? 'stopped'
+                  : 'finished';
+        }
         const modelId = piModelId(message);
         const normalized = normalizeAssistantMessage(message, {
           idBase: `a_${entryId}`,
@@ -239,6 +264,14 @@ export async function parseSessionFile(filePath, { includeTranscript = false, ma
         }
         if (output.trim().length > 0) preview = previewSnippet(output);
       }
+    }
+    for (const turn of turns) {
+      if (typeof turn.startedAt !== 'number' || typeof turn.endedAt !== 'number') continue;
+      turn.userItem.turn = {
+        startedAt: turn.startedAt,
+        endedAt: turn.endedAt,
+        status: turn.status,
+      };
     }
     // A tool call without a result in persisted history was interrupted.
     for (const item of items) {

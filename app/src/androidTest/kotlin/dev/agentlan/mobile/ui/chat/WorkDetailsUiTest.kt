@@ -21,6 +21,7 @@ import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.proto.TurnTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -140,7 +141,7 @@ class WorkDetailsUiTest {
     fun compactRunningGroupStartsCollapsedAndShowsLiveContentWithoutBriefWhenOpened() {
         setContent(runningState(WorkDetailsMode.COMPACT))
         scrollTo("work-details-group-th1")
-        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Running")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Analyzing the request")
         rule.onNodeWithTag("item-th1").assertDoesNotExist()
         rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
 
@@ -162,7 +163,7 @@ class WorkDetailsUiTest {
         val holder = mutableStateOf(runningState(WorkDetailsMode.STANDARD))
         rule.setContent { ChatContent(state = holder.value, actions = ChatActions()) }
         scrollTo("work-details-group-th1")
-        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Running")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Analyzing the request")
         rule.onNodeWithTag("item-th1").assertExists()
         rule.onNodeWithTag("thinking-toggle-th1").assertExists()
         rule.onNodeWithText("live reasoning", substring = true).assertExists()
@@ -173,6 +174,185 @@ class WorkDetailsUiTest {
         rule.onNodeWithTag("item-th1").assertExists()
         rule.onNodeWithTag("thinking-toggle-th1").assertExists()
         rule.onNodeWithText("live reasoning", substring = true).assertExists()
+    }
+
+    @Test
+    fun dshHeaderShowsLiveActivityTitleFromRunningToolAndAnalyzingFallback() {
+        val holder = mutableStateOf(
+            ChatFixtures.state(
+                items = listOf(
+                    ChatFixtures.user(),
+                    ChatFixtures.thinking(id = "th1", text = "planning", status = "streaming", runId = "r1"),
+                    ChatFixtures.tool(
+                        id = "t1",
+                        output = "",
+                        status = "running",
+                        name = "bash",
+                        itemStatus = "running",
+                        toolStatus = "running",
+                        runId = "r1",
+                    ),
+                ),
+                activeRun = ActiveRun("r1", 1),
+                workDetailsMode = WorkDetailsMode.DETAILED,
+            ),
+        )
+        rule.setContent { ChatContent(state = holder.value, actions = ChatActions()) }
+        scrollTo("work-details-group-th1")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Running commands")
+        rule.onNodeWithTag("work-details-toggle-th1")
+            .assertContentDescriptionEquals("Work details, Running commands")
+
+        // Latest running tool's category updates live.
+        holder.value = holder.value.copy(
+            items = listOf(
+                ChatFixtures.user(),
+                ChatFixtures.thinking(id = "th1", text = "planning", status = "streaming", runId = "r1"),
+                ChatFixtures.tool(
+                    id = "t1",
+                    output = "",
+                    status = "completed",
+                    name = "bash",
+                    itemStatus = "complete",
+                    toolStatus = "completed",
+                    runId = "r1",
+                ),
+                ChatFixtures.tool(
+                    id = "t2",
+                    output = "",
+                    status = "running",
+                    name = "read_image",
+                    itemStatus = "running",
+                    toolStatus = "running",
+                    runId = "r1",
+                ),
+            ),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Reading images")
+
+        // No running tool while the turn is still running: analyzing the request.
+        holder.value = holder.value.copy(
+            items = listOf(
+                ChatFixtures.user(),
+                ChatFixtures.thinking(id = "th1", text = "planning", status = "streaming", runId = "r1"),
+                ChatFixtures.tool(
+                    id = "t1",
+                    output = "",
+                    status = "completed",
+                    name = "bash",
+                    itemStatus = "complete",
+                    toolStatus = "completed",
+                    runId = "r1",
+                ),
+                ChatFixtures.tool(
+                    id = "t2",
+                    output = "",
+                    status = "completed",
+                    name = "read_image",
+                    itemStatus = "complete",
+                    toolStatus = "completed",
+                    runId = "r1",
+                ),
+            ),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Analyzing the request")
+        rule.onNodeWithText("Work details").assertDoesNotExist()
+    }
+
+    @Test
+    fun dshHeaderShowsCompletedInFromTurnTimingAndStoppedFailedWithoutDuration() {
+        val holder = mutableStateOf(
+            ChatFixtures.state(
+                items = listOf(
+                    ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, endedAt = 6_500, status = "finished")),
+                    ChatFixtures.thinking(id = "th1", text = "done", status = "complete", runId = "r1"),
+                    ChatFixtures.assistant("a1"),
+                ),
+                workDetailsMode = WorkDetailsMode.DETAILED,
+            ),
+        )
+        rule.setContent { ChatContent(state = holder.value, actions = ChatActions()) }
+        scrollTo("work-details-group-th1")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Completed in 5 seconds")
+        rule.onNodeWithTag("work-details-toggle-th1")
+            .assertContentDescriptionEquals("Work details, Completed in 5 seconds, collapsed")
+        // The Work details name stays in the accessible label, not as a separate status text.
+        rule.onNodeWithText("Work details").assertDoesNotExist()
+        rule.onNodeWithTag("work-details-group-th1").assertExists()
+
+        // Stopped/error show labels with no duration.
+        holder.value = holder.value.copy(
+            items = listOf(
+                ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, endedAt = 6_500, status = "stopped")),
+                ChatFixtures.thinking(id = "th1", text = "done", status = "complete", runId = "r1"),
+                ChatFixtures.assistant("a1"),
+            ),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Stopped")
+        rule.onNodeWithText("Completed in", substring = true).assertDoesNotExist()
+
+        holder.value = holder.value.copy(
+            items = listOf(
+                ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, endedAt = 6_500, status = "error")),
+                ChatFixtures.thinking(id = "th1", text = "done", status = "complete", runId = "r1"),
+                ChatFixtures.assistant("a1"),
+            ),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Failed")
+        rule.onNodeWithText("Completed in", substring = true).assertDoesNotExist()
+
+        // Finished turn without real host timing shows Completed, never a fake duration.
+        holder.value = holder.value.copy(
+            items = listOf(
+                ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, status = "finished")),
+                ChatFixtures.thinking(id = "th1", text = "done", status = "complete", runId = "r1"),
+                ChatFixtures.assistant("a1"),
+            ),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Completed")
+        rule.onNodeWithText("Completed in", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun dshHeaderShowsCompletedInForLiveRunUsingFinalTurnStart() {
+        val holder = mutableStateOf(
+            ChatFixtures.state(
+                items = listOf(
+                    ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, status = "running")),
+                    ChatFixtures.thinking(id = "th1", text = "live", status = "streaming", runId = "r1"),
+                ),
+                activeRun = ActiveRun("r1", 500),
+                runTimings = mapOf("r1" to RunTiming(startedAt = 500, endedAt = null)),
+                workDetailsMode = WorkDetailsMode.DETAILED,
+            ),
+        )
+        rule.setContent { ChatContent(state = holder.value, actions = ChatActions()) }
+        scrollTo("work-details-group-th1")
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Analyzing the request")
+
+        // Terminal run end: turn.startedAt 1000 -> run endedAt 6500 = 5 seconds,
+        // not the 6 seconds the prompt-acceptance run.startedAt 500 would give.
+        holder.value = ChatFixtures.state(
+            items = listOf(
+                ChatFixtures.user(turn = TurnTiming(startedAt = 1_000, status = "running")),
+                ChatFixtures.thinking(id = "th1", text = "live", status = "complete", runId = "r1"),
+                ChatFixtures.assistant("a1"),
+            ),
+            activeRun = null,
+            runOutcomes = mapOf("r1" to "finished"),
+            runTimings = mapOf("r1" to RunTiming(startedAt = 500, endedAt = 6_500)),
+            workDetailsMode = WorkDetailsMode.DETAILED,
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Completed in 5 seconds")
+        rule.onNodeWithTag("work-details-toggle-th1")
+            .assertContentDescriptionEquals("Work details, Completed in 5 seconds, collapsed")
+        rule.onNodeWithTag("item-th1").assertDoesNotExist()
     }
 
     @Test
@@ -438,7 +618,7 @@ class WorkDetailsUiTest {
         )
         scrollTo("work-details-group-tRunning")
         // History-style running member makes the group Running and expanded; row collapsed.
-        rule.onNodeWithTag("work-details-status-tRunning").assertTextEquals("Running")
+        rule.onNodeWithTag("work-details-status-tRunning").assertTextEquals("Running commands")
         rule.onNodeWithTag("tool-toggle-tRunning").assertExists()
         rule.onNodeWithTag("tool-toggle-tRunning").performClick()
         rule.waitForIdle()

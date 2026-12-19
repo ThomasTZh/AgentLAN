@@ -1,5 +1,9 @@
 package dev.agentlan.mobile.ui
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,7 @@ import dev.agentlan.mobile.ui.connect.ManualConnectSheet
 import dev.agentlan.mobile.ui.scanner.QrScannerScreen
 import dev.agentlan.mobile.ui.settings.SettingsScreen
 import dev.agentlan.mobile.ui.theme.AgentLanTheme
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 
 /**
@@ -96,6 +103,33 @@ fun AppRoot(graph: AppGraph) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // A returning default network (Wi-Fi reconnect, VPN drop, airplane-mode
+    // exit) should wake an offline connection at once instead of waiting out
+    // the current backoff step. Registered after the first composition so
+    // cold-start frames do not pay for the system callback registration; the
+    // callback arrives on a binder thread, so the retry is posted to the main
+    // looper because the connection loop state is otherwise touched from the
+    // main/IO coroutines.
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(appContext) {
+        // Wait for the first frame before touching the system service.
+        withFrameNanos { }
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                Handler(Looper.getMainLooper()).post { graph.retryActiveIfOffline() }
+            }
+        }
+        val registered = runCatching {
+            connectivity?.registerDefaultNetworkCallback(callback)
+        }.isSuccess
+        try {
+            awaitCancellation()
+        } finally {
+            if (registered) runCatching { connectivity?.unregisterNetworkCallback(callback) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         graph.connectionStore.ensureLoaded()
         graph.settingsStore.ensureLoaded()
@@ -123,7 +157,12 @@ fun AppRoot(graph: AppGraph) {
         activeConnection?.name,
         activeConnection?.pinSaved,
     ) {
-        if (booted) graph.activate(activeConnection)
+        if (booted) {
+            graph.activate(activeConnection)
+            // Returning to the app should not wait out the remaining backoff
+            // step (up to 8 s) when the host is reachable again.
+            if (foregroundTick > 0) graph.retryActiveIfOffline()
+        }
     }
     LaunchedEffect(booted, connectionsFile.connections.isEmpty(), route) {
         if (booted && connectionsFile.connections.isEmpty() && route == AppRoute.Chats.name) {

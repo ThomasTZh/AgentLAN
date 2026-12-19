@@ -53,9 +53,10 @@ test('protocol constants are frozen v1 values', () => {
     'upload-failed',
   ]);
   for (const code of ERROR_CODES) assert.ok(ERROR_HTTP_STATUS[code] >= 400, `status for ${code}`);
-  assert.deepEqual([...EVENT_TYPES], ['session', 'transcript', 'assistant', 'thinking', 'tool', 'run', 'delivery', 'interaction']);
+  assert.deepEqual([...EVENT_TYPES], ['session', 'transcript', 'assistant', 'thinking', 'tool', 'run', 'delivery', 'interaction', 'catalog']);
   assert.ok(PUBLISHABLE_EVENT_TYPES.includes('assistant'));
   assert.ok(!PUBLISHABLE_EVENT_TYPES.includes('session'));
+  assert.ok(!PUBLISHABLE_EVENT_TYPES.includes('catalog'));
 });
 
 test('every command has a handler method and capability mapping', () => {

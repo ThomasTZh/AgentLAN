@@ -9,6 +9,7 @@ import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Attachment
 import dev.agentlan.mobile.proto.Capabilities
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.ErrorEvent
 import dev.agentlan.mobile.proto.HelloMessage
@@ -68,6 +69,14 @@ class ChatController(
     private var attachmentCounter = 0
     private var uploadLimits = UploadLimits()
 
+    /**
+     * Applies the host runtime snapshot. A non-null [hello] is a full catalog
+     * replacement (initial online hello, a reconnect hello, or the refreshed
+     * hello after a `catalog` event): models, thinking catalog, optional
+     * defaults and capabilities replace the previous values, including clearing
+     * defaults the host omitted. A null hello (offline/connecting) keeps the
+     * last known catalog and capabilities so cached screens stay stable.
+     */
     fun updateRuntime(
         hello: HelloMessage?,
         capabilities: Capabilities,
@@ -75,19 +84,44 @@ class ChatController(
     ) {
         if (uploadLimits != null) this.uploadLimits = uploadLimits
         _state.update { current ->
-            val effective = if (capabilities == Capabilities() && current.capabilities != Capabilities()) {
-                current.capabilities
+            if (hello == null) {
+                val effective = if (capabilities == Capabilities() && current.capabilities != Capabilities()) {
+                    current.capabilities
+                } else {
+                    capabilities
+                }
+                current.copy(capabilities = effective)
             } else {
-                capabilities
+                current.copy(
+                    capabilities = capabilities,
+                    models = hello.models,
+                    thinking = hello.thinking,
+                    defaultModel = hello.defaultModel,
+                    defaultThinking = hello.defaultThinking,
+                    // A refreshed catalog can now hold a valid level; reconcile.
+                    thinkingSelectionSuppressed = false,
+                )
             }
+        }
+    }
+
+    /**
+     * Connection-wide catalog replacement: update models, the top-level
+     * thinking fallback, defaults and capabilities immediately, and clear a
+     * failed-fallback suppression so the chip can resolve against the new
+     * levels. The host follows a catalog change with `session` updated events
+     * for open sessions whose valid model/thinking pair changed; until then the
+     * UI resolves the current session within the new model's own level list.
+     */
+    private fun onCatalogEvent(event: CatalogEvent) {
+        _state.update { current ->
             current.copy(
-                capabilities = effective,
-                models = hello?.models ?: current.models,
-                thinking = hello?.thinking ?: current.thinking,
-                defaultModel = hello?.defaultModel ?: current.defaultModel,
-                defaultThinking = hello?.defaultThinking ?: current.defaultThinking,
-                // A refreshed catalog can now hold a valid level; reconcile.
-                thinkingSelectionSuppressed = if (hello != null) false else current.thinkingSelectionSuppressed,
+                capabilities = event.capabilities,
+                models = event.models,
+                thinking = event.thinking,
+                defaultModel = event.defaultModel,
+                defaultThinking = event.defaultThinking,
+                thinkingSelectionSuppressed = false,
             )
         }
     }
@@ -199,6 +233,7 @@ class ChatController(
             is ItemEvent -> onItemEvent(event)
             is RunEvent -> onRunEvent(event)
             is dev.agentlan.mobile.proto.DeliveryEvent -> onDeliveryEvent(event)
+            is CatalogEvent -> onCatalogEvent(event)
             is InteractionEvent -> onInteractionEvent(event)
             is ErrorEvent -> {
                 if (event.scope == "alerts") return
@@ -269,13 +304,10 @@ class ChatController(
             } else {
                 current.deliveries
             }
-            val index = current.items.indexOfFirst { it.id == item.id }
-            val items = if (index >= 0) {
-                current.items.toMutableList().also { it[index] = item }
-            } else {
-                current.items + item
-            }
-            current.copy(items = sortTranscript(items), deliveries = deliveries)
+            current.copy(
+                items = upsertTranscriptItem(current.items, item),
+                deliveries = deliveries,
+            )
         }
         if (event.done) persistSnapshot()
     }
@@ -288,6 +320,9 @@ class ChatController(
                 _state.update {
                     it.copy(
                         activeRun = ActiveRun(event.runId, event.startedAt ?: now()),
+                        // Keep the host-reported boundary only: a null startedAt
+                        // must not turn the local now() fallback into a duration.
+                        runTimings = it.runTimings + (event.runId to RunTiming(startedAt = event.startedAt, endedAt = null)),
                         runError = null,
                         stopping = false,
                     )
@@ -296,25 +331,13 @@ class ChatController(
             }
 
             "finished" -> if (matches) {
-                _state.update {
-                    it.copy(
-                        activeRun = null,
-                        stopping = false,
-                        runOutcomes = it.runOutcomes + (event.runId to event.status),
-                    )
-                }
+                _state.update { it.withTerminalRun(event, active) }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
 
             "stopped" -> if (matches) {
-                _state.update {
-                    it.copy(
-                        activeRun = null,
-                        stopping = false,
-                        runOutcomes = it.runOutcomes + (event.runId to event.status),
-                    )
-                }
+                _state.update { it.withTerminalRun(event, active) }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
@@ -322,17 +345,33 @@ class ChatController(
             "error" -> if (matches) {
                 val message = event.error?.message?.takeIf { it.isNotBlank() } ?: "The run failed."
                 _state.update {
-                    it.copy(
-                        activeRun = null,
-                        stopping = false,
-                        runError = message,
-                        runOutcomes = it.runOutcomes + (event.runId to event.status),
-                    )
+                    it.withTerminalRun(event, active).copy(runError = message)
                 }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
         }
+    }
+
+    /**
+     * Records a terminal run outcome and its exact host timing for Work details.
+     * The start comes from the live `run started` event when it was observed;
+     * otherwise from the active run (a reconnect snapshot's host `startedAt`).
+     * Without either real boundary the field stays null so no duration is faked.
+     */
+    private fun ChatUiState.withTerminalRun(event: RunEvent, active: ActiveRun?): ChatUiState {
+        val existing = runTimings[event.runId]
+        val startedAt = if (existing != null) {
+            existing.startedAt
+        } else {
+            active?.takeIf { it.runId == event.runId }?.startedAt?.takeIf { it > 0L }
+        }
+        return copy(
+            activeRun = null,
+            stopping = false,
+            runOutcomes = runOutcomes + (event.runId to event.status),
+            runTimings = runTimings + (event.runId to RunTiming(startedAt = startedAt, endedAt = event.endedAt)),
+        )
     }
 
     /**

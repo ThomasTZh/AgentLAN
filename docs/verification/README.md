@@ -1,211 +1,231 @@
 # Verification screenshots
 
-This directory holds the sanitised device screenshots from the v1.1
-verification run (the v1.1 device verification pass) on the ASUS Android testing phone. They show the
-v1.1 palette, work details and chat actions, the two chat-display settings,
-the first-run nearby-device permission flow, auto-discovery, the background
-shutdown actions and per-model thinking levels. They are the public copy of the
-evidence; raw captures, device logs and analysis dumps are not published.
+This directory holds the sanitised device screenshots from the v1.2
+verification run on the ASUS Android testing phone. They show complete
+Markdown, the neutral assistant text colours, sent/read delivery ticks with
+their local and cloud semantics, DSH-style Work details headers with live
+activity titles and `Completed in ...` durations, dynamic per-model thinking
+levels, and the v1.1 permission and settings regressions. They are the public
+copy of the evidence; raw captures, private live-host captures, device logs and
+analysis dumps are not published.
 
 The three monochrome icon screenshots (`launcher-icon.png`, `appinfo-icon.png`
 and `themed-icon.png`) are retained from the v1.0 icon verification: the
-launcher icon and its assets are unchanged in v1.1. `appinfo-version.png` is a
-new v1.1 capture and also shows the `Nearby devices and Notifications` app
-permissions.
+launcher icon and its assets are unchanged in v1.1 and v1.2. The
+`appinfo-version.png` capture is new for v1.2 and shows `Version 1.2`.
 
 ## What was verified
 
-- Build under test: the final v1.1 debug APK (`versionName` 1.1,
-  `versionCode` 3, targetSdk 36, minSdk 29) built at 15:57 UTC after the
-  auto-discovery fix. Version metadata was confirmed with
-  `adb shell dumpsys package dev.agentlan.mobile` (`versionName=1.1`,
-  `versionCode=3`) and in the system App info screen.
-- Device: an ASUS Android 15 (API 35) phone, 1080 x 2400 at 440 dpi, ASUS
-  launcher 11.5.0.67_260710. The device serial is not recorded. **Limitation:**
-  the daily phone was unavailable; every device check ran on this ASUS testing
-  phone only.
-- Screen data: deterministic fake DSH and Pi hosts (repository fixtures/stub
-  harnesses) with a test PIN and fixture chats (for example "Fix login bug",
-  "Release checklist", "Old prototype notes"). No real harness, no language
-  model, no real PIN, transcript or account is shown. The temporary connections
-  and settings used for the checks were removed or restored afterwards.
-- Suites on the final source: 476 JVM tests in 42 classes (0 failures, 0
-  errors, 0 skipped), lint 0 errors (26 warnings, 2 hints), and
-  `OK (129 tests)` from 13 instrumented classes on the phone. Host suites:
-  262 Node tests, 0 failures. The signed release APK was built separately from
-  the clean release tree (see the root [README](../../README.md) and
-  [testing.md](../testing.md)).
+- Build under test: the final v1.2 debug APK (`versionName` 1.2,
+  `versionCode` 4, targetSdk 36, minSdk 29), built at 21:34:50 UTC, 42,040,363
+  bytes, SHA-256
+  `03fa7834ab35c7c387b950bda6d7042bdebbe9bca1d77ab62bfe2c0e8c70a4de`. Version
+  metadata was confirmed with `adb shell dumpsys package dev.agentlan.mobile`
+  (`versionName=1.2`, `versionCode=4`) and in the system App info screen.
+- Device: an ASUS `ASUS_AI2302` Android 15 (API 35) phone, 1080 x 2400 at
+  440 dpi. The device serial is not recorded. **Limitation:** the daily phone
+  was unavailable; every device check ran on this ASUS testing phone only.
+- Screen data: the ticks, synthetic unseen models and catalog refresh, Work
+  details live/stopped/failed states, Markdown showcase, permission and
+  settings captures use protocol-faithful fixture hosts (`AgentLAN QA DSH` and
+  `AgentLAN QA Pi`) with fixture chats and a test PIN; no real harness, no
+  language model, no real PIN, transcript or account is shown. Real live DSH
+  and Pi hosts were connected and real chats opened read-only; their captures
+  contain the user's real chat content and are not published.
+- Suites on the final source: 526 JVM tests in 43 classes (0 failures, 0
+  errors, 0 skipped), lint 0 errors (26 warnings, 2 hints), `OK (137 tests)`
+  from 13 instrumented classes on the phone, and 287 Node tests, 0 failures.
+  The signed release APK was built separately from the clean release tree (see
+  the root [README](../../README.md) and [testing.md](../testing.md)).
+- Device runs did not restart, stop or reload the live DSH or Pi hosts; both
+  live endpoints stayed up. The device-verified artifact is the debug build;
+  the signed release APK is verified by signature, `zipalign`, badging and
+  launcher-layer checks.
 
-## Screenshots: palette, chat and work details
-
-| File | Shows |
-| --- | --- |
-| `screenshots/chat-list-light.png` | Chat list, Light: `#FFFFFF` page, `#F8F9FA` cards, `#F1F3F4` connection chip, Accent `#1967D2` section labels and New chat FAB. |
-| `screenshots/chat-list-dark.png` | Chat list, Dark: `#000000` page, `#121214` cards, `#1E1F22` connection chip, Accent `#8AB4F8`. |
-| `screenshots/chat-light.png` | Chat, Light: white page, Body `#202124` user bubble on neutral `#E8EAED`, unlabelled Success `#188038` assistant prose, symbol-only Copy actions, model and thinking chips. |
-| `screenshots/chat-work-details-collapsed-dark.png` | Completed turn, Dark, default **Detailed** + **On completion**: one collapsed `Work details` group with status `Completed`, assistant Markdown (`Echo: QA`, `Done. The fixture turn is complete.`), a fenced code block on `#1A1A1D` with coloured tokens and the Copy symbol. |
-| `screenshots/work-details-expanded-dark.png` | Same completed turn with the group expanded: member rows (`Thought Process`, `Tool · bash`, `Tool · read`) collapsed with one-line briefs, statuses and no per-row actions until expanded. |
-| `screenshots/tool-expanded-dark.png` | `Tool · bash` and `Thought Process` rows expanded: full thinking text, pretty-printed Arguments, Output, and Copy thought/tool symbols only on the expanded content. |
-| `screenshots/chat-running-dark.png` | Running turn, Dark: `Working`, one expanded `Work details` group with status `Running`, live member rows, and the composer Stop symbol in place of Send. |
-| `screenshots/chat-stopped-dark.png` | Stopped turn, Dark: the group header shows `Stopped` (neutral Subtle) and no member rows while collapsed. |
-| `screenshots/work-details-on-next-expanded-light.png` | **On next message** timing, Light: the new turn's group stays expanded at completion. |
-| `screenshots/work-details-on-next-collapsed-light.png` | Same chat: sending the next prompt collapsed the previous turn's group; the earlier group is a collapsed header with `Completed`. |
-| `screenshots/work-details-compact-light.png` | **Compact** mode, Light: expanded tool row shows title, status, Summary and Output only (no Arguments, no briefs); the group collapsed after completion. The system keyboard is visible and is outside the app palette. |
-| `screenshots/settings-top-dark.png` | Settings top, Dark: Appearance followed by the new **Chat display** section with `Work details = Detailed` and `When to Collapse Work Details = On completion` (the defaults), then Notifications and Nearby devices. |
-| `screenshots/settings-collapse-next-light.png` | Settings top, Light: **Chat display** with `Work details = Detailed` and `When to Collapse Work Details = On next message`; white page, Accent section labels and `#F1F3F4` value pills. |
-| `screenshots/settings-verbose-light.png` | Settings top, Light: `Work details = Verbose`; the second row still reads `On completion`. |
-| `screenshots/thinking-low-dark.png` | Per-model thinking on DSH, Dark: chat with `Model: DeepSeek Flash` and `Thinking: Low` (the model default) and the stopped `Work details` group; the user bubble is `#E8EAED` on `#2A2B2E`. |
-| `screenshots/thinking-fallback-dark.png` | Thinking rejection fallback, Dark: host notice `Unknown thinking level for this model: medium` with Dismiss; the Thinking sheet lists only `Low`, `Medium`, `High` (the model's levels) and keeps `Low` selected. |
-
-## Screenshots: first-run nearby-device permission and discovery
+## Screenshots: complete Markdown and assistant text colours
 
 | File | Shows |
 | --- | --- |
-| `screenshots/nearby-rationale-dark.png` | Fresh app data: the first-run `Allow nearby devices` rationale with its exact body text, filled `Allow`, text `Not now`. |
-| `screenshots/connect-dark.png` | Connect screen after `Not now`: no system request was launched; `Find hosts on Wi-Fi`, `Enter address and PIN` and `Scan pairing code` stay active. |
-| `screenshots/nearby-system-request-dark.png` | The system `NEARBY_WIFI_DEVICES` dialog (`Allow AgentLAN to find, connect to and determine the relative position of nearby devices?`). |
-| `screenshots/nearby-denied-banner-dark.png` | After `Don't allow`: the inline denied banner with the exact text and `Allow nearby devices`; manual entry and QR stay active. |
-| `screenshots/nearby-permanent-denied-dark.png` | After a second denial: the permanent-denied banner with `Open settings`. |
-| `screenshots/settings-nearby-off-dark.png` | Settings while the permission is off: `Nearby devices permission is off.`, its description and `Open settings`; the Background section shows `Background alerts are off.` and no Stop button (no eligible connection). |
-| `screenshots/discovery-results-dark.png` | After the permission is granted: `Found on this network` lists the discovered DSH and Pi hosts with their `Use` actions; the LAN endpoint lines are painted out. |
-| `screenshots/discovery-manual-prefill-dark.png` | Tapping a discovered host opens the manual sheet prefilled with that host's Port; the LAN address field is painted out. |
+| `screenshots/md-open.png` | Full Markdown, Light: heading `Release notes`, bold/italic/inline code/link, bullet and nested lists, task list with a checked Accent box, blockquote, GFM table `Surface | Status | Score` with bold and inline-code cells, `kotlin` fenced code with language label, line-number gutter, syntax colours and symbol-only Copy code, horizontal rule, collapsed Work details header `Completed in 3 seconds` (neutral Subtle), model/thinking chips. Assistant prose is Body `#202124`; links are Accent `#1967D2`. |
+| `screenshots/md-open-dark.png` | Same chat, Dark: page `#000000`, assistant prose `#E8EAED`, link `#8AB4F8`, inline-code chip `#1E1F22`, Work details header `#BDC1C6`, code block `#1A1A1D` with the token colours. |
+| `screenshots/md-group-expanded.png` | Work details group expanded: `Thought Process` and `Tool · bash` member rows collapsed with one-line briefs and row status; the assistant answer stays outside the group. |
 
-## Screenshots: background shutdown and Stop AgentLAN
+## Screenshots: delivery ticks
 
 | File | Shows |
 | --- | --- |
-| `screenshots/settings-background-light.png` | Settings lower section, Light: Nearby devices allowed, Alerts rows, **Background** with `Background alerts are running for 2 connections.`, both supporting texts and the filled primary `Stop AgentLAN` button; Battery card on `#FEF7E0`. |
-| `screenshots/settings-background-one-dark.png` | Settings lower section, Dark: `Background alerts are running for 1 connection.` (exact singular) with the Stop button; the alerts row and endpoint line are painted out. |
-| `screenshots/notification-stop-agentlan.png` | Notification shade: `AgentLAN alerts` / `Watching 2 of 2 hosts` with the exact `Stop AgentLAN` action. The Wi-Fi network name in the quick-settings area is painted out; the other notifications are system/PowerMaster UI, not AgentLAN. |
-| `screenshots/reopened-after-stop-light.png` | Reopened after **Stop AgentLAN**: the chat list for the last connection is restored and alerts restart (`Watching 2 of 2 hosts` in the verification log); saved connection, PIN and settings survive. |
-| `screenshots/reopened-after-recents-light.png` | Reopened after a Recents swipe: the chat list is restored and background alerts restart; the endpoint line is painted out. |
+| `screenshots/tick-dsh-sent-only.png` | DSH cloud capture after sending, before any output: a single Subtle grey check inside the user bubble (Sent), `Working` in the top bar, the composer's Stop symbol in place of Send, and no Read tick yet. |
+| `screenshots/tick-dsh-read.png` | DSH cloud capture after output began: the double green Success check (Read) inside the bubble and a live Work details header. |
+| `screenshots/tick-dsh-reopen-read.png` | DSH chat reopened: the Read tick is still shown on the user bubble (no downgrade). |
+| `screenshots/tick-dsh-failed.png` | DSH error-before-output run: the red Error exclamation (`Delivery failed`) tick on the bubble and the `Run failed: Provider failed.` card; no Read tick and no Work details group. |
+| `screenshots/tick-pi-sent-only.png` | Pi local-exact capture during the 2.5 s prefill: a single Subtle grey check (Sent), no Read tick yet. |
+| `screenshots/tick-pi-read.png` | Pi capture after prefill/output: the double green Success check (Read) and the Work details header `Completed in 3 seconds`. |
 
-## Screenshots: version and launcher icon
+## Screenshots: Work details headers
 
 | File | Shows |
 | --- | --- |
-| `screenshots/appinfo-version.png` | System App info for `dev.agentlan.mobile` at **Version 1.1**, with `Permissions: Nearby devices and Notifications`. |
+| `screenshots/wd-live-analyzing.png` | Live header `Analyzing the request` in Accent, with the Read tick on the user bubble. |
+| `screenshots/wd-live-running-commands.png` | Live header `Running commands`, a running `Tool · bash` row with its one-line brief and `Running` status, the collapsed `Thought Process` row, and the composer Stop symbol. |
+| `screenshots/wd-live-reading-files.png` | Live header `Reading files` while the run continues. |
+| `screenshots/wd-hold-reading-files.png` | Held run header `Reading files` immediately before the Stop response was tapped. |
+| `screenshots/wd-hold-stopped.png` | After Stop response: the group header `Stopped` collapsed (neutral Subtle, no duration, no separate status label), the Read tick on the bubble, and no tick on the seeded history prompt. |
+| `screenshots/wd-failed.png` | Two failed runs after output: each turn shows a collapsed neutral `Failed` header with no duration and the `Run failed: Provider failed.` card; the bubbles keep their Read ticks. |
+| `screenshots/wd-history-reopen.png` | Reopened chat: the history header `Completed in 17 seconds` restored from the host's durable turn timing, collapsed; the Read tick persists on the bubble. |
+| `screenshots/wd-pi-completed.png` | Pi run completed: `Completed in 3 seconds` from the live host run timing. |
+| `screenshots/pi-history-reopen.png` | Reopened Pi chat: the Read tick persisted, the live run header `Completed in 3 seconds`, and the stub's reloaded history `Completed in 1 second` (the stub writes all turn entries with one timestamp, so this is its 1-second floor). |
+| `screenshots/qa-pi-connected.png` | QA Pi chat list connected to the fixture host (endpoint line painted out), showing the fixture chat `Pi ticks QA` and the New chat action. |
+
+## Screenshots: dynamic per-model thinking levels
+
+| File | Shows |
+| --- | --- |
+| `screenshots/thinking-flash-sheet.png` | DSH DeepSeek Flash thinking sheet: exactly Off, Low, High, Max. |
+| `screenshots/thinking-model-sheet.png` | DSH model sheet from the verification fixture catalog: DeepSeek Flash, DeepSeek Pro, DeepSeek Chat, Unseen One, Silent Model. |
+| `screenshots/thinking-unseen-sheet.png` | Synthetic unseen model Unseen One thinking sheet: Turbo, Zen, Quantum (novel labels and order kept verbatim). |
+| `screenshots/thinking-v2-model-sheet.png` | Model sheet after a live catalog replacement: the new model Nova Niner appears without reconnecting. |
+| `screenshots/thinking-nova-sheet.png` | Nova Niner thinking sheet: Spark, Orbit. |
+
+The live real DSH host's DeepSeek-V4.1-Flash thinking sheet listed exactly
+Off, Low, High, Max too (captured read-only, not published). DeepSeek Pro
+listed only Low/High, DeepSeek Chat and Silent Model hid the Thinking chip,
+Max became High after the v2 catalog removed it, and the restored catalog
+brought back Off/Low/High/Max and removed Nova Niner; see
+[testing.md](../testing.md) section 5.1.
+
+## Screenshots: permission regression, settings and version
+
+| File | Shows |
+| --- | --- |
+| `screenshots/perm-revoked.png` | Nearby permission revoked: the permanent-denied banner "Nearby devices permission is off. Turn it on in Android settings to find hosts automatically." with `Open settings`; `Scan pairing code`, `Enter address and PIN` and `Find hosts on Wi-Fi` remain available. Saved connection labels and endpoints are painted out (the fixture `AgentLAN QA DSH` name remains). |
+| `screenshots/perm-granted.png` | After granting: the banner is gone, discovery runs, and `Found on this network` lists the two discovered hosts with `Use` actions (host labels and endpoints are painted out). |
+| `screenshots/settings-top.png` | Settings top: Appearance (System/Light/Dark), the Chat display defaults `Work details = Detailed` and `When to Collapse Work Details = On completion`, Notifications off, Nearby devices allowed. |
+| `screenshots/appinfo-version.png` | System App info for `dev.agentlan.mobile` at **Version 1.2**, with the permissions row `Nearby devices` and Notifications Off. Captured on the same ASUS phone after the verification run. |
 | `screenshots/launcher-icon.png` | Retained v1.0 icon check: default launcher icon (app-drawer cell, 160 px circle, cropped), monochrome lazy-robot glyph `#57c896` on the dark surface `#0b1a14`. |
 | `screenshots/appinfo-icon.png` | Retained v1.0 icon check: the same icon in the system App-info header (126 px circle, cropped). |
 | `screenshots/themed-icon.png` | Retained v1.0 icon check: Android 13+ themed icons enabled, the white-alpha monochrome layer tinted `#d8e2ff` on the launcher's themed circle `#474747`. |
 
 ## Measured values
 
-The public screenshots were measured pixel by pixel; the contrast ratios use
-the WCAG 2.x formula and are the values recorded for the v1.1 token set in
-[the interaction specification](../v1.1-interaction-spec.md) section 2.5.
+The public screenshots were measured pixel by pixel with Pillow; contrast
+ratios use the WCAG 2.x formula and are recorded for the v1.1 token set in
+[the interaction specification](../v1.1-interaction-spec.md) section 2 and the
+v1.2 mappings in [theme.md](../theme.md) section 7.
 
 | Item | Expected | Measured |
 | --- | --- | --- |
-| Page background, Light | `#FFFFFF` | `#FFFFFF` on chat list (1,739,583 px), chat, settings and connect screens. |
-| Page background, Dark | `#000000` | `#000000` on chat list (1,768,498 px), chat, settings and connect screens. |
-| Cards / surfaces, Light | `#F8F9FA` | `#F8F9FA` (661,270 px in `chat-list-light.png`; `#F8F9FA` in settings). |
-| Cards / surfaces, Dark | `#121214` | `#121214` (661,198 px in `chat-list-dark.png`). |
-| Chips / `surfaceVariant`, Light | `#F1F3F4` | `#F1F3F4` (46,352 px in the chat list; 47,842 px in `chat-light.png`). |
-| Chips / `surfaceVariant`, Dark | `#1E1F22` | `#1E1F22` (46,312 px in the chat list). |
-| Body text, Light | `#202124` | `#202124` (5,348 px in `chat-light.png`); 16.10:1 on white. |
-| Body text, Dark | `#E8EAED` | `#E8EAED` (10,149 px in the chat list); 17.42:1 on black. |
-| Accent, Light | `#1967D2` | `#1967D2` (52,893 px in `chat-list-light.png`); 5.37:1 on white. |
-| Accent, Dark | `#8AB4F8` | `#8AB4F8` (52,893 px in `chat-list-dark.png`); 9.96:1 on black. |
-| Assistant response (Success), Light | `#188038` | `#188038` (2,277 px in `chat-light.png`); 5.02:1 on white. |
-| Assistant response (Success), Dark | `#81C995` | `#81C995` (7,313 px in `chat-work-details-collapsed-dark.png`); 10.72:1 on black. |
-| Subtle / secondary text, Light | `#3C4043` | `#3C4043` (13,541 px in the chat list); 10.47:1 on white. |
-| Subtle / secondary text, Dark | `#BDC1C6` | `#BDC1C6` (13,568 px in the chat list); 11.61:1 on black. |
-| User bubble, Light | `#E8EAED` with Body `#202124` | `#E8EAED` bubble (43,573 px in `chat-light.png`) with `#202124` text; 13.36:1. |
-| User bubble, Dark | `#2A2B2E` with Body `#E8EAED` | `#2A2B2E` bubble (60,104 px in `thinking-low-dark.png`) with `#E8EAED` text; 11.75:1. |
-| Code block, Dark | `#1A1A1D` background, token colours | `#1A1A1D` (194,122 px in `chat-work-details-collapsed-dark.png`); string `#97C67B` (1,239 px), variable `#B5BCC5` (287 px), punctuation/Body `#E8EAED`; 4.71:1 to 14.41:1 on the code background (spec table). |
-| Composer surface | `surface` with the existing 2 dp tonal elevation | Renders `#E8EFF7` light / `#1A1D24` dark: the base `surface` `#F8F9FA`/`#121214` with the Accent `surfaceTint` (`#1967D2`/`#8AB4F8`) applied by Material 3 tonal elevation. It is derived from the theme roles, not a hardcoded colour. |
-| Old v1.0 mint/green colours in the app screens | 0 | **0 px** in all 29 v1.1 app screenshots for `#C8E3CE`, `#0B5D3B`, `#234F3B`, `#B7D4C1`, `#0B100D`, `#141C17`, `#DCF2E2`, `#0E1F14`, `#00210F` and `#57C896` (the launcher icon and the retained icon screenshots keep the documented icon colours). |
-| System App info | Version 1.1, package `dev.agentlan.mobile` | `Version 1.1` / `dev.agentlan.mobile`; permissions row `Nearby devices and Notifications`. |
+| Assistant prose, Light (`md-open.png`) | Body `#202124` | `#202124` — 5,431 px in the assistant paragraph region `[33,636][1047,746]` (4.9% of the region); 34,566 px in the whole image. |
+| Assistant prose, Dark (`md-open-dark.png`) | Body `#E8EAED` | `#E8EAED` — 5,431 px in the same region (4.9%); 34,561 px in the whole image. |
+| Old assistant green inside the assistant paragraph | 0 px (`#188038` light, `#81C995` dark) | **0 px** in the paragraph region for both. The only `#188038` in `md-open.png` is the `Connected` label (771 px); the dark `#81C995` count is also the `Connected` label (771 px). |
+| Link text (`docs links`) | Accent `#1967D2` / `#8AB4F8` | `#1967D2` 1,159 px light; `#8AB4F8` 1,159 px dark in the paragraph region (5.37:1 / 9.96:1 on the page). |
+| Inline-code chip background | `surfaceVariant` `#F1F3F4` / `#1E1F22` | `#F1F3F4` 12,189 px light; `#1E1F22` 12,189 px dark in the paragraph region. |
+| Page background | `#FFFFFF` light / `#000000` dark | `#FFFFFF` 1,942,072 px in `md-open.png`; `#000000` 1,705,617 px in `md-open-dark.png`; `#FFFFFF` 2,323,662 px in `settings-top.png`. |
+| Work details completed header text (`Completed in 3 seconds`, y 380–520) | Subtle `#3C4043` / `#BDC1C6` | `#3C4043` 2,371 px light; `#BDC1C6` 2,371 px dark; 10.47:1 / 11.61:1 on the page. |
+| Read tick glyph on the user bubble | Success `#188038` | `#188038` 345 px in `tick-pi-read.png` and `tick-dsh-reopen-read.png` (bbox 50 x 26 px) on the `#E8EAED` bubble; 4.16:1 light non-text contrast (3:1 target). The DSH Read capture has the same glyph; its other green pixels are the `Connected` label and a checked task box. |
+| Sent tick glyph on the user bubble | Subtle `#3C4043` | A single Subtle check inside the bubble in `tick-dsh-sent-only.png` and `tick-pi-sent-only.png`; 8.68:1 light on the bubble. |
+| Failed delivery tick glyph | Error `#C5221F` | `#C5221F` 88 px in `tick-dsh-failed.png` (the exclamation, bbox 5 x 21 px); 4.81:1 light on the bubble. |
+| User bubble | `#E8EAED` light / `#2A2B2E` dark with Body text | `#E8EAED` bubble 29,701 px in `tick-dsh-read.png`; Body on the bubble 13.36:1 light / 11.75:1 dark (token matrix). |
+| Accent running header | `#1967D2` / `#8AB4F8` | `Running commands` and the other live headers render in Accent; the completed/stopped/failed headers render in Subtle. |
+| Old v1.0 mint/green palette in app screens | 0 px | **0 px** of `#C8E3CE`, `#0B5D3B`, `#234F3B`, `#B7D4C1`, `#0B100D`, `#141C17`, `#DCF2E2`, `#0E1F14`, `#00210F`, `#57C896` in all 27 v1.2 app screenshots (the launcher icon and the three retained icon screenshots keep the documented icon colours). |
+| System App info | Version 1.2, package `dev.agentlan.mobile` | `Version 1.2` / `dev.agentlan.mobile`; permissions row `Nearby devices`; Notifications Off. |
 | Default launcher icon (v1.0 check, icon unchanged) | Mint glyph on dark surface | Exact `#0b1a14` surface (12,403 px) and `#57c896` glyph (4,462 px + antialiasing); legible, no clipping in the circle mask. |
 | App-info icon (v1.0 check) | Same glyph and colours | Exact `#0b1a14` (7,327 px) and `#57c896` (1,822 px); same glyph. |
 | Android 13+ themed icon (v1.0 check) | White-alpha monochrome layer tinted by launcher | AgentLAN rendered as the monochrome glyph tinted `#d8e2ff` on `#474747`; mask IoU 0.99 against the normal icon glyph; restored to `#0b1a14` + `#57c896` when themed icons are turned off. |
-| Icon provenance in the installed APK (v1.0 check) | All layers match `assets/icon/generation.json` | 15/15 launcher PNG layers match (dark-surface foreground/background and the shared monochrome layer); `assets/icon` holds the 42 PNGs listed in `generation.json`; no artwork outside the monochrome glyph. The icon assets were untouched in v1.1 and the adaptive icon XML in the v1.1 build still carries `background`, `foreground` and `<monochrome>` layers. |
+| Icon provenance in the installed APK (v1.2 check) | All layers match `assets/icon/generation.json` | 15/15 launcher PNG layers match (dark-surface foreground/background and the shared monochrome layer); `assets/icon` holds the 42 PNGs listed in `generation.json`; the adaptive icon XML still carries `background`, `foreground` and `<monochrome>` layers; the icon assets were untouched in v1.1 and v1.2. |
 
-Contrast values above are the recorded ratios from the v1.1 token tables;
-`ThemeTest` (12 tests) and the instrumented `ThemeContentColorTest` (2 tests)
-check all Material 3 roles, the extra tokens and the contrast pairs. The two
-documented token exceptions stay as recorded in the specification: light Muted
-`#80868B` is 3.68:1 on white and is used only for code line numbers/comments,
-and the light `outline` role is a non-text boundary. The system keyboard,
-status bar and notification shade shown in some screenshots are Android UI, not
-AgentLAN colours.
+Contrast values are the recorded ratios from the token tables and the v1.2
+mapping table in [theme.md](../theme.md) section 7. `ThemeTest` (14 tests)
+checks the Material 3 roles, extra tokens, contrast pairs, the v1.2
+assistant-prose Body roles and the delivery-tick non-text contrast on the user
+bubble; the instrumented `ThemeContentColorTest` (2 tests) checks inherited
+Body content colour in both modes. The two documented token exceptions stay as
+recorded in the specification: light Muted `#80868B` is 3.68:1 on white and is
+used only for code line numbers/comments, and the light `outline` role is a
+non-text boundary. The system keyboard, status bar and any heads-up shown in
+some screenshots are Android UI, not AgentLAN colours.
 
 ## Verified behaviour in this set
 
-- **First-run permission:** fresh data showed the rationale on the Connect
-  screen; `Not now` launched no request; `Find hosts on Wi-Fi` launched the
-  `NEARBY_WIFI_DEVICES` dialog; deny showed the exact banner; a second deny
-  showed the permanent-denied banner with `Open settings`; Settings showed the
-  off status and `Open settings`; after granting the permission (simulated with
-  `pm grant` after the app's settings action) the banner cleared, discovery
-  auto-started and both test hosts appeared; Settings then read "Nearby devices
-  permission is allowed."
-- **Auto-discovery and manual fallback:** the first 1.1 build returned no
-  hosts. The root cause was in the app: `DiscoveryTracker`/`MdnsDiscovery`
-  passed the unresolved `onServiceFound` service (port 0 and empty TXT on
-  Android 15) into the candidate and rejected every resolved host. The fix
-  uses the resolved `NsdServiceInfo`; on the rebuilt 15:57 APK both test hosts
-  were accepted and shown. Manual entry and QR stayed active in every
-  permission state, and tapping a result prefilled the manual sheet.
-- **Background stop:** Back and Home kept the alert service, the ongoing
-  notification and the watchers running; swiping AgentLAN from Recents, the
-  Settings `Stop AgentLAN` button and the notification `Stop AgentLAN` action
-  each left no AgentLAN foreground service and no AgentLAN notifications; the
-  task closed on the two explicit stops; reopening restored the chat list and
-  alerts; saved connections, PINs, drafts/cache and settings survived.
-- **Work details:** Detailed + On completion defaults; one group per assistant
-  turn with no boxes; collapsed at completion with no member rows or actions;
-  member rows appear only inside an expanded group, reset to collapsed when the
-  group collapses; Verbose starts expanded and its header does not toggle;
-  Compact shows title/status/Summary/Output only; On next message collapses the
-  previous group when the next prompt is sent; the tool/thought Copy symbols
-  appear only on expanded content. A failed run's group status, live Retry/Edit
-  symbols and running Compact rows were not exercised live (unit and
-  instrumented tests cover them; no test host advertised `retryMessage` or
-  `editMessage`).
-- **Thinking:** DSH Flash showed `Thinking: Low` (model default) with only
-  Low/Medium/High in the sheet; selecting Medium sent `setThinking` and updated
-  the label; switching to Pro resolved to Low (Pro's first level) and listed
-  only Low/High; DeepSeek Chat (no levels) hid the chip; back to Flash returned
-  to Low. A one-shot host rejection of `setThinking("medium")` showed the error
-  notice and kept the valid `Low` selection. Pi showed the same filtering with
-  its stub models (Stub Model Low/Off/Low/High; Stub Fast no chip). Invalid
-  session thinking ids delivered by a host are covered by `ThinkingUiTest` and
-  the `ThinkingLevelsTest`/`ChatControllerTest` JVM tests because both hosts
-  normalize summaries.
-- **Version and icon:** `dumpsys` and the system App info screen show 1.1/3;
-  the monochrome adaptive icon layers are unchanged in source and in the build.
+- **No refused connections:** the saved real `pc-4080` connected to the live
+  DSH helper at 3083 and the real `Pi on pc-4080` connected to the live
+  AgentLAN Pi host at 7691 (both `/agentlan/v1/info` answered 200 before and
+  after); real DSH and Pi sessions listed and real chats opened read-only with
+  no Offline card or "host refused" message. The real Pi reloaded history
+  showed `Completed in 41 seconds`; a real DSH turn group showed `Stopped`
+  (neutral, no duration); the live DeepSeek-V4.1-Flash thinking sheet listed
+  exactly Off/Low/High/Max. The verification run did not restart, stop or
+  reload any live host and changed no model/thinking selection on a live
+  session.
+- **Ticks:** DSH cloud capture: `content-desc="Sent"` at +2.28 s before any
+  output, Read only after the first output, Read persists on reopen, failed
+  error-before-output gives `Delivery failed` with no Read and no group,
+  history prompts without delivery state show no tick. Pi capture:
+  `content-desc="Sent"` only at +2.23 s during the 2.5 s prefill, Read after
+  prefill/first output, `Completed in 3 seconds`; the stub's reloaded history
+  falls back to its 1-second floor and real Pi history is exact.
+- **Markdown:** headings, bold/italic, inline code, links, nested and task
+  lists, blockquote, GFM table, fenced code with gutter and Copy code, and a
+  horizontal rule all rendered on the phone. Links were rendered as underlined
+  Accent text but not tapped to open a browser.
+- **Work details:** live titles `Analyzing the request` → `Running commands` →
+  `Reading files` → `Completed in 17 seconds` against a host run of
+  17,735 ms; the same `Completed in 17 seconds` header restored after reopening
+  the chat; `Stopped` after Stop response and `Failed` after an error run, both
+  neutral and without duration; no separate group status label; expand/collapse
+  and action gating; Settings Verbose made the group always expanded and not
+  clickable, Detailed collapsed it again.
+- **Thinking:** the sheets listed only the selected model's current levels at
+  every step; Unseen One (Turbo/Zen/Quantum) and Nova Niner (Spark/Orbit)
+  showed arbitrary unseen labels and order; the live catalog replacement
+  refreshed the chip Max→High and added Nova Niner without a reconnect; the
+  restored catalog reverted both; Pi's stub model showed Off/Low/High and
+  Stub Fast hid the chip.
+- **Regressions:** revoked nearby permission showed the permanent-denied
+  banner with `Open settings` while manual connect and QR stayed available;
+  granting the permission removed the banner and started discovery, which
+  found the real mDNS-advertised Pi host; Settings defaults, sections and
+  persistence, the alert service, Settings `Stop AgentLAN`, HOME persistence,
+  reopen recovery and the notification `Stop AgentLAN` action in `dumpsys`
+  were verified (the shade action itself was not re-tapped on v1.2; it was
+  verified on v1.1 and is unchanged); the icon layers are unchanged; Light and
+  Dark switching and the exact v1.2 colours matched.
+- **Stability:** no `FATAL EXCEPTION`, ANR or app crash in the crash buffer or
+  logcat across the run; cold-start median 480 ms, warm median 46 ms; heavy
+  real-DSH scroll jank median 3.44% (warmed 3.35%), comparable to v1.1 within
+  device noise. Full device record and limitations:
+  [testing.md](../testing.md) section 5.1.
 
 ## Sanitisation
 
-- Private LAN addresses and ports in the app screens are painted out with the
-  surrounding background colour (chat-list connection lines, settings connection
-  rows and the saved-connection line in `discovery-manual-prefill-dark.png`,
-  which the automatic sanitisation pass had missed). No host address or port is readable in
-  the public images.
-- The Wi-Fi network name in the notification-shade capture is painted out.
-  Test PINs are not shown; the manual-sheet screenshots show only the keyboard
-  PIN dots or the PIN field placeholder.
-- Connection display names are the fixture test-host names `AgentLAN QA DSH`
-  and `AgentLAN QA Pi`; chat titles and prompts are fixture data
-  (`Fix login bug`, `Release checklist`, `Old prototype notes`, "Where is the
-  banana?", "In the fruit bowl.", `HOLD`, `Echo: QA`, `Echo: second`). No local
-  machine name, user name, real transcript, account, PIN, session cookie or
-  token appears.
+- The 27 app captures come from the sanitised verification set. The
+  automatic capture sanitiser paints private values with the solid `#202124` privacy colour; in
+  `perm-granted.png`, `perm-revoked.png` and `qa-pi-connected.png` those
+  rectangles were repainted with the surrounding background colour
+  (`#F8F9FA` card or `#FFFFFF` page) in release preparation, so values are
+  painted out with no dark blocks, as in the v1.1 set.
+- Painted out: private LAN addresses, ports and host labels of the real saved
+  and discovered hosts in the permission and connection captures. The fixture
+  connection names `AgentLAN QA DSH` and `AgentLAN QA Pi` remain; the fixture
+  endpoint lines are painted out.
+- Chat content is fixture data (`tickcheck`, `pitick2`, `[fail]`, `[error]`,
+  `Markdown showcase`, `Work details QA`, `Hold and stop QA`, `Error run QA`,
+  `Seed prompt for ticks`, `Echo: QA`, and similar). No PIN, cookie, token,
+  serial, real transcript, account or local machine name appears. Test PINs
+  are never shown.
+- Raw captures, the verification harness, device logs, UI dumps with LAN
+  endpoints and the private live-host captures remain outside the public
+  repository under the gitignored `.local/` directory.
 - The launcher-icon screenshots are cropped to the AgentLAN icon or its
-  App-info header; the full app drawer, which shows unrelated third-party apps,
-  is not published. The notification-shade capture includes unrelated system
-  and PowerMaster notifications; they are not AgentLAN UI.
-- Raw captures, device logs, the UI dumps and the analysis scripts remain
-  outside the public repository under the gitignored `.local/` directory.
+  App-info header; the full app drawer, which shows unrelated third-party
+  apps, is not published. The App info capture contains only AgentLAN's own
+  system screen.
 
 ## History
 
 v1.0 verification screenshots (the green `#c8e3ce` light theme, the mint dark
-theme, the approval sheet and the five-screen theme set) were published in the
-v1.0 release and remain in the repository history. The v1.1 set replaces them
-for the current release; the three icon screenshots are carried over unchanged
-because the icon did not change. The v1.0 measurements and limitations are
-recorded in the v1.0 release notes and in [testing.md](../testing.md). No
-screenshot from the v1.0 theme set is presented as a v1.1 screen.
+theme, the approval sheet and the five-screen theme set) and the v1.1 set
+(palette, work details, permission, shutdown and thinking screens) were
+published in their releases and remain in the repository history. The v1.2 set
+replaces them for the current release: 27 sanitised v1.2 app captures + the
+new v1.2 App info version capture + the 3 retained v1.0 icon checks (31 PNGs).
+No screenshot from the v1.0 or v1.1 theme set is presented as a v1.2 screen.

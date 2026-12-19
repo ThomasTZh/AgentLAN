@@ -331,6 +331,109 @@ class ThinkingLevelsTest {
     }
 
     @Test
+    fun unseenModelIdsAndNovelLevelListsAreUsedFaithfullyWithoutSharing() {
+        // New or unknown model ids carry their own host-advertised levels; none
+        // of these ids is known to the client and none shares another model's list.
+        val nova = ModelOption(
+            id = "nova-9b-preview",
+            label = "Nova 9B Preview",
+            supportsThinking = true,
+            thinking = listOf(
+                ThinkingOption("eco", "Eco"),
+                ThinkingOption("balanced", "Balanced"),
+                ThinkingOption("turbo", "Turbo Max"),
+            ),
+            defaultThinking = "balanced",
+        )
+        val quantum = ModelOption(
+            id = "quantum-1",
+            label = "Quantum 1",
+            supportsThinking = true,
+            thinking = emptyList(),
+        )
+        val other = ModelOption(
+            id = "other-vendor::solo-7",
+            label = "Solo 7",
+            supportsThinking = true,
+            thinking = listOf(ThinkingOption("solo", "Solo")),
+            defaultThinking = "solo",
+        )
+        val models = listOf(nova, quantum, other)
+        val legacyTop = listOf(ThinkingOption("legacy-low", "Legacy Low"), ThinkingOption("legacy-high", "Legacy High"))
+
+        assertEquals(
+            listOf("eco", "balanced", "turbo"),
+            ThinkingLevels.levelsForModel("nova-9b-preview", models, legacyTop).map { it.id },
+        )
+        assertEquals(
+            listOf("Eco", "Balanced", "Turbo Max"),
+            ThinkingLevels.levelsForModel("nova-9b-preview", models, legacyTop).map { it.label },
+        )
+        assertEquals(emptyList<ThinkingOption>(), ThinkingLevels.levelsForModel("quantum-1", models, legacyTop))
+        assertEquals(
+            listOf("solo"),
+            ThinkingLevels.levelsForModel("other-vendor::solo-7", models, legacyTop).map { it.id },
+        )
+
+        // Resolution for the unseen model uses its own levels and its own default,
+        // not another model's list and not the top-level legacy default.
+        val resolution = ThinkingLevels.resolve(
+            model = nova,
+            fallbackThinking = legacyTop,
+            topDefaultThinking = "legacy-high",
+            currentThinking = "bogus",
+        )
+        assertEquals(listOf("eco", "balanced", "turbo"), resolution.options.map { it.id })
+        assertEquals("balanced", resolution.selectedId)
+        assertEquals("Balanced", resolution.selectedLabel)
+        assertEquals("Solo", ThinkingLevels.resolve(other, legacyTop, "legacy-high", "bogus").selectedLabel)
+        assertEquals(emptyList<ThinkingOption>(), ThinkingLevels.resolve(quantum, legacyTop, "legacy-high", "eco").options)
+
+        // A model's own levels work even when the top-level legacy catalog is empty.
+        val ownListOnly = state(
+            models = listOf(nova),
+            thinking = emptyList(),
+            defaultModel = "nova-9b-preview",
+            defaultThinking = null,
+            session = SessionSummary(id = "s1", model = "nova-9b-preview", thinking = "balanced"),
+        )
+        assertTrue(ownListOnly.showThinkingPicker)
+        assertEquals(listOf("eco", "balanced", "turbo"), ownListOnly.thinkingOptions.map { it.id })
+        assertEquals("balanced", ownListOnly.currentThinkingId)
+        assertEquals("Balanced", ownListOnly.currentThinkingLabel)
+    }
+
+    @Test
+    fun hostAdvertisedDeepSeekFlashLevelsAppearExactlyAsOffLowHighMax() {
+        // DSH Flash's four levels are host-advertised data, not a client special
+        // case; the same path displays any ordered id/label list verbatim.
+        val flash = ModelOption(
+            id = "deepseek-official/deepseek-flash",
+            label = "DeepSeek Flash",
+            supportsThinking = true,
+            thinking = listOf(
+                ThinkingOption("off", "Off"),
+                ThinkingOption("low", "Low"),
+                ThinkingOption("high", "High"),
+                ThinkingOption("max", "Max"),
+            ),
+            defaultThinking = "off",
+        )
+        val s = state(
+            models = listOf(flash),
+            thinking = listOf(ThinkingOption("legacy", "Legacy")),
+            defaultModel = "deepseek-official/deepseek-flash",
+            defaultThinking = "off",
+            session = SessionSummary(id = "s1", model = "deepseek-official/deepseek-flash", thinking = "high"),
+        )
+        assertEquals(listOf("off", "low", "high", "max"), s.thinkingOptions.map { it.id })
+        assertEquals(listOf("Off", "Low", "High", "Max"), s.thinkingOptions.map { it.label })
+        assertEquals("high", s.currentThinkingId)
+        assertEquals("High", s.currentThinkingLabel)
+        assertTrue(s.showThinkingPicker)
+    }
+
+    @Test
     fun suppressedFallbackHidesTheChipUntilReconciled() {
         val suppressed = state(suppressed = true)
         assertFalse(suppressed.showThinkingPicker)

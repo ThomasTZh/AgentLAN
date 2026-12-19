@@ -35,6 +35,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,15 +127,27 @@ fun ChatListScreen(
     var deleteBusy by remember { mutableStateOf(false) }
 
     val online = phase is ConnectionPhase.Online
+    // One connection epoch is one successful handshake; catalog/phase value
+    // updates within the same epoch are not reconnects and must not trigger
+    // another host list refresh.
+    var lastRefreshedEpoch by remember(runtime, controller) { mutableLongStateOf(-1L) }
 
-    LaunchedEffect(runtime, phase) {
+    // Show the cached list immediately, once per controller. Phase changes
+    // (Connecting/Authenticating/Offline and backoff retries) must not re-read
+    // and re-group the cached list from disk every time.
+    LaunchedEffect(runtime, controller) {
+        controller.loadCached()
+    }
+
+    LaunchedEffect(runtime, phase, controller) {
         val capabilities = runtime.capabilities()
-        controller.setCapabilities(capabilities)
+        controller.setCapabilities(capabilities, authoritative = online)
         picker.setCapabilities(capabilities)
         controller.setConnection(connectionUi(phase))
-        // Show the cached list immediately (also while connecting); refresh replaces it when online.
-        controller.loadCached()
-        if (online) controller.refresh()
+        if (online && lastRefreshedEpoch != runtime.connectionEpoch) {
+            lastRefreshedEpoch = runtime.connectionEpoch
+            controller.refresh()
+        }
     }
 
     LaunchedEffect(runtime) {

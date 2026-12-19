@@ -8,6 +8,7 @@ import {
   mapTurnEndReason,
   maxEventSeq,
   openTurnFromEvents,
+  userItemIdForEvent,
   userItemIdForRequest,
 } from '../src/transcript.js';
 
@@ -91,6 +92,19 @@ function createClientTranscript() {
       if (event.type === 'assistant' || event.type === 'thinking' || event.type === 'tool') {
         if (!items.has(event.itemId)) order.push(event.itemId);
         items.set(event.itemId, event.item);
+        return;
+      }
+      if (event.type === 'run' && ['finished', 'stopped', 'error'].includes(event.status)) {
+        // A live client completes the turn timing from the terminal run event.
+        for (const [id, item] of [...items]) {
+          if (item.role !== 'user' || item.kind !== 'message' || item.runId !== event.runId) continue;
+          const turn = {
+            ...(item.turn ?? { startedAt: event.startedAt ?? item.createdAt }),
+            ...(typeof event.endedAt === 'number' ? { endedAt: event.endedAt } : {}),
+            status: event.status,
+          };
+          items.set(id, { ...item, turn });
+        }
       }
     },
     snapshot() {
@@ -351,6 +365,14 @@ test('live replay round-trips to the historical transcript (normalized events ro
       }
     }
     for (const outgoing of live.ingestDurable(event, { live: true })) client.apply(outgoing);
+    if (event.type === 'turn/end') {
+      client.apply({
+        type: 'run',
+        runId: `run_turn_${event.data.turn}`,
+        status: mapTurnEndReason(event.data.reason).status,
+        endedAt: event.time,
+      });
+    }
   }
   assert.deepEqual(client.snapshot(), historical);
   assert.deepEqual(live.snapshot(), historical);
@@ -368,4 +390,78 @@ test('live replay round-trips to the historical transcript (normalized events ro
       ['asst_2_1', 'message'],
     ],
   );
+});
+
+test('user item ids from durable events and delivery overlays on transcript state', () => {
+  assert.equal(userItemIdForEvent(userMessage(3, { id: 'msg_u1', rpcId: 'req_1' })), 'user_req_1');
+  assert.equal(userItemIdForEvent(userMessage(4, { id: 'msg_u2' })), 'user_msg_u2');
+  assert.equal(userItemIdForEvent(ev('user/message', 7, { role: 'user', source: { kind: 'user' }, content: [] })), 'user_evt_7');
+
+  const state = new TranscriptState('s1', { runIdForTurn: (turn) => `run_${turn}` });
+  state.ingestDurable(turnStart(0, 1));
+  state.ingestDurable(userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'First' }));
+  state.ingestDurable(turnEnd(2, 1));
+  state.ingestDurable(turnStart(3, 2));
+  state.ingestDurable(userMessage(4, { id: 'msg_u2', rpcId: 'req_2', text: 'Second' }));
+  assert.equal(state.findUserItemIdForRun('run_1'), 'user_req_1');
+  assert.equal(state.findUserItemIdForRun('run_2'), 'user_req_2');
+  assert.equal(state.findUserItemIdForRun('run_missing'), undefined);
+
+  // Delivery overlays merge in place and untouched non-user items are ignored.
+  assert.equal(state.setDelivery('asst_1_1', { sentAt: 1 }), false);
+  assert.equal(state.setDelivery('user_req_1', { sentAt: 10 }), true);
+  assert.equal(state.setDelivery('user_req_1', { readAt: 20 }), true);
+  assert.deepEqual(state.snapshot().find((item) => item.id === 'user_req_1').delivery, { sentAt: 10, readAt: 20 });
+  assert.equal(state.snapshot().find((item) => item.id === 'user_req_2').delivery, undefined);
+  assert.equal(state.setDelivery('user_req_1', {}), true);
+  assert.deepEqual(state.snapshot().find((item) => item.id === 'user_req_1').delivery, { sentAt: 10, readAt: 20 });
+});
+
+test('turn timing is attached to user items from durable turn start/end events', () => {
+  const events = [
+    turnStart(0, 1),
+    userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'First' }),
+    assistantMessage(2, { turn: 1, step: 1, text: 'Answer one' }),
+    turnEnd(3, 1, { kind: 'completed' }),
+    turnStart(4, 2),
+    userMessage(5, { id: 'msg_u2', rpcId: 'req_2', text: 'Second' }),
+    turnEnd(6, 2, { kind: 'error', error: { message: 'boom' } }),
+    turnStart(7, 3),
+    userMessage(8, { id: 'msg_u3', rpcId: 'req_3', text: 'Third' }),
+    turnEnd(9, 3, { kind: 'aborted', reason: { kind: 'user' } }),
+    turnStart(10, 4),
+    userMessage(11, { id: 'msg_u4', rpcId: 'req_4', text: 'Still running' }),
+  ];
+  const users = TranscriptState.fromEvents('s1', events).snapshot().filter((item) => item.role === 'user');
+  assert.deepEqual(users.map((item) => item.turn), [
+    { startedAt: T0, endedAt: T0 + 300, status: 'finished' },
+    { startedAt: T0 + 400, endedAt: T0 + 600, status: 'error' },
+    { startedAt: T0 + 700, endedAt: T0 + 900, status: 'stopped' },
+    { startedAt: T0 + 1000, status: 'running' },
+  ]);
+
+  // Further end reasons map through the same run-status vocabulary.
+  const maxTokens = TranscriptState.fromEvents('s2', [
+    turnStart(0, 1),
+    userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'Long answer' }),
+    turnEnd(2, 1, { kind: 'max-tokens' }),
+  ]);
+  assert.deepEqual(maxTokens.snapshot()[0].turn, { startedAt: T0, endedAt: T0 + 200, status: 'finished' });
+
+  // A live state updates the existing user item when the turn ends.
+  const live = new TranscriptState('s1');
+  live.ingestDurable(turnStart(0, 1));
+  live.ingestDurable(userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'Live' }));
+  assert.deepEqual(live.snapshot()[0].turn, { startedAt: T0, status: 'running' });
+  live.ingestDurable(turnEnd(2, 1, { kind: 'completed' }));
+  assert.deepEqual(live.snapshot()[0].turn, { startedAt: T0, endedAt: T0 + 200, status: 'finished' });
+
+  // Without a turn/start timestamp the host does not invent timing.
+  const untimed = TranscriptState.fromEvents('s3', [userMessage(0, { id: 'msg_u1', rpcId: 'req_1', text: 'No turn start' })]);
+  assert.equal(untimed.snapshot()[0].turn, undefined);
+  const noEndTime = TranscriptState.fromEvents('s4', [
+    { type: 'turn/start', seq: 0, data: { turn: 1 } },
+    { type: 'user/message', seq: 1, data: { id: 'msg_u1', role: 'user', source: { kind: 'user', rpcId: 'req_1' }, content: [{ type: 'text', text: 'No times' }] } },
+  ]);
+  assert.equal(noEndTime.snapshot()[0].turn, undefined);
 });

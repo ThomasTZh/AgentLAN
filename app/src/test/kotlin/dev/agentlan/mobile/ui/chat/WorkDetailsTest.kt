@@ -5,6 +5,7 @@ import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.proto.TurnTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,7 +14,8 @@ import org.junit.Test
 /** Pure JVM tests for Work details grouping, statuses, settings matrix and collapse timing. */
 class WorkDetailsTest {
 
-    private fun user(id: String) = TranscriptItem(id = id, role = "user", kind = "message", text = "prompt $id")
+    private fun user(id: String, turn: TurnTiming? = null) =
+        TranscriptItem(id = id, role = "user", kind = "message", text = "prompt $id", turn = turn)
     private fun assistant(id: String, status: String = "complete") =
         TranscriptItem(id = id, role = "assistant", kind = "message", text = "answer $id", status = status)
 
@@ -31,6 +33,7 @@ class WorkDetailsTest {
         itemStatus: String? = null,
         runId: String? = null,
         outputStatus: String? = status,
+        name: String = "bash",
     ) = TranscriptItem(
         id = id,
         role = "assistant",
@@ -38,7 +41,7 @@ class WorkDetailsTest {
         text = output,
         status = itemStatus,
         runId = runId,
-        tool = ToolState(callId = "call_$id", name = "bash", output = output, status = outputStatus),
+        tool = ToolState(callId = "call_$id", name = name, output = output, status = outputStatus),
     )
 
     private fun notice(id: String) = TranscriptItem(id = id, role = "assistant", kind = "notice", text = "notice $id")
@@ -187,6 +190,273 @@ class WorkDetailsTest {
             WorkDetailsGroupStatus.FAILED,
             statusOf(thinking("th1", status = "failed"), tool("t1", status = "stopped", itemStatus = "stopped")),
         )
+    }
+
+    // ---- Turn timing and DSH header -----------------------------------------
+
+    @Test
+    fun groupsCarryTheStartingUserItemAndItsTurnTiming() {
+        val layout = WorkDetailsBuilder.build(
+            listOf(
+                thinking("th0"),
+                user("u1", TurnTiming(startedAt = 100, endedAt = 200, status = "finished")),
+                thinking("th1"),
+                assistant("a1"),
+                user("u2", TurnTiming(startedAt = 300, status = "running")),
+                tool("t1"),
+            ),
+        )
+        assertEquals(3, layout.groups.size)
+        // Leading work before any user message has no timing owner.
+        assertEquals(null, layout.groups[0].userItem)
+        assertEquals("u1", layout.groups[1].userItem?.id)
+        assertEquals(TurnTiming(100, 200, "finished"), layout.groups[1].userItem?.turn)
+        assertEquals("u2", layout.groups[2].userItem?.id)
+        assertEquals(300L, layout.groups[2].userItem?.turn?.startedAt)
+        assertEquals("running", layout.groups[2].userItem?.turn?.status)
+    }
+
+    @Test
+    fun turnStatusIsAuthoritativeForHistoryGroupStatus() {
+        fun status(turn: TurnTiming?): WorkDetailsGroupStatus {
+            val layout = WorkDetailsBuilder.build(listOf(user("u1", turn), thinking("th1", status = "complete")))
+            return WorkDetailsBuilder.groupStatus(layout.groups.single(), null, emptyMap(), isCurrentTurn = false)
+        }
+        assertEquals(WorkDetailsGroupStatus.COMPLETED, status(TurnTiming(100, 200, "finished")))
+        assertEquals(WorkDetailsGroupStatus.STOPPED, status(TurnTiming(100, 200, "stopped")))
+        assertEquals(WorkDetailsGroupStatus.FAILED, status(TurnTiming(100, 200, "error")))
+        assertEquals(WorkDetailsGroupStatus.RUNNING, status(TurnTiming(100, null, "running")))
+        // Without a turn block the member lifecycle still decides history status.
+        assertEquals(WorkDetailsGroupStatus.COMPLETED, status(null))
+
+        // A terminal live outcome wins over a stale running turn block.
+        val live = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(100, null, "running")),
+                thinking("th1", status = "streaming", runId = "r1"),
+            ),
+        )
+        assertEquals(
+            WorkDetailsGroupStatus.COMPLETED,
+            WorkDetailsBuilder.groupStatus(live.groups.single(), null, mapOf("r1" to "finished"), isCurrentTurn = true),
+        )
+    }
+
+    @Test
+    fun dshHeaderShowsLiveActivityTitleForRunningGroups() {
+        fun header(vararg items: TranscriptItem): String {
+            val group = WorkDetailsBuilder.build(items.toList()).groups.single()
+            return WorkDetailsHeader.headerText(
+                group = group,
+                status = WorkDetailsGroupStatus.RUNNING,
+                runOutcomes = emptyMap(),
+                runTimings = emptyMap(),
+            )
+        }
+        val streamingThinking = thinking("th1", status = "streaming", runId = "r1")
+        // No running tool: analyzing the request (streaming or just before a tool).
+        assertEquals("Analyzing the request", header(user("u1"), streamingThinking))
+        assertEquals(
+            "Analyzing the request",
+            header(user("u1"), thinking("th1", status = "complete", runId = "r1")),
+        )
+        // Latest running tool's category wins.
+        assertEquals(
+            "Running commands",
+            header(
+                user("u1"),
+                streamingThinking,
+                tool("t1", status = "running", itemStatus = "running", runId = "r1", name = "bash"),
+            ),
+        )
+        assertEquals(
+            "Searching the web",
+            header(
+                user("u1"),
+                tool("t1", status = "running", itemStatus = "running", runId = "r1", name = "bash"),
+                tool("t2", status = "running", itemStatus = "running", runId = "r1", name = "web_search"),
+            ),
+        )
+        // Completed tools do not count as running; fall back to analyzing.
+        assertEquals(
+            "Analyzing the request",
+            header(
+                user("u1"),
+                streamingThinking,
+                tool("t1", status = "completed", itemStatus = "complete", runId = "r1", name = "bash"),
+            ),
+        )
+    }
+
+    @Test
+    fun dshHeaderMapsToolNamesToActivityCategories() {
+        for (name in listOf("bash", "pwsh", "exec_command", "write_stdin", "terminal_exec", "BASH")) {
+            assertEquals("Running commands", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        assertEquals("Reading files", WorkDetailsHeader.toolActivityTitle("read"))
+        for (name in listOf("read_image", "view_image")) {
+            assertEquals("Reading images", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        assertEquals("Writing files", WorkDetailsHeader.toolActivityTitle("write"))
+        for (name in listOf("edit", "apply_patch")) {
+            assertEquals("Editing files", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        for (name in listOf("grep", "glob", "code_inspect", "workspace_inspect")) {
+            assertEquals("Searching code", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        assertEquals("Running code", WorkDetailsHeader.toolActivityTitle("run_code"))
+        assertEquals("Searching the web", WorkDetailsHeader.toolActivityTitle("web_search"))
+        assertEquals("Visiting web pages", WorkDetailsHeader.toolActivityTitle("web_fetch"))
+        for (name in listOf("subagent", "subagent_explore")) {
+            assertEquals("Coordinating subagents", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        for (name in listOf("todo_write", "create_goal", "update_goal", "get_goal")) {
+            assertEquals("Updating the plan", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        for (name in listOf("ask_user_question", "request_user_input")) {
+            assertEquals("Waiting for your action", WorkDetailsHeader.toolActivityTitle(name))
+        }
+        for (name in listOf("unknown_tool", "inspect", "", null)) {
+            assertEquals("Calling tools", WorkDetailsHeader.toolActivityTitle(name))
+        }
+    }
+
+    @Test
+    fun dshHeaderShowsCompletedInDurationFromHistoryTurnTiming() {
+        fun header(turn: TurnTiming?): String {
+            val layout = WorkDetailsBuilder.build(listOf(user("u1", turn), thinking("th1", runId = "r1")))
+            val group = layout.groups.single()
+            val status = WorkDetailsBuilder.groupStatus(group, null, emptyMap(), isCurrentTurn = false)
+            return WorkDetailsHeader.headerText(group, status, emptyMap(), emptyMap())
+        }
+        assertEquals("Completed in 5 seconds", header(TurnTiming(1_000, 6_000, "finished")))
+        // elapsed = max(1000, endedAt - startedAt): sub-second gaps clamp to one second.
+        assertEquals("Completed in 1 second", header(TurnTiming(1_000, 1_000, "finished")))
+        assertEquals("Completed in 1 second", header(TurnTiming(1_000, 1_500, "finished")))
+        assertEquals("Completed in 1 minute 0 seconds", header(TurnTiming(1_000, 61_000, "finished")))
+        assertEquals("Completed in 1 hour 2 minutes 3 seconds", header(TurnTiming(1_000, 3_724_000, "finished")))
+        // Stopped/error show labels with no duration.
+        assertEquals("Stopped", header(TurnTiming(1_000, 6_000, "stopped")))
+        assertEquals("Failed", header(TurnTiming(1_000, 6_000, "error")))
+        // Finished without both real timestamps shows the neutral label, never a fake duration.
+        assertEquals("Completed", header(TurnTiming(1_000, null, "finished")))
+        assertEquals("Completed", header(TurnTiming(null, 6_000, "finished")))
+        assertEquals("Completed", header(null))
+    }
+
+    @Test
+    fun dshHeaderPrefersTurnStartAndUsesLiveRunEndForCompletedTurn() {
+        // DSH run.startedAt is prompt acceptance; the user item's turn.startedAt
+        // is the exact turn start and must win once it has arrived.
+        val withTurn = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(startedAt = 1_000, status = "running")),
+                thinking("th1", status = "streaming", runId = "r1"),
+            ),
+        ).groups.single()
+        val outcomes = mapOf("r1" to "finished")
+        val timings = mapOf("r1" to RunTiming(startedAt = 500, endedAt = 6_500))
+        assertEquals(
+            WorkDetailsGroupStatus.COMPLETED,
+            WorkDetailsBuilder.groupStatus(withTurn, null, outcomes, isCurrentTurn = true),
+        )
+        // turn.startedAt 1000 -> terminal run endedAt 6500 = 5.5s -> 5 seconds.
+        assertEquals(
+            "Completed in 5 seconds",
+            WorkDetailsHeader.headerText(withTurn, WorkDetailsGroupStatus.COMPLETED, outcomes, timings),
+        )
+
+        // Until the turn block arrives, fall back to the run's host startedAt.
+        val withoutTurn = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", status = "streaming", runId = "r1"),
+            ),
+        ).groups.single()
+        assertEquals(
+            "Completed in 6 seconds",
+            WorkDetailsHeader.headerText(withoutTurn, WorkDetailsGroupStatus.COMPLETED, outcomes, timings),
+        )
+
+        // A finished history turn uses its own persisted end boundary.
+        val history = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(startedAt = 1_000, endedAt = 8_000, status = "finished")),
+                thinking("th1", runId = "r1"),
+            ),
+        ).groups.single()
+        assertEquals(
+            "Completed in 7 seconds",
+            WorkDetailsHeader.headerText(history, WorkDetailsGroupStatus.COMPLETED, outcomes, timings),
+        )
+    }
+
+    @Test
+    fun dshHeaderNeverFabricatesDurationFromMissingTiming() {
+        val noTurnLive = WorkDetailsBuilder.build(
+            listOf(user("u1"), thinking("th1", status = "streaming", runId = "r1")),
+        ).groups.single()
+        val outcomes = mapOf("r1" to "finished")
+        // Run finished (status finished) but the host never reported a start.
+        assertEquals(
+            "Completed",
+            WorkDetailsHeader.headerText(
+                noTurnLive,
+                WorkDetailsGroupStatus.COMPLETED,
+                outcomes,
+                mapOf("r1" to RunTiming(startedAt = null, endedAt = 6_000)),
+            ),
+        )
+        // Missing end boundary on a finished turn.
+        assertEquals(
+            "Completed",
+            WorkDetailsHeader.headerText(
+                noTurnLive,
+                WorkDetailsGroupStatus.COMPLETED,
+                outcomes,
+                mapOf("r1" to RunTiming(startedAt = 1_000, endedAt = null)),
+            ),
+        )
+        // Error turn with complete members stays Failed, never Completed in.
+        val errorTurn = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(startedAt = 1_000, endedAt = 2_000, status = "error")),
+                thinking("th1", status = "complete"),
+            ),
+        ).groups.single()
+        val errorStatus = WorkDetailsBuilder.groupStatus(errorTurn, null, emptyMap(), isCurrentTurn = false)
+        assertEquals(WorkDetailsGroupStatus.FAILED, errorStatus)
+        assertEquals(
+            "Failed",
+            WorkDetailsHeader.headerText(errorTurn, errorStatus, emptyMap(), emptyMap()),
+        )
+    }
+
+    @Test
+    fun dshHeaderToneMarksOnlyLiveActivityAndNeverSettledSuccessOrFailure() {
+        assertEquals(WorkDetailsHeader.Tone.ACTIVE, WorkDetailsHeader.tone(WorkDetailsGroupStatus.RUNNING))
+        // Completed, failed and stopped headers stay neutral: the collapsed header
+        // is never marked as a success or failure status colour.
+        for (status in listOf(
+            WorkDetailsGroupStatus.COMPLETED,
+            WorkDetailsGroupStatus.FAILED,
+            WorkDetailsGroupStatus.STOPPED,
+        )) {
+            assertEquals("status $status", WorkDetailsHeader.Tone.NEUTRAL, WorkDetailsHeader.tone(status))
+        }
+    }
+
+    @Test
+    fun dshDurationFormattingCoversSecondsMinutesAndHours() {
+        assertEquals("1 second", WorkDetailsHeader.formatDuration(1_000))
+        assertEquals("5 seconds", WorkDetailsHeader.formatDuration(5_000))
+        assertEquals("59 seconds", WorkDetailsHeader.formatDuration(59_999))
+        assertEquals("1 minute 0 seconds", WorkDetailsHeader.formatDuration(60_000))
+        assertEquals("1 minute 1 second", WorkDetailsHeader.formatDuration(61_000))
+        assertEquals("59 minutes 59 seconds", WorkDetailsHeader.formatDuration(3_599_000))
+        assertEquals("1 hour 0 minutes 0 seconds", WorkDetailsHeader.formatDuration(3_600_000))
+        assertEquals("1 hour 2 minutes 3 seconds", WorkDetailsHeader.formatDuration(3_723_000))
+        assertEquals("1 hour 1 minute 1 second", WorkDetailsHeader.formatDuration(3_661_000))
     }
 
     // ---- State machine helpers ---------------------------------------------

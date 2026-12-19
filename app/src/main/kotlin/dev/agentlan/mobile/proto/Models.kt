@@ -182,6 +182,19 @@ data class DeliveryState(
     val error: String? = null,
 )
 
+/**
+ * Real turn/run boundaries for a user message that starts an assistant turn
+ * (host-protocol section 8.7). [startedAt]/[endedAt] are epoch milliseconds
+ * from host turn/run boundaries; [endedAt] is absent while running. Hosts
+ * omit the whole block when the timing is unknown; clients never fabricate it.
+ */
+@Serializable
+data class TurnTiming(
+    val startedAt: Long? = null,
+    val endedAt: Long? = null,
+    val status: String = "running",
+)
+
 @Serializable
 data class TranscriptItem(
     val id: String,
@@ -196,6 +209,8 @@ data class TranscriptItem(
     val attachments: List<Attachment> = emptyList(),
     val tool: ToolState? = null,
     val delivery: DeliveryState? = null,
+    /** Optional turn timing on the user message that starts a turn. */
+    val turn: TurnTiming? = null,
     val editOf: String? = null,
     val retryOf: String? = null,
     val meta: JsonObject? = null,

@@ -209,6 +209,90 @@ class ProtocolTest {
     }
 
     @Test
+    fun parsesConnectionWideCatalogReplacementAndPreservesHostOrder() {
+        val message = ProtocolMessages.parseRecord(
+            """
+            {"type":"catalog",
+             "models":[
+               {"id":"nova-9b-preview","label":"Nova 9B Preview","provider":"lab","supportsVision":false,"supportsThinking":true,
+                "thinking":[{"id":"eco","label":"Eco"},{"id":"balanced","label":"Balanced"},{"id":"turbo","label":"Turbo Max"}],
+                "defaultThinking":"balanced"},
+               {"id":"quantum-1","label":"Quantum 1","supportsThinking":false,"thinking":[]}
+             ],
+             "thinking":[{"id":"eco","label":"Eco"},{"id":"turbo","label":"Turbo Max"}],
+             "defaultModel":"nova-9b-preview","defaultThinking":"eco",
+             "capabilities":{"modelPicker":true,"thinkingPicker":true,"deliveryTicks":true},
+             "sessionId":"ignored","unknownField":1}
+            """.trimIndent(),
+        )
+        assertTrue(message is ServerMessage.Event)
+        val event = (message as ServerMessage.Event).event
+        assertTrue(event is CatalogEvent)
+        val catalog = event as CatalogEvent
+        // A catalog is connection-wide: no session id or summary even if echoed.
+        assertNull(catalog.sessionId)
+        assertNull(catalog.session)
+        assertEquals(listOf("nova-9b-preview", "quantum-1"), catalog.models.map { it.id })
+        assertEquals(
+            listOf("eco", "balanced", "turbo"),
+            catalog.models[0].thinking!!.map { it.id },
+        )
+        assertEquals(
+            listOf("Eco", "Balanced", "Turbo Max"),
+            catalog.models[0].thinking!!.map { it.label },
+        )
+        assertEquals("balanced", catalog.models[0].defaultThinking)
+        assertEquals(emptyList<ThinkingOption>(), catalog.models[1].thinking)
+        assertEquals(listOf("eco", "turbo"), catalog.thinking.map { it.id })
+        assertEquals("nova-9b-preview", catalog.defaultModel)
+        assertEquals("eco", catalog.defaultThinking)
+        assertTrue(catalog.capabilities.modelPicker)
+        assertTrue(catalog.capabilities.thinkingPicker)
+        assertTrue(catalog.capabilities.deliveryTicks)
+        assertFalse(catalog.capabilities.rename)
+        assertFalse(catalog.capabilities.pin)
+    }
+
+    @Test
+    fun catalogOmittedDefaultsAreNullAndReplaceHelloFields() {
+        val event = ProtocolMessages.parseEvent(
+            ProtocolMessages.jsonObject(
+                """{"type":"catalog","models":[{"id":"plain","label":"Plain","thinking":[]}],"thinking":[],"capabilities":{"modelPicker":true}}""",
+            ),
+        ) as CatalogEvent
+        assertNull(event.defaultModel)
+        assertNull(event.defaultThinking)
+        assertEquals(emptyList<ThinkingOption>(), event.thinking)
+        assertEquals(listOf("plain"), event.models.map { it.id })
+        // Missing capability keys are false: a catalog is a full replacement.
+        assertTrue(event.capabilities.modelPicker)
+        assertFalse(event.capabilities.thinkingPicker)
+        assertFalse(event.capabilities.deliveryTicks)
+
+        val hello = HelloMessage(
+            protocol = 1,
+            harness = "dsh",
+            name = "Desk DSH",
+            capabilities = Capabilities(modelPicker = true, thinkingPicker = true),
+            models = listOf(ModelOption(id = "old", thinking = listOf(ThinkingOption("low", "Low")))),
+            thinking = listOf(ThinkingOption("low", "Low")),
+            defaultModel = "old",
+            defaultThinking = "low",
+        )
+        val updated = hello.withCatalog(event)
+        assertEquals(listOf("plain"), updated.models.map { it.id })
+        assertEquals(emptyList<ThinkingOption>(), updated.thinking)
+        assertNull(updated.defaultModel)
+        assertNull(updated.defaultThinking)
+        assertTrue(updated.capabilities.modelPicker)
+        assertFalse(updated.capabilities.thinkingPicker)
+        // Other hello identity fields stay untouched.
+        assertEquals("dsh", updated.harness)
+        assertEquals("Desk DSH", updated.name)
+        assertEquals(1, updated.protocol)
+    }
+
+    @Test
     fun parsesResultAndCorrelatedErrorEnvelopes() {
         val result = ProtocolMessages.parseRecord("""{"type":"result","id":"c17","data":{"sessions":[]}}""")
         assertTrue(result is ServerMessage.Result)
@@ -417,6 +501,45 @@ class ProtocolTest {
         assertNull(item.retryOf)
         assertEquals("android", item.meta!!.str("client"))
         assertNull(item.tool)
+    }
+
+    @Test
+    fun parsesOptionalTurnTimingOnUserItems() {
+        val finished = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"u1","role":"user","kind":"message","text":"Hi","createdAt":10,"turn":{"startedAt":100,"endedAt":150,"status":"finished","extra":1}}""",
+        )
+        assertEquals(100L, finished.turn?.startedAt)
+        assertEquals(150L, finished.turn?.endedAt)
+        assertEquals("finished", finished.turn?.status)
+
+        val running = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"u2","role":"user","kind":"message","text":"Now","createdAt":11,"turn":{"startedAt":200,"status":"running"}}""",
+        )
+        assertEquals(200L, running.turn?.startedAt)
+        assertNull(running.turn?.endedAt)
+        assertEquals("running", running.turn?.status)
+
+        // Missing turn stays null; a turn without endedAt/status defaults safely.
+        val legacy = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"u3","role":"user","kind":"message","text":"Old","createdAt":12}""",
+        )
+        assertNull(legacy.turn)
+        val minimal = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"u4","role":"user","kind":"message","text":"Partial","createdAt":13,"turn":{"startedAt":300}}""",
+        )
+        assertEquals(300L, minimal.turn?.startedAt)
+        assertNull(minimal.turn?.endedAt)
+        assertEquals("running", minimal.turn?.status)
+
+        // The optional block survives transcript serialization (offline cache/reconnect).
+        val encoded = ProtocolJson.encodeToString(TranscriptItem.serializer(), finished)
+        assertTrue(encoded.contains("\"turn\""))
+        val decoded = ProtocolJson.decodeFromString(TranscriptItem.serializer(), encoded)
+        assertEquals(finished.turn, decoded.turn)
     }
 
     @Test

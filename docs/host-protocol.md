@@ -241,7 +241,7 @@ harness behind a discovered or manually entered address.
   "harness": "dsh",
   "name": "Desk DSH",
   "version": "0.1.0",
-  "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": false },
+  "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": true },
   "auth": { "cookie": "agentlan_session", "pinLength": 6 },
   "endpoints": {
     "info": "/agentlan/v1/info",
@@ -415,7 +415,7 @@ Host to client:
   `sessions.open` result.
 - Events are host to client messages whose `type` is one of `session`,
   `transcript`, `assistant`, `thinking`, `tool`, `run`, `delivery`,
-  `interaction` (section 10), or unsolicited `error`.
+  `interaction`, `catalog` (section 10), or unsolicited `error`.
 
 ---
 
@@ -473,10 +473,24 @@ The first message on every WebSocket connection:
   `label` and optional `provider`, `supportsVision`, `supportsThinking`. Each
   thinking level has `id` and `label`. `defaultModel`/`defaultThinking` are
   optional. A session summary reports the current `model` and `thinking`.
-  Catalogs are refreshed by reconnecting.
+  `hello` is the initial catalog snapshot. If the host's model/thinking
+  catalog or derived capabilities change while a connection is open, the host
+  publishes the additive `catalog` event (section 10.9) with a full
+  replacement; reconnecting also fetches a refreshed `hello`. Hosts refresh
+  their catalog from the harness's own runtime picker source before `hello`
+  and `/info`, so a slow provider registration does not leave stale empty
+  catalogs.
+- Thinking levels are **model-driven**: the host mirrors the levels the
+  selected model currently advertises at runtime and preserves their ids,
+  labels and order verbatim. A client MUST NOT hardcode known level sets or
+  assume the same levels apply to another model. Host adapters MUST NOT
+  hardcode level sets by model id or provider name; they derive each model's
+  list from the harness runtime (for DSH, the same model catalog the DSH
+  picker reads) and pass arbitrary ids/labels/order through.
 - `models[].thinking` (optional, additive within protocol 1): the array of
   `{ "id", "label" }` thinking levels valid for **that** model, in display
-  order. An empty array means the model has no levels. When the field is
+  order. Level ids and labels are arbitrary host strings and their order is
+  significant. An empty array means the model has no levels. When the field is
   absent, a client uses the legacy fallback: no levels when
   `supportsThinking` is `false`, otherwise the top-level `thinking` catalog.
 - `models[].defaultThinking` (optional): the model's default level id. It MUST
@@ -492,10 +506,18 @@ The first message on every WebSocket connection:
   non-empty.
 - A session summary's `model`/`thinking` pair is always valid: when `thinking`
   is present and `model` is known, `thinking` is one of that model's `thinking`
-  ids. Hosts normalize pairs on `session.setModel`, `sessions.create` and every
-  summary they return.
+  ids in the current catalog (the initial `hello` or the latest `catalog`
+  event). Hosts normalize pairs on `session.setModel`, `sessions.create` and
+  every summary they return, and republish affected summaries when a catalog
+  refresh changes a model's levels.
+- Selected-model changes are session updates: when the session's selected model
+  or its valid thinking level changes (from AgentLAN, the desktop, or a catalog
+  refresh), hosts publish a `session` `updated` event to connections that have
+  the session open. Open clients never keep an invalid pair.
 - The app gates every UI affordance on capability flags, never on the harness
-  name.
+  name. A catalog refresh may change the derived `modelPicker` /
+  `thinkingPicker` flags (for example when providers or credentials appear);
+  the `catalog` event carries the complete refreshed capabilities.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
@@ -507,7 +529,7 @@ The first message on every WebSocket connection:
 | `create` | `sessions.create` supported | DSH and Pi `true` |
 | `browse` | `workspace.browse` supported | DSH and Pi `true` |
 | `modelPicker` | `session.setModel` supported and `models` non-empty | DSH and Pi `true` |
-| `thinkingPicker` | `session.setThinking` supported and top-level `thinking` non-empty | DSH and Pi `true`; a model's own `thinking` list may still be empty, in which case the Thinking control is hidden for that model |
+| `thinkingPicker` | `session.setThinking` supported and top-level `thinking` non-empty | DSH and Pi `true`; each model's `thinking` list is derived from the harness runtime with arbitrary ids/labels/order, and may be empty, in which case the Thinking control is hidden for that model; capability flags may change on a `catalog` refresh |
 | `images` | Image uploads and image prompt attachments | DSH and Pi `true` |
 | `files` | General file uploads | DSH and Pi `true` |
 | `editMessage` | `session.prompt` with `editOf` | Only where the host can honor edits (v1: DSH helper `false`, Pi `false`) |
@@ -515,7 +537,7 @@ The first message on every WebSocket connection:
 | `stop` | `session.stop` supported | DSH and Pi `true` |
 | `interactions` | `interactions.answer` and interaction events | DSH and Pi `true` |
 | `alerts` | `alerts.watch` supported | DSH and Pi `true` |
-| `deliveryTicks` | Host emits `delivery` events with `sent`/`read` phases | Pi `true`, DSH `false` |
+| `deliveryTicks` | Host emits `delivery` events with `sent`/`read` phases | Pi `true` (local exact), DSH `true` (cloud approximation); see section 10.5 |
 | `liveFollow` | Live-follow events for opened sessions | DSH and Pi `true` |
 
 Each connection offers only the actions its host advertises through
@@ -634,6 +656,12 @@ available when its handler exists):
 - `delivery`: present on user messages when the host knows delivery state:
   `sentAt`, `readAt`, `failedAt`, `error` (all optional epoch milliseconds /
   string).
+- `turn` (optional, additive within protocol 1, v1.2): present on the user
+  message that starts a turn when the host knows its real timing:
+  `{ "startedAt": 1800000000000, "endedAt"?: 1800000001500, "status": "running" | "finished" | "stopped" | "error" }`.
+  `startedAt`/`endedAt` are host epoch milliseconds from real turn/run
+  boundaries; `endedAt` is absent while running. Hosts omit `turn` when they
+  cannot determine real timing (section 8.7).
 - `attachments`: present on user messages that carry uploads.
 - `editOf`: id of the user message this message replaces (an edit).
 - `retryOf`: id of the assistant message this message regenerates (a retry).
@@ -700,6 +728,68 @@ or `null`. Run lifecycle details are delivered with `run` events (section 10).
   lifecycle (first accepted answer wins, later answers get
   `interaction-closed`, timeouts and cancellation cannot overwrite an answer);
   hosts SHOULD use it or reproduce the same rules.
+
+### 8.7 Turn timing and Work details headers (v1.2, additive)
+
+AgentLAN renders thinking/tool items as one collapsible **Work details** group
+per assistant turn. A DSH-style header shows a live activity title while the
+turn is running and `Completed in <duration>` when it finishes. The required
+data is additive and uses existing timestamps plus the optional `turn` block.
+
+- **Host timing data.** The user message item that starts a turn carries
+  `turn: { "startedAt", "endedAt"?, "status" }` (section 8.4). Both timestamps
+  are real host clock values:
+  - DSH: durable `turn/start` event time to durable `turn/end` event time.
+  - Pi: the live run's start/end; for reloaded history, the persisted user
+    message entry timestamp to the latest persisted assistant message entry
+    timestamp of that turn.
+  - `status` is `running` while active and `finished`, `stopped` or `error`
+    after a terminal end, matching `run` status names. Hosts MUST omit `turn`
+    (and MUST NOT invent a duration) when they cannot determine the real
+    boundaries; for example a historical turn with no assistant completion has
+    no `turn` block.
+  - `sessions.open` transcripts and `transcript` snapshots carry the block on
+    the affected user item, so a reconnect or reopened chat reproduces the
+    same timing the host already knows. Leading work before any user message
+    has no `turn` block.
+- **Live timing.** `run` `started` already carries the host `startedAt` and the
+  terminal `run` event carries `endedAt` and the terminal status (section
+  10.4). A live client can therefore show running elapsed time and the
+  completed duration without waiting for a snapshot. For a DSH-style turn
+  duration, prefer the user item's `turn.startedAt` once it has arrived (DSH
+  `run.startedAt` is prompt acceptance, while `turn/start` can be later) and
+  use the terminal `run.endedAt` as the end; it equals the host's turn end.
+  Fall back to `run.startedAt` until the user item's `turn` block arrives. A
+  reconnect while a turn is running exposes `activeRun.startedAt` and the user
+  item's `turn` block with `status: "running"` and no `endedAt`.
+- **Completed-in rule (DSH TurnProcessNodeView).** Show
+  `Completed in <duration>` only when a turn has `status: "finished"` and both
+  `startedAt` and `endedAt` are known. Compute
+  `elapsedMs = max(1000, endedAt - startedAt)`. Format `total = floor(elapsedMs / 1000)`:
+  hours when `total >= 3600`, minutes when `total >= 60`, and seconds always
+  (for example `5 seconds`, `1 minute 0 seconds`, `1 hour 2 minutes 3 seconds`).
+  `stopped` shows `Stopped` and `error` shows `Failed` with no duration.
+  Running shows the live activity title below (live elapsed time is optional).
+- **Live activity title (derived; no new host field).** The title is derived
+  from the live events both hosts already emit: `run started`, streaming
+  `thinking`/`assistant` item events, and `tool` item events with
+  `tool.name`, `tool.input` and `tool.status`. No host-specific activity field
+  is added. While a tool item is running, use the latest running tool:
+  - `bash`, `pwsh`, `exec_command`, `write_stdin`, `terminal_*` →
+    `Running commands`
+  - `read` → `Reading files`; `read_image`/`view_image` → `Reading images`
+  - `write` → `Writing files`; `edit`/`apply_patch` → `Editing files`
+  - `grep`/`glob`/`*_inspect` → `Searching code`
+  - `run_code` → `Running code`
+  - `web_search` → `Searching the web`; `web_fetch` → `Visiting web pages`
+  - `subagent`/`subagent_*` → `Coordinating subagents`
+  - `todo_write`/`create_goal`/`update_goal`/`get_goal` → `Updating the plan`
+  - `ask_user_question`/`request_user_input` → `Waiting for your action`
+  - anything else → `Calling tools`
+  When no tool is running, show `Analyzing the request` (the latest streaming
+  thinking text may be used as an optional one-line detail). Tool input values
+  such as `command`/`cmd`, `path`, `pattern`, `query`, `url` or `question` may
+  provide the detail line exactly as they arrive in `tool.input`.
 
 ---
 
@@ -782,9 +872,12 @@ not exist. Unknown extra params are ignored.
 
 - `transcript.items` is the normalized, complete history the host knows for
   the session, including any in-progress streaming items with their current
-  text and status `streaming`. It does not include delivery ticks the host
-  cannot reconstruct. `pendingInteractions` lists unanswered interactions for
-  the session; `activeRun` is `{ runId, startedAt }` or `null`.
+  text and status `streaming`. It includes `delivery` on user items only when
+  the host can still reconstruct those ticks (section 10.5), and the additive
+  `turn` timing block on user items when it knows the real turn boundaries
+  (section 8.7); it does not invent delivery or timing state it does not know.
+  `pendingInteractions` lists unanswered interactions for the session;
+  `activeRun` is `{ runId, startedAt }` or `null`.
 - A successful open also subscribes the connection to live events for that
   session (section 10). The subscription ends when the connection closes or
   the session is deleted. Multiple sessions may be open on one connection.
@@ -851,7 +944,11 @@ not exist. Unknown extra params are ignored.
 - Result: `{ "sessionId": "s1", "runId": "r1", "userItemId": "u1" }`. The host
   creates the user item (with attachments/delivery state as applicable) and
   publishes run, item and delivery events. `runId` identifies the new run;
-  `userItemId` identifies the user message item for delivery ticks.
+  `userItemId` identifies the user message item that delivery ticks target
+  (`{ type: "delivery", itemId: userItemId, runId, ... }`, section 10.5). Ticks
+  are not emitted at prompt acceptance: local hosts emit `sent` after any
+  prefill preparation when prefill begins, and cloud hosts emit `sent` when the
+  engine request is sent.
 - Errors: `busy`, `not-found`, `bad-request`, `not-supported`.
 
 ### 9.10 `session.stop`
@@ -866,7 +963,8 @@ not exist. Unknown extra params are ignored.
 
 ### 9.11 `session.setModel`
 
-- Params: `sessionId`, `model` (id from `hello.models`).
+- Params: `sessionId`, `model` (id from the current catalog: `hello.models` or
+  the latest `catalog` event).
 - Result: `{ "session": SessionSummary }` with the updated `model` and a
   normalized `thinking`. Hosts MUST normalize in this order: keep the current
   level if it is valid for the new model; otherwise use the new model's
@@ -878,8 +976,8 @@ not exist. Unknown extra params are ignored.
 ### 9.12 `session.setThinking`
 
 - Params: `sessionId`, `thinking` (id from the session's current model's
-  `thinking` list in `hello.models`; a top-level union level that is not valid
-  for that model is rejected).
+  `thinking` list in the current catalog; a top-level union level that is not
+  valid for that model is rejected).
 - Result: `{ "session": SessionSummary }` with the updated `thinking`.
 - Errors: `not-found`, `bad-request` (unknown level, or a level not valid for
   the session's current model), `not-supported`. DSH keeps the messages
@@ -969,7 +1067,8 @@ not exist. Unknown extra params are ignored.
 ## 10. Events
 
 Events are host to client messages with a `type` and a `sessionId` (except
-host-level errors). The shared server routes them:
+host-level errors and the connection-wide additive `catalog` event). The shared
+server routes them:
 
 - **Opened sessions:** a connection receives every event for a session it
   subscribed to with `sessions.open`, exactly as published by the host.
@@ -1006,6 +1105,10 @@ Sent when a chat's title, pin or archive state changes or the chat is deleted.
 A full replacement snapshot of the session transcript. Hosts publish it when
 history changes outside incremental item events (session resumed, desktop
 rewind, external edit). Clients replace their local list for the session.
+User items carry the optional `turn` timing block (section 8.7) when the host
+knows it; live clients complete a running turn's end time/status from the
+terminal `run` event (section 10.4), while `sessions.open` and later snapshots
+reproduce the stored timing after reconnect.
 
 ### 10.3 `assistant`, `thinking`, `tool`
 
@@ -1042,6 +1145,10 @@ rewind, external edit). Clients replace their local list for the session.
 
 - `status` is `started`, `finished`, `stopped` or `error`. The terminal statuses
   are `finished`, `stopped` and `error`; they are alert events.
+- `startedAt` (on `started`) and `endedAt` (on terminal events) are host epoch
+  milliseconds from the real run boundaries. They are the exact live clock
+  source for the Work details elapsed/`Completed in` duration (section 8.7);
+  history/reconnect timing is carried on the user item's `turn` block.
 - `error` (only for `status: "error"`) holds `{ code, message, data? }` using
   the frozen error codes.
 - A run starts when `session.prompt` is accepted and ends with a terminal event
@@ -1056,19 +1163,53 @@ rewind, external edit). Clients replace their local list for the session.
 ```
 
 - `phase` is `sent`, `read` or `failed`; `at` is the host timestamp in epoch
-  milliseconds; `error` is an optional short message for `failed`.
-- Hosts that advertise `deliveryTicks: true` (Pi in v1) emit Pi tick phases:
-  - `sent` when the engine/provider request starts (prefill start);
-  - `read` when prefill ends and the model starts thinking, calling a tool or
-    answering with text;
-  - neither phase while the model is still loading into memory; a long
-    prefill shows only `sent`.
-  - Ticks never downgrade (a `read` item stays read) and a failed prompt emits
-    `failed`.
-- Hosts with `deliveryTicks: false` (DSH in v1) emit no `delivery` events.
+  milliseconds; `error` is an optional short message for `failed`. `itemId`
+  is the prompt's user message and `runId` is the run started for that prompt.
+- Common guarantees for every host that advertises `deliveryTicks: true`:
+  - Per run and user item there is at most one `sent`, one `read` and one
+    `failed`. Extra assistant steps, tool loops or provider retries add none.
+  - `sent` precedes `read`, and `read` is published before the first
+    `assistant`, `thinking` or `tool` output item event for that run.
+  - Ticks never downgrade: a `read` item stays read, a failed prompt emits
+    `failed`, and no `failed` follows a `read`. A `read` observed without a
+    prior `sent` emits `sent` first.
+  - `at` values are non-decreasing (`read.at >= sent.at`).
+- **Local/exact semantics (Pi in v1.2).** Local models can load into memory, so
+  the two boundaries are reported exactly:
+  - `sent` when the message reaches the LLM engine after any prefill
+    preparation such as model loading has finished and prefill has just begun
+    (the provider stream start, Pi's first assistant `message_start`). Prompt
+    submission, `agent_start` and `turn_start` emit nothing.
+  - `read` when prefill is done and the next stage begins: the first thinking,
+    tool-calling or answering output (`thinking_start`/`text_start`/
+    `toolcall_start` or their deltas, or `tool_execution_start`).
+  - Neither phase while the model is still loading into memory; a long prefill
+    shows only `sent`.
+  - A run that fails before `read` emits `failed` with a short `error`.
+- **Cloud/approximate semantics (DSH in v1.2).** DSH does not expose the
+  prefill boundary, so delivery ticks are enabled with the documented
+  approximation:
+  - `sent` when the request is sent to the engine (DSH starts an assistant
+    stream attempt: the `agent/assistant-stream` start frame, emitted as the
+    engine request is issued). Prompt submission, `turn/start` and `step/start`
+    emit nothing because they can include preparation before the request.
+  - `read` when the first thinking, tool-calling or answering output begins
+    (the first reasoning/tool-call/text output chunk; the first durable
+    assistant output or `tool/call` event is the fallback when no stream chunk
+    was observed), approximating cloud prefill completion.
+  - Cloud has no model-loading boundary to distinguish, so the host never
+    claims one; a long cloud prefill shows only `sent` until output begins.
+  - A run that errors before `read` emits `failed` with the run's error message.
+- Hosts that advertise `deliveryTicks: false` emit no `delivery` events and no
+  `delivery` block on user items.
 - Delivery state is live information: after reconnect the host includes
-  `delivery` on user items only when it can reconstruct it. Clients keep the
-  strongest tick state they have seen for an item.
+  `delivery` on user items only when it can reconstruct it. Pi keeps it for the
+  live session; the DSH helper keeps the strongest block per user item in
+  memory for the host process (history from before the helper started omits
+  it). Clients keep the strongest tick state they have seen for an item.
+- The event shape and transcript `delivery` block are unchanged from v1: this
+  is an additive capability/behavior change, and existing clients that ignore
+  `delivery` events or hide ticks without `deliveryTicks` keep working.
 
 ### 10.6 `interaction`
 
@@ -1118,6 +1259,42 @@ rewind, external edit). Clients replace their local list for the session.
   active run) and `alerts.watch` for the foreground service (pending
   interactions and active runs). Snapshots replace the corresponding local
   cache.
+
+### 10.9 `catalog`
+
+```json
+{
+  "type": "catalog",
+  "models": [ /* same ModelOption shape as hello.models */ ],
+  "thinking": [ /* same ThinkingOption union as hello.thinking */ ],
+  "defaultModel": "acme-cloud/unseen-1",
+  "defaultThinking": "zen",
+  "capabilities": { "rename": true, "thinkingPicker": true, "modelPicker": true }
+}
+```
+
+- An additive, connection-wide event sent to every connected client when the
+  host's model/thinking catalog or derived capabilities change after `hello`.
+  It has no `sessionId`, is not an alert event and is not sent through
+  `host.publish`; the shared server broadcasts it via `host.applyCatalog`
+  (section 12). Existing v1 clients that do not know this event type ignore it
+  and keep their previous catalog until reconnect.
+- It is a full replacement: `models`, `thinking`, `defaultModel`,
+  `defaultThinking` and `capabilities` replace the values from `hello` and any
+  earlier `catalog` event. `defaultModel`/`defaultThinking` are omitted when
+  none; `capabilities` is the complete set of capability flags. There is no
+  revision field: WebSocket order is authoritative and the last catalog wins.
+- On receipt, clients replace the catalog/capabilities and re-resolve the
+  current session's `model`/`thinking` strictly within the selected model's
+  new `thinking` list (keep a valid level, otherwise that model's
+  `defaultThinking` or first level; hide the picker when the model has no
+  levels). Session summaries that changed are also republished by the host as
+  `session` `updated` events after the `catalog` event.
+- Hosts invoke their optional `refreshCatalog` adapter hook before sending
+  `hello` and before answering `GET /info`; a catalog refresh that changes the
+  catalog broadcasts `catalog`. Hosts also refresh when the harness reports a
+  catalog/provider/settings/credential change or a session model selection
+  (section 12).
 
 ---
 
@@ -1178,6 +1355,7 @@ const host = createHostServer({
     // Optional hooks:
     alertsSnapshot(ctx) { return { pending: [], activeRuns: [] }; },
     getSessionSummary(sessionId) { return sessionSummaryOrNull; }, // synchronous
+    async refreshCatalog({ context }) { /* refresh runtime catalogs, then host.applyCatalog(...) */ },
     async saveUpload({ sessionId, kind, filename, mime, data, fields, ctx }) { /* return Attachment */ },
     async handleHttp(req, res, url, ctx) { return false; },
   },
@@ -1195,10 +1373,24 @@ await host.start();
   frozen code list. Returned results must match the shapes in section 9;
   malformed results are reported as `bad-request` (`Internal host error.`).
 - Handlers that need to push live data call `host.publish(sessionId, event)`
-  (events from section 10 except `session` and `error`) or
-  `host.publishError({ code, message, sessionId?, data? })`. The shared server
-  validates events, routes them to opened sessions and alert subscribers, and
-  attaches session summaries for alert copies using `getSessionSummary`.
+  (events from section 10 except the server-managed `session`, `catalog` and
+  `error`) or `host.publishError({ code, message, sessionId?, data? })`. The
+  shared server validates events, routes them to opened sessions and alert
+  subscribers, and attaches session summaries for alert copies using
+  `getSessionSummary`.
+- Optional `refreshCatalog({ context })` is awaited before `hello` and before
+  `GET /info` (bounded by an 8 second timeout; failures use the cached
+  catalog). It refreshes the adapter's runtime catalog and calls
+  `host.applyCatalog({ models, thinking, defaultModel?, defaultThinking?,
+  capabilities? })`. `applyCatalog` validates/normalizes the full replacement,
+  updates the server's catalogs and capabilities, and broadcasts the additive
+  `catalog` event (section 10.9) to every connection that already received
+  `hello` when anything changed. Omitted `models`/`thinking`/`capabilities`
+  keep their previous value; a present `defaultModel`/`defaultThinking` of
+  `null`, `undefined` or `""` clears it. Adapters may call `host.applyCatalog`
+  directly when the harness reports a catalog change, and use
+  `host.broadcastSession(sessionId, 'updated', summary)` when a session's
+  selected-model pair changes without a command response covering it.
 - `saveUpload` receives the authenticated session id, kind, sanitized-by-host
   input filename, MIME type, bytes and form fields, and returns an Attachment.
   `writeUploadFile` stores bytes as `<directory>/<uploadId>-<sanitized name>`
@@ -1243,6 +1435,16 @@ A host or client conforms to v1 when:
       general limits return `429 unauthorized` with `Retry-After`.
 - [ ] WebSocket upgrade requires the session cookie; `hello` is first with
       protocol, harness, name, version, capabilities, models, thinking.
+- [ ] Model/thinking catalogs are refreshed from the harness runtime before
+      `hello`/`/info`, carry each model's current levels with arbitrary
+      ids/labels/order, support models with no levels, and broadcast `catalog`
+      when they change; selected-model or catalog changes republish valid
+      session summaries after the catalog event.
+- [ ] Work details timing: user items carry `turn` only for real host turn/run
+      boundaries (`startedAt`, optional `endedAt`, `status`), `sessions.open`
+      and `transcript` snapshots reproduce that timing after reconnect, and
+      `run` `startedAt`/terminal `endedAt` are exact host clock values; no
+      duration is fabricated when timing is unknown.
 - [ ] Every command in section 9 is implemented or returns `not-supported`;
       every error uses one of the eight frozen codes.
 - [ ] Capability gating precedes parameter validation; disabled features return

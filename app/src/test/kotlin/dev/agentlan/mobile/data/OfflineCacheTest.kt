@@ -7,6 +7,7 @@ import dev.agentlan.mobile.proto.SessionOpen
 import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.proto.Transcript
 import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.proto.TurnTiming
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -70,7 +71,16 @@ class OfflineCacheTest {
         val snapshot = OfflineCache.snapshot(
             connectionId = "c1",
             sessionId = "s1",
-            open = open("s1", "Fix login", listOf(item("m1", "Hello", role = "user"), item("m2", "Hi", role = "assistant"))),
+            open = open(
+                "s1",
+                "Fix login",
+                listOf(
+                    item("m1", "Hello", role = "user").copy(
+                        turn = TurnTiming(startedAt = 100, endedAt = 6_100, status = "finished"),
+                    ),
+                    item("m2", "Hi", role = "assistant"),
+                ),
+            ),
             now = 777,
         )
         cache.saveTranscript(snapshot)
@@ -81,6 +91,8 @@ class OfflineCacheTest {
         assertEquals("Fix login", loaded.session!!.title)
         assertEquals(listOf("m1", "m2"), loaded.items.map { it.id })
         assertEquals("Hi", loaded.items[1].text)
+        // Turn timing survives the offline cache so reopened history keeps its duration.
+        assertEquals(TurnTiming(startedAt = 100, endedAt = 6_100, status = "finished"), loaded.items[0].turn)
         assertEquals(1, loaded.pendingInteractions.size)
         assertEquals("i1", loaded.pendingInteractions[0].id)
         assertEquals("r1", loaded.activeRun!!.runId)

@@ -137,6 +137,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
   const baseTime = 1_700_000_000_000;
 
   const sessions = new Map();
+  let modelCatalog = clone(FAKE_MODEL_CATALOG);
   const workspaces = new Map();
   const workspaceByPath = new Map();
   const archivedSessions = [];
@@ -469,7 +470,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       calls.selectModel.push(clone(request));
       const row = sessions.get(request.sessionId);
       if (!row) throw new RemoteError('session/not-found', `session "${request.sessionId}" not found`, { sessionId: request.sessionId });
-      const group = FAKE_MODEL_CATALOG.groups.find((entry) => entry.id === request.provider);
+      const group = modelCatalog.groups.find((entry) => entry.id === request.provider);
       const model = group?.models.find((entry) => entry.id === request.model);
       if (!model) throw new RemoteError('session/model-unavailable', `model "${request.provider}/${request.model}" is unavailable`, { provider: request.provider, model: request.model });
       const effort = request.reasoningEffort ?? model.reasoning?.defaultEffort;
@@ -478,10 +479,11 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       }
       const selected = { provider: request.provider, model: request.model, ...(effort === undefined ? {} : { reasoningEffort: effort }) };
       row.modelSelection = { lastUsed: null, next: selected };
+      appendEvent(request.sessionId, 'model/selection', clone(selected));
       return { selected: clone(selected) };
     },
     async modelCatalog() {
-      return clone(FAKE_MODEL_CATALOG);
+      return clone(modelCatalog);
     },
     async prompt(request, signal) {
       void signal;
@@ -808,6 +810,12 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     appendEvent,
     setRunning,
     emitAssistantStream,
+    setModelCatalog(next) {
+      modelCatalog = clone(next ?? FAKE_MODEL_CATALOG);
+    },
+    emitCordisEvent(eventName, ...args) {
+      emit(eventName, ...args);
+    },
     beginTurn(sessionId, { turn, rpcId, text = '' } = {}) {
       setRunning(sessionId, true);
       appendEvent(sessionId, 'turn/start', { turn });

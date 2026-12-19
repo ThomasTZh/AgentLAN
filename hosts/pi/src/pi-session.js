@@ -4,9 +4,10 @@
  * One PiSession owns (at most) one `pi --mode rpc` child and the normalized
  * transcript that every connected client follows. It maps Pi events to
  * AgentLAN assistant/thinking/tool/run/delivery/interaction events, runs the
- * delivery tick state machine (Sent at provider stream start, Read at first
- * thinking/tool/text output, never during model loading) and routes
- * extension_ui dialog answers back to the child.
+ * delivery tick state machine (Sent when the provider stream starts after any
+ * prefill preparation such as model loading; Read when prefill is done and the
+ * first thinking/tool/text output begins; never during model loading) and
+ * routes extension_ui dialog answers back to the child.
  */
 
 import { HostError } from '../../shared/src/index.js';
@@ -40,6 +41,7 @@ export function snapshotItem(item) {
   const copy = { ...item };
   if (item.tool !== undefined) copy.tool = { ...item.tool };
   if (item.delivery !== undefined) copy.delivery = { ...item.delivery };
+  if (item.turn !== undefined) copy.turn = { ...item.turn };
   if (Array.isArray(item.attachments)) copy.attachments = item.attachments.map((attachment) => ({ ...attachment }));
   return copy;
 }
@@ -205,6 +207,7 @@ export class PiSession {
       status: 'complete',
       runId,
       attachments: Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
+      turn: { startedAt: now, status: 'running' },
     });
     this.addItem(userItem);
     this.activeRun = {
@@ -852,6 +855,9 @@ export class PiSession {
     }
     this.cancelPendingInteractions('cancelled', { notifyChild: this.hasLiveChild() });
     const endedAt = nowMs();
+    if (run.userItem) {
+      run.userItem.turn = { startedAt: run.startedAt, endedAt, status };
+    }
     if (status === 'error') {
       const message = typeof error === 'string' && error.length > 0 ? error : 'The model request failed.';
       const already = this.transcript.some((item) => item.kind === 'error' && item.runId === run.runId);

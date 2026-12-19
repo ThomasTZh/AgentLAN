@@ -44,12 +44,18 @@ class AppGraph(context: Context) {
     val appContext: Context = context.applicationContext
 
     val connectionStore = ConnectionStore(File(appContext.filesDir, "connections.json"))
-    val pinVault: PinVault = PinVaults.forContext(appContext)
     val settingsStore: SettingsStore = SettingsStores.forContext(appContext)
-    val cache: OfflineCache = OfflineCache.forContext(appContext)
-    val http: AgentLanHttp = AgentLanHttp()
-    val connector: ConnectionConnector = ConnectionConnector(http)
-    val mdns: MdnsDiscovery = MdnsDiscovery(appContext)
+
+    // Cold start only needs the two state stores that AppRoot collects. The
+    // Keystore-backed PIN vault, the offline cache directories, the OkHttp
+    // clients and NSD discovery are initialized on first use after the first
+    // frame so the launch path does not pay for work the first screen may not
+    // need (for example, opening straight into the chat list).
+    val pinVault: PinVault by lazy { PinVaults.forContext(appContext) }
+    val cache: OfflineCache by lazy { OfflineCache.forContext(appContext) }
+    val http: AgentLanHttp by lazy { AgentLanHttp() }
+    val connector: ConnectionConnector by lazy { ConnectionConnector(http) }
+    val mdns: MdnsDiscovery by lazy { MdnsDiscovery(appContext) }
 
     /**
      * Scope for the visible chat connection. A complete background stop
@@ -120,6 +126,15 @@ class AppGraph(context: Context) {
 
     fun reconnectActive() {
         _active.value?.retryNow()
+    }
+
+    /**
+     * Foreground/network recovery for the visible connection. Unlike
+     * [reconnectActive] this leaves an in-flight attempt and an intentional
+     * auth stop alone; it only wakes a loop that is waiting out its backoff.
+     */
+    fun retryActiveIfOffline() {
+        _active.value?.retryIfOffline()
     }
 
     /**

@@ -117,7 +117,7 @@ test('DSH default capabilities match the implemented core and the shared key set
   assert.equal(caps.stop, true);
   assert.equal(caps.interactions, true);
   assert.equal(caps.alerts, true);
-  assert.equal(caps.deliveryTicks, false);
+  assert.equal(caps.deliveryTicks, true);
   assert.equal(caps.liveFollow, true);
   for (const value of Object.values(caps)) assert.equal(typeof value, 'boolean');
 });

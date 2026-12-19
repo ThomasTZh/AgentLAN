@@ -39,6 +39,7 @@ import {
   createHello,
   isAlertEvent,
   normalizeAttachment,
+  normalizeCatalogUpdate,
   normalizeSessionSummary,
   normalizeThinkingOption,
   normalizeModelOption,
@@ -57,6 +58,8 @@ const DEFAULT_WS_OPTIONS = Object.freeze({
 const LOGIN_BODY_LIMIT = 8 * 1024;
 const HARNESS_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const COMMAND_ID_PATTERN = /^[\x21-\x7e]{1,64}$/;
+/** Upper bound for an adapter catalog refresh before a hello/info uses the cached catalog. */
+const CATALOG_SYNC_TIMEOUT_MS = 8000;
 
 class BodyTooLargeError extends Error {
   constructor() {
@@ -436,6 +439,7 @@ export class HostServer {
     if (pathname === PATHS.info) {
       this.requireMethod(req, res, 'GET');
       if (req.method !== 'GET') return;
+      await this.syncAdapterCatalog('info');
       sendJson(res, 200, this.buildInfo());
       return;
     }
@@ -520,6 +524,80 @@ export class HostServer {
       defaultThinking: this.defaultThinking,
       now: this.now(),
     });
+  }
+
+  /**
+   * Ask an adapter to refresh its runtime model/thinking catalog before a
+   * hello or /info response. Adapters without a `refreshCatalog` hook keep
+   * their startup catalog. Failures and timeouts fall back to the cached
+   * catalog so a slow provider cannot block connection setup.
+   *
+   * @param {string} context "hello", "info" or another caller label
+   * @returns {Promise<boolean>} true when the hook completed
+   */
+  async syncAdapterCatalog(context = 'request') {
+    if (typeof this.adapter.refreshCatalog !== 'function') return false;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve(this.adapter.refreshCatalog({ context })),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('catalog refresh timed out')), CATALOG_SYNC_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      return true;
+    } catch (error) {
+      this.logger.warn('adapter catalog refresh failed', { context, message: error?.message ?? String(error) });
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Replace the connection-wide model/thinking catalog and capabilities, and
+   * broadcast the additive `catalog` event when anything changed. Adapters
+   * call this through the host server they attached to (or via the
+   * `refreshCatalog` hook, which the server invokes before hello and /info).
+   *
+   * @param {object} raw `{ models?, thinking?, defaultModel?, defaultThinking?, capabilities? }`
+   * @param {{ broadcast?: boolean }} [options]
+   * @returns {{ changed: boolean, payload: object | null }}
+   */
+  applyCatalog(raw = {}, { broadcast = true } = {}) {
+    if (!isPlainObject(raw)) throw new TypeError('applyCatalog expects an object');
+    const previous = {
+      models: this.models,
+      thinking: this.thinking,
+      defaultModel: this.defaultModel,
+      defaultThinking: this.defaultThinking,
+      capabilities: this.capabilities,
+    };
+    const next = normalizeCatalogUpdate(raw, previous);
+    const changed = JSON.stringify(previous) !== JSON.stringify(next);
+    this.models = next.models;
+    this.thinking = next.thinking;
+    this.defaultModel = next.defaultModel;
+    this.defaultThinking = next.defaultThinking;
+    this.capabilities = next.capabilities;
+    if (!changed || !broadcast) return { changed, payload: null };
+    const payload = {
+      type: 'catalog',
+      models: this.models,
+      thinking: this.thinking,
+      ...(this.defaultModel ? { defaultModel: this.defaultModel } : {}),
+      ...(this.defaultThinking ? { defaultThinking: this.defaultThinking } : {}),
+      capabilities: this.capabilities,
+    };
+    for (const connection of [...this.connections]) {
+      if (!connection.closed && connection.helloPending !== true) connection.ws.sendJson(payload);
+    }
+    this.logger.info('model catalog updated', {
+      models: this.models.length,
+      thinking: this.thinking.length,
+    });
+    return { changed, payload };
   }
 
   async handleLogin(req, res, remote) {
@@ -747,6 +825,7 @@ export class HostServer {
       pending: 0,
       chain: Promise.resolve(),
       closed: false,
+      helloPending: true,
     };
     const ws = acceptWebSocket(req, socket, null, {
       maxMessageBytes: this.wsOptions.maxMessageBytes,
@@ -759,9 +838,17 @@ export class HostServer {
     this.upgradedSockets.add(socket);
     socket.once('close', () => this.upgradedSockets.delete(socket));
     this.connections.add(connection);
-    ws.sendJson(this.buildHello());
-    this.logger.info('WebSocket connected', { connectionId: connection.id, remote });
-    if (head && head.length > 0) ws.handleData(head);
+    // Refresh the adapter catalog before hello so a reconnecting client sees
+    // current models/thinking levels; cached state is used on failure/timeout.
+    const sendHello = async () => {
+      await this.syncAdapterCatalog('hello');
+      if (connection.closed) return;
+      connection.helloPending = false;
+      ws.sendJson(this.buildHello());
+      this.logger.info('WebSocket connected', { connectionId: connection.id, remote });
+      if (head && head.length > 0) ws.handleData(head);
+    };
+    void sendHello();
   }
 
   removeConnection(connection) {
@@ -773,6 +860,9 @@ export class HostServer {
 
   handleSocketText(connection, text) {
     if (connection.closed || !connection.ws?.open) return;
+    // Clients wait for hello before sending commands; frames that race the
+    // async catalog refresh are dropped rather than processed before hello.
+    if (connection.helloPending) return;
     const lines = String(text)
       .split('\n')
       .map((line) => line.trim())

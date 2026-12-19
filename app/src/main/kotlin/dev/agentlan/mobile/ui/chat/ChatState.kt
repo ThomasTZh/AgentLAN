@@ -51,6 +51,16 @@ data class ComposerState(
     val draftLoaded: Boolean = false,
 )
 
+/**
+ * Exact host run timing observed live from `run` events (`started` startedAt,
+ * terminal endedAt). Nullable fields mean the host did not report that
+ * boundary; Work details never substitutes a locally guessed timestamp.
+ */
+data class RunTiming(
+    val startedAt: Long? = null,
+    val endedAt: Long? = null,
+)
+
 /** Everything the native chat screen renders, produced by [ChatController]. */
 data class ChatUiState(
     val sessionId: String,
@@ -82,6 +92,8 @@ data class ChatUiState(
     val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
     /** Terminal run outcomes observed live in this view (runId -> finished/stopped/error). */
     val runOutcomes: Map<String, String> = emptyMap(),
+    /** Exact live run boundaries observed in this view (runId -> host startedAt/endedAt). */
+    val runTimings: Map<String, RunTiming> = emptyMap(),
     /** Incremented when a prompt submission is accepted locally (next-message collapse trigger). */
     val promptSubmitCount: Int = 0,
     /**
@@ -210,8 +222,66 @@ fun deliveryFromEvent(event: DeliveryEvent): DeliveryState = when (event.phase) 
 fun effectiveDelivery(item: TranscriptItem, deliveries: Map<String, DeliveryState>): DeliveryState? =
     mergeDelivery(item.delivery, deliveries[item.id])
 
+/**
+ * Tick indicator shown inside a user bubble. Both semantic paths (Pi/local exact
+ * prefill boundaries and DSH/cloud approximation) arrive as the same delivery
+ * states, so the client never branches on the harness name. [READ] wins over
+ * [FAILED], which wins over [SENT], matching [mergeDelivery]; null means the
+ * host gave no signal and no tick is drawn.
+ */
+enum class DeliveryTickState { SENT, READ, FAILED }
+
+/** Resolves the strongest tick state from a user item's delivery state. */
+fun deliveryTickState(delivery: DeliveryState?): DeliveryTickState? = when {
+    delivery == null -> null
+    delivery.readAt != null -> DeliveryTickState.READ
+    delivery.failedAt != null -> DeliveryTickState.FAILED
+    delivery.sentAt != null -> DeliveryTickState.SENT
+    else -> null
+}
+
 /** Transcript ordering: by createdAt, then array order (stable sort). */
 fun sortTranscript(items: List<TranscriptItem>): List<TranscriptItem> = items.sortedBy { it.createdAt }
+
+/**
+ * Applies one live item update without sorting the whole transcript.
+ *
+ * Streaming updates target the last item almost always; replacing in place
+ * keeps the O(1) fast path there. A new item is inserted at its sorted
+ * position (appended when it is newest), matching the stable createdAt order
+ * [sortTranscript] produces without the O(n log n) cost on every token.
+ */
+fun upsertTranscriptItem(items: List<TranscriptItem>, item: TranscriptItem): List<TranscriptItem> {
+    if (items.isNotEmpty()) {
+        val last = items.last()
+        if (last.id == item.id && last.createdAt == item.createdAt) {
+            return items.toMutableList().also { it[it.lastIndex] = item }
+        }
+    }
+    val index = items.indexOfFirst { it.id == item.id }
+    if (index >= 0) {
+        if (items[index].createdAt == item.createdAt) {
+            return items.toMutableList().also { it[index] = item }
+        }
+        val without = items.toMutableList().also { it.removeAt(index) }
+        return insertSortedTranscriptItem(without, item)
+    }
+    return insertSortedTranscriptItem(items, item)
+}
+
+private fun insertSortedTranscriptItem(
+    items: List<TranscriptItem>,
+    item: TranscriptItem,
+): List<TranscriptItem> {
+    if (items.isEmpty() || items.last().createdAt <= item.createdAt) return items + item
+    var low = 0
+    var high = items.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (items[mid].createdAt <= item.createdAt) low = mid + 1 else high = mid
+    }
+    return items.toMutableList().also { it.add(low, item) }
+}
 
 /** Text a message action copies (tool items fall back to their output). */
 fun copyableText(item: TranscriptItem): String = item.text.ifBlank { item.tool?.output.orEmpty() }

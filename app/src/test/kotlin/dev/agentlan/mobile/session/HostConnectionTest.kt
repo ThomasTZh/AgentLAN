@@ -5,6 +5,7 @@ import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.AgentLanSocket
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.net.ReconnectBackoff
+import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HostEvent
 import dev.agentlan.mobile.proto.ItemEvent
 import dev.agentlan.mobile.support.FakeHost
@@ -20,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -272,6 +274,73 @@ class HostConnectionTest {
     }
 
     @Test
+    fun catalogEventReplacesHelloCatalogAndCapabilitiesWithoutReconnect() = runBlocking {
+        val connection = newConnection()
+        val received = LinkedBlockingQueue<HostEvent>()
+        val collector = scope.launch { connection.events.collect { received.add(it) } }
+        delay(100)
+        val phases = track(connection)
+        connection.start()
+        val initial = awaitPhase(phases) { it is ConnectionPhase.Online } as ConnectionPhase.Online
+        assertEquals(listOf("deepseek-flash"), initial.hello.models.map { it.id })
+        val initialEpoch = connection.connectionEpoch
+
+        host.push(
+            """{"type":"catalog","models":[{"id":"nova-9b-preview","label":"Nova 9B Preview","provider":"lab","supportsVision":false,"supportsThinking":true,"thinking":[{"id":"eco","label":"Eco"},{"id":"turbo","label":"Turbo Max"}],"defaultThinking":"eco"},{"id":"quantum-1","label":"Quantum 1","supportsThinking":false,"thinking":[]}],"thinking":[{"id":"eco","label":"Eco"},{"id":"turbo","label":"Turbo Max"}],"defaultModel":"nova-9b-preview","defaultThinking":"turbo","capabilities":{"rename":false,"modelPicker":true,"thinkingPicker":true,"deliveryTicks":true}}""",
+        )
+        val event = received.poll(3, TimeUnit.SECONDS)
+        assertTrue(event is CatalogEvent)
+        val catalog = event as CatalogEvent
+        assertEquals(listOf("nova-9b-preview", "quantum-1"), catalog.models.map { it.id })
+        assertEquals(listOf("eco", "turbo"), catalog.models[0].thinking!!.map { it.id })
+        assertEquals(listOf("Eco", "Turbo Max"), catalog.models[0].thinking!!.map { it.label })
+        assertEquals(emptyList<dev.agentlan.mobile.proto.ThinkingOption>(), catalog.models[1].thinking)
+        assertEquals(listOf("eco", "turbo"), catalog.thinking.map { it.id })
+        assertEquals("nova-9b-preview", catalog.defaultModel)
+        assertEquals("turbo", catalog.defaultThinking)
+        assertTrue(catalog.capabilities.deliveryTicks)
+        assertFalse(catalog.capabilities.rename)
+
+        val refreshed = awaitPhase(phases) { phase ->
+            phase is ConnectionPhase.Online && phase.hello.models.firstOrNull()?.id == "nova-9b-preview"
+        } as ConnectionPhase.Online
+        assertEquals(listOf("eco", "turbo"), refreshed.hello.models[0].thinking!!.map { it.id })
+        assertEquals(listOf("eco", "turbo"), refreshed.hello.thinking.map { it.id })
+        assertEquals("nova-9b-preview", refreshed.hello.defaultModel)
+        assertEquals("turbo", refreshed.hello.defaultThinking)
+        assertTrue(refreshed.hello.capabilities.deliveryTicks)
+        assertFalse(refreshed.hello.capabilities.rename)
+        assertFalse(refreshed.hello.capabilities.delete)
+        assertEquals("catalog refresh must not look like a reconnect", initialEpoch, connection.connectionEpoch)
+        assertTrue(connection.capabilities().deliveryTicks)
+        assertFalse(connection.capabilities().rename)
+        assertEquals("nova-9b-preview", connection.hello?.models?.firstOrNull()?.id)
+        assertTrue(connection.info?.capabilities?.deliveryTicks == true)
+
+        // A later catalog without optional defaults clears them and replaces capabilities.
+        host.push(
+            """{"type":"catalog","models":[{"id":"quantum-1","label":"Quantum 1","supportsThinking":false,"thinking":[]}],"thinking":[],"capabilities":{"modelPicker":true}}""",
+        )
+        val secondEvent = received.poll(3, TimeUnit.SECONDS)
+        assertTrue(secondEvent is CatalogEvent)
+        val second = awaitPhase(phases) { phase ->
+            phase is ConnectionPhase.Online && phase.hello.models.firstOrNull()?.id == "quantum-1"
+        } as ConnectionPhase.Online
+        assertEquals(listOf("quantum-1"), second.hello.models.map { it.id })
+        assertEquals(emptyList<dev.agentlan.mobile.proto.ThinkingOption>(), second.hello.thinking)
+        assertNull(second.hello.defaultModel)
+        assertNull(second.hello.defaultThinking)
+        assertTrue(second.hello.capabilities.modelPicker)
+        assertFalse(second.hello.capabilities.thinkingPicker)
+        assertFalse(second.hello.capabilities.deliveryTicks)
+        assertFalse(connection.capabilities().deliveryTicks)
+        assertEquals(initialEpoch, connection.connectionEpoch)
+
+        collector.cancel()
+        connection.stop()
+    }
+
+    @Test
     fun uploadReloginsOnceAndRetriesAfter401() = runBlocking {
         val connection = newConnection()
         val phases = track(connection)
@@ -357,6 +426,31 @@ class HostConnectionTest {
         val error = result as HostResult.Err
         assertEquals("upload-failed", error.code)
         assertEquals("Upload failed.", error.message)
+        connection.stop()
+    }
+
+    @Test
+    fun retryIfOfflineWakesAnOfflineBackoffButLeavesOnlineAlone() = runBlocking {
+        // An invalid /info keeps the first cycle offline, and a huge backoff
+        // means only an explicit wake-up can reconnect promptly.
+        host.infoBodyOverride = "not-json"
+        val connection = newConnection(backoff = ReconnectBackoff(listOf(60_000L)))
+        val phases = track(connection)
+        connection.start()
+        val offline = awaitPhase(phases) { it is ConnectionPhase.Offline } as ConnectionPhase.Offline
+        assertTrue(offline.reason.isNotBlank())
+        val attemptsWhileOffline = host.infoCount.get()
+        assertTrue(attemptsWhileOffline >= 1)
+
+        host.infoBodyOverride = null
+        connection.retryIfOffline()
+        withTimeout(2_000) { awaitPhase(phases) { it is ConnectionPhase.Online } }
+        assertTrue("retryIfOffline must not wait for the 60 s backoff", host.infoCount.get() > attemptsWhileOffline)
+
+        val attemptsWhileOnline = host.infoCount.get()
+        connection.retryIfOffline()
+        delay(150)
+        assertEquals("an online connection is left untouched", attemptsWhileOnline, host.infoCount.get())
         connection.stop()
     }
 }

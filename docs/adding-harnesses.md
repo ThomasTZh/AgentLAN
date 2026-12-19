@@ -152,7 +152,7 @@ Host to client:
   connection stays open. An error with an `id` answers that command.
 - Event messages have no `id` and their `type` is one of `session`,
   `transcript`, `assistant`, `thinking`, `tool`, `run`, `delivery`,
-  `interaction`, or an unsolicited `error` with a `scope`.
+  `interaction`, `catalog`, or an unsolicited `error` with a `scope`.
 - Events may arrive before the result of the command that caused them. Clients
   must tolerate this. The shared server keeps the documented ordering (run
   started before item events, terminal run after final item events).
@@ -224,7 +224,7 @@ keys.
 | `create` | `sessions.create` works | You implement `sessionsCreate` | DSH, Pi: `true` |
 | `browse` | `workspace.browse` works | You implement `workspaceBrowse` | DSH, Pi: `true` |
 | `modelPicker` | `session.setModel` works and `hello.models` is non-empty | You implement `sessionSetModel` and a catalog | DSH, Pi: `true` |
-| `thinkingPicker` | `session.setThinking` works and `hello.thinking` is non-empty | You implement `sessionSetThinking` and a catalog | DSH, Pi: `true` |
+| `thinkingPicker` | `session.setThinking` works and `hello.thinking` is non-empty | You implement `sessionSetThinking` and a model-driven catalog from the harness runtime | DSH, Pi: `true` |
 | `images` | Image uploads and image prompt attachments | `saveUpload` handles images (and the harness accepts image input) | DSH, Pi: `true` |
 | `files` | General file uploads | `saveUpload` handles files | DSH, Pi: `true` |
 | `editMessage` | `session.prompt` with `editOf` | Your harness can replace an earlier user message | DSH helper v1: `false`, Pi: `false` |
@@ -232,7 +232,7 @@ keys.
 | `stop` | `session.stop` works | You implement `sessionStop` | DSH, Pi: `true` |
 | `interactions` | `interactions.answer` and interaction events | You implement `interactionsAnswer` and publish interactions | DSH, Pi: `true` |
 | `alerts` | `alerts.watch` works | Your `alertsSnapshot` hook and `getSessionSummary` are ready | DSH, Pi: `true` |
-| `deliveryTicks` | `delivery` events with `sent` / `read` phases | Your harness can report prefill and generation phases | Pi: `true`, DSH: `false` |
+| `deliveryTicks` | `delivery` events with `sent` / `read` phases | Your harness can report prefill/generation boundaries, or approximate them (cloud) | Pi: `true` (local exact), DSH: `true` (cloud approximation) |
 | `liveFollow` | Opened sessions receive live events | You publish live events for opened sessions | DSH, Pi: `true` |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
@@ -333,7 +333,7 @@ documented defaults and throw `TypeError` for malformed adapter data. A
 | Object | Normalizer | Required fields | Defaults and notes |
 | --- | --- | --- | --- |
 | `SessionSummary` | `normalizeSessionSummary` | `id`, `createdAt` | `title` defaults to `Untitled` if it is not a string (an empty string is kept), `workspaceId`/`workspaceName` become `null` when absent, `updatedAt` defaults to `createdAt`, booleans default `false`, `pendingInteractions` defaults `0`. Optional: `preview`, `model`, `thinking`. |
-| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `editOf`, `retryOf`, `meta`. |
+| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `turn` (`{ startedAt, endedAt?, status }` on user items), `editOf`, `retryOf`, `meta`. |
 | `Workspace` | `workspaceFromPath` / `normalizeWorkspace` | `path` (or `id`) | `id` equals the absolute folder path, `name` is the folder name, `known` marks a host-curated recent workspace, `exists` optional. |
 | `Attachment` | `normalizeAttachment` | `id`, `name`, `size` | `mime` defaults to `application/octet-stream`, `kind` is `image` or `file`. Optional `sha256`, `workspacePath`. |
 | `Interaction` | `normalizeInteraction` | `id`, `kind`, `createdAt` | `status` defaults to `pending`; `confirm` gets `yes`/`no` options when omitted; `choice` needs at least two options; `questions` needs at least one question; `resolution` is present once settled. |
@@ -346,13 +346,18 @@ Each model needs `id` and `label`; optional `provider`, `supportsVision`,
 `defaultThinking` that must be one of that model's ids. An explicit
 `thinking: []` means the model has no levels; an omitted `thinking` keeps the
 legacy top-level `hello.thinking` fallback. The top-level `thinking` and
-`defaultThinking` keys and the existing command shapes are unchanged. A new
-adapter must validate `session.setThinking` against the session's current
+`defaultThinking` keys and the existing command shapes are unchanged.
+Thinking levels are model-driven (v1.2): derive each model's list from the
+harness's own runtime picker source, preserve arbitrary level ids, labels and
+order verbatim, and never hardcode level sets by model id or provider name. A
+new adapter must validate `session.setThinking` against the session's current
 model (`bad-request` for an invalid pair) and normalize `session.setModel` /
 `sessions.create` in the order keep the current level if valid, else the new
 model's `defaultThinking` if valid, else its first level, else no thinking;
 the returned session summary must already carry the normalized pair. Each
 thinking level needs `id` and `label`.
+`normalizeCatalogUpdate` applies the same model/thinking normalizers to live
+catalog updates and keeps omitted fields from the previous catalog.
 
 When in doubt, look at the tables and examples in
 [`docs/host-protocol.md`](host-protocol.md) sections 7 and 8. The normalizers
@@ -388,7 +393,7 @@ event type and basic shape, then routes it:
 | `thinking` | same as `assistant` | Streaming thinking content. |
 | `tool` | same as `assistant`, with `item.kind: "tool"` and `item.tool` | Tool call progress. Stream output in `item.text`/`delta`; set `item.tool.status` to `running`, `completed` or `error`. |
 | `run` | `{ type, runId, status, startedAt? | endedAt? | error? }` | `started` when a prompt is accepted; `finished`, `stopped` or `error` when the run ends. `error` carries `{ code, message, data? }` with a frozen code. |
-| `delivery` | `{ type, itemId, runId?, phase, at, error? }` | Only if `deliveryTicks: true` (Pi in v1). `phase`: `sent`, `read` or `failed`. |
+| `delivery` | `{ type, itemId, runId?, phase, at, error? }` | Only if `deliveryTicks: true` (Pi and DSH in v1.2). `phase`: `sent`, `read` or `failed`. |
 | `interaction` | `{ type, action: "requested" | "resolved", interaction }` | When the harness asks an approval/question, and when the interaction settles (answer, expiry or cancellation). |
 
 Unsolicited errors use `host.publishError({ code, message, sessionId?, data? })`.
@@ -397,12 +402,32 @@ session and to alert subscribers (with the session summary attached to the
 alert copy); without one it is delivered only to alert subscribers with
 `scope: "alerts"`.
 
+### 5.1.1 Catalog refresh (v1.2, additive)
+
+Do not publish `catalog` through `host.publish()`; it is connection-wide and
+server managed. Replace the model/thinking catalog or capabilities with
+`host.applyCatalog({ models, thinking, defaultModel?, defaultThinking?,
+capabilities? })` (or implement the optional `refreshCatalog({ context })`
+hook, which the server awaits before `hello` and `/info`). `applyCatalog`
+normalizes the full replacement, updates `/info` and future `hello` messages,
+and broadcasts the additive `catalog` event to every connection that already
+received `hello` when anything changed. Omitted `models`, `thinking` and
+`capabilities` keep the previous value; a present default of `null`,
+`undefined` or `""` clears it. A catalog refresh that changes a model's valid
+levels should be followed by `host.broadcastSession(sessionId, 'updated',
+summary)` for sessions whose valid model/thinking pair changed. When the
+harness reports a selected-model change outside a command response, publish
+the session update the same way. Clients must handle `catalog` as a full
+replacement and re-resolve the current model's levels within the new list.
+
 ### 5.2 Event ordering rules
 
 Per session, preserve this order on the wire:
 
 - `run` `started` precedes item events for that run.
 - Text for one item grows monotonically; `delta` is the new text only.
+- `delivery` `sent` precedes `delivery` `read`, and `read` precedes the first
+  output item event (`assistant`, `thinking` or `tool`) for that run.
 - The terminal `run` event follows the final `done` item events.
 - `interaction` `requested` precedes `interaction` `resolved`.
 - `session` `deleted` follows the last event for that session.
@@ -416,21 +441,56 @@ idempotent and must not return `busy`.
 `session.prompt` is rejected with `busy` when a run is active. There is no
 queue, steer or follow-up in v1. The client stops a run before sending again.
 
-### 5.3 Delivery ticks (Pi only in v1)
+### 5.3 Delivery ticks
 
 If your harness advertises `deliveryTicks: true`, publish `delivery` events for
-user message items:
+the prompt's user item (`itemId` from `session.prompt`, `runId` matching the
+run):
 
-- `sent` when the engine/provider request starts (prefill start);
-- `read` when prefill ends and the model starts thinking, calling a tool or
-  answering with text;
-- neither while the model is still loading into memory; a long prefill shows
-  only `sent`;
-- `failed` with a short `error` when the prompt fails.
+- `sent` when the message reaches the LLM engine and prefill begins: for a
+  local harness, after any prefill preparation such as model loading has
+  finished; for a cloud harness that does not expose the prefill boundary, when
+  the request is sent to the engine. Prompt acceptance, agent/turn start and
+  step start are not the boundary when they can include preparation.
+- `read` when prefill ends and the next stage begins: the first thinking, tool
+  calling or answering output. A cloud harness that cannot observe prefill
+  completion approximates it with the first thinking/tool/answering output.
+- neither while a local model is still loading into memory; a long prefill
+  shows only `sent`;
+- `failed` with a short `error` when the run fails before `read`.
 
-Ticks never downgrade. A restored transcript includes `delivery` only when the
-host can reconstruct it. If your harness cannot report these phases, advertise
-`deliveryTicks: false` (as DSH does) and emit no `delivery` events.
+Common guarantees: per run and user item there is at most one `sent`, one
+`read` and one `failed`; `sent` precedes `read`; `read` precedes the first
+output item event; ticks never downgrade (no `failed` after `read`); a `read`
+observed without a prior `sent` emits `sent` first; `at` values are
+non-decreasing. A restored transcript includes `delivery` only when the host
+can reconstruct it. If your harness cannot report these phases, advertise
+`deliveryTicks: false` and emit no `delivery` events.
+
+### 5.3.1 Turn timing for Work details headers (v1.2, additive)
+
+Work details groups show a DSH-style live activity title while running and
+`Completed in <duration>` when finished. Two host responsibilities:
+
+- **Timing on user items.** Emit `turn: { startedAt, endedAt?, status }` on the
+  user message item that starts a turn whenever your harness knows the real
+  boundaries. DSH uses durable `turn/start` and `turn/end` event times; Pi uses
+  the live run start/end and persisted user-to-final-assistant entry timestamps
+  for reloaded history. Include the block in `sessions.open` transcripts and
+  `transcript` snapshots so reconnect/history reproduces it. `status` is
+  `running`, `finished`, `stopped` or `error`; omit `endedAt` while running.
+  Omit `turn` when the harness cannot determine exact timing, and never
+  fabricate a duration.
+- **Exact live run events.** `run started` must carry the host `startedAt` and
+  terminal run events must carry the host `endedAt` and terminal status. Live
+  clients use these for the running elapsed/completed duration, with the user
+  item's `turn.startedAt` preferred as the DSH turn start when present.
+- **No host activity field.** The live activity title (`Analyzing the request`,
+  `Running commands`, `Calling tools`, and similar) is derived client-side from
+  the live `thinking`/`tool` item events (tool name/input/status and streaming
+  text). Emit `tool.name`, `tool.input`, `tool.status` and item updates as they
+  happen; do not add a separate activity string. The full display rule and
+  mapping are in [`host-protocol.md`](host-protocol.md) section 8.7.
 
 ### 5.4 Alert snapshots and session summaries
 
@@ -871,6 +931,11 @@ console.log(`PIN: ${pin.split('').join(' ')}  (from ${defaultPinPath('acme')})`)
   `defaultThinking` when you have defaults. Only set `modelPicker` /
   `thinkingPicker` when `sessionSetModel` / `sessionSetThinking` work and the
   corresponding catalog is non-empty.
+- Derive per-model `thinking` lists from your harness's runtime source (the
+  same catalogue its own picker uses) and implement `refreshCatalog` when that
+  source can change. Preserve arbitrary level ids, labels and order, support
+  models with no levels (`thinking: []`), and use `host.applyCatalog` on
+  changes so clients receive `catalog` updates.
 - **Logging and redaction:** omit `logger` to let the server create its
   redacting logger with `secrets: () => host.auth.secrets()`, which knows the
   PIN. If you pass your own logger, build it with
@@ -1383,15 +1448,25 @@ A new host conforms to v1 when every item holds:
 - [ ] Every command in section 2.4 is implemented when its capability is
       `true`, or returns `not-supported`; every error uses one of the 8 frozen
       codes; capability gating happens before parameter validation.
+- [ ] Model/thinking catalogs are derived from the harness runtime with
+      per-model levels, arbitrary ids/labels/order and empty lists preserved;
+      `refreshCatalog`/`host.applyCatalog` refresh before `hello`/`/info` and
+      on runtime changes, emit `catalog` and republish changed session pairs.
 - [ ] Opened sessions receive all events; alert subscribers receive only
       interaction, terminal run and error events, with a `session` summary;
       non-alert events never reach alert-only connections.
 - [ ] `session.prompt` rejects a second prompt during an active run with
       `busy`; `session.stop` is idempotent and publishes a terminal `stopped`
       run after the final done item.
-- [ ] Delivery ticks are emitted only when `deliveryTicks: true`, never
-      downgrade, and never appear for a restored transcript that cannot
-      reconstruct them.
+- [ ] Delivery ticks are emitted only when `deliveryTicks: true`, use the
+      exact local boundaries or the documented cloud approximation, never
+      downgrade or duplicate, and never appear for a restored transcript that
+      cannot reconstruct them.
+- [ ] Work details timing: user items carry `turn` only for real host
+      boundaries (`startedAt`, optional `endedAt`, `status`), `sessions.open`
+      and `transcript` snapshots preserve it for reconnect/history, and `run`
+      `startedAt`/terminal `endedAt` are exact; no duration is invented when
+      timing is unknown.
 - [ ] Uploads are authenticated multipart uploads with kind, size and count
       limits; Pi general files land inside the chosen workspace and carry
       `workspacePath`; uploaded bytes are not served back over HTTP.

@@ -115,6 +115,11 @@ test('parseSessionFile reconstructs normalized transcript from the active branch
     const user = items[0];
     assert.equal(user.text, 'Explain the login flow');
     assert.equal(user.delivery, undefined);
+    assert.deepEqual(user.turn, {
+      startedAt: Date.parse('2026-01-01T10:00:01.000Z'),
+      endedAt: Date.parse('2026-01-01T10:00:04.000Z'),
+      status: 'finished',
+    });
     const thinking = items[1];
     assert.equal(thinking.text, 'I should inspect the login handler.');
     assert.equal(thinking.model, 'stub/stub-model');

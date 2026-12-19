@@ -314,6 +314,7 @@ export async function uploadFiles(baseUrl, cookie, { sessionId, files, extraFiel
 export async function connectWs(wsUrl, cookie) {
   const ws = new WebSocket(wsUrl, cookie ? { headers: { Cookie: cookie } } : undefined);
   const queue = [];
+  const messages = [];
   const waiters = [];
   const closed = new Promise((resolve) => {
     ws.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason }), { once: true });
@@ -326,6 +327,7 @@ export async function connectWs(wsUrl, cookie) {
     } catch {
       message = { type: '__unparsed__', raw: String(event.data) };
     }
+    messages.push(message);
     for (let index = 0; index < waiters.length; index += 1) {
       if (waiters[index].predicate(message)) {
         const [waiter] = waiters.splice(index, 1);
@@ -353,6 +355,8 @@ export async function connectWs(wsUrl, cookie) {
   const client = {
     ws,
     closed,
+    /** Every message received so far, including ones already consumed by waitFor. */
+    messages,
     waitFor(predicate = () => true, timeoutMs = 3000) {
       const existing = queue.findIndex(predicate);
       if (existing !== -1) return Promise.resolve(queue.splice(existing, 1)[0]);
@@ -375,6 +379,9 @@ export async function connectWs(wsUrl, cookie) {
     },
     lastMessage() {
       return queue[queue.length - 1];
+    },
+    allMessages() {
+      return [...messages];
     },
     sendRaw(text) {
       ws.send(text);

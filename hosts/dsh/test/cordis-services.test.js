@@ -286,7 +286,7 @@ test('subscribe forwards DSH Cordis events, isolates handler errors and unsubscr
     uploadsDir: path.join(fixture.home, 'uploads'),
     logger: { warn: (message, meta) => warnings.push({ message, meta }) },
   });
-  const seen = { events: [], streams: [], statuses: [] };
+  const seen = { events: [], streams: [], statuses: [], catalogs: [] };
   const unsubscribe = services.subscribe({
     onSessionEvent(sessionId, event) {
       seen.events.push([sessionId, event.type, event.seq]);
@@ -298,12 +298,20 @@ test('subscribe forwards DSH Cordis events, isolates handler errors and unsubscr
     onAgentStatus(sessionId, running) {
       seen.statuses.push([sessionId, running]);
     },
+    onCatalogChanged() {
+      seen.catalogs.push('changed');
+    },
   });
 
   fixture.beginTurn('dsh_s1', { turn: 2, rpcId: 'req_b', text: 'hi' });
   fixture.emitAssistantStream('dsh_s1', { type: 'start', attemptId: 'att', revision: 1, turn: 2, step: 1 });
   fixture.emitAssistantStream('dsh_s1', { type: 'chunk', attemptId: 'att', revision: 1, index: 0, time: fixture.baseTime + 10, chunk: { type: 'text-delta', index: 0, text: 'x' } });
   fixture.endTurn('dsh_s1', { turn: 2 });
+  // The DSH host events that make its own picker reload its catalog.
+  fixture.emitCordisEvent('llm/adapters-updated');
+  fixture.emitCordisEvent('settings/document-updated', 'llm-deepseek', 1);
+  fixture.emitCordisEvent('credentials/record-updated', 'DEEPSEEK_API_KEY');
+  fixture.emitCordisEvent('credentials/reference-updated', 'DEEPSEEK_API_KEY');
 
   assert.deepEqual(seen.events, [
     ['dsh_s1', 'turn/start', 6],
@@ -318,12 +326,15 @@ test('subscribe forwards DSH Cordis events, isolates handler errors and unsubscr
     ['dsh_s1', true],
     ['dsh_s1', false],
   ]);
+  assert.equal(seen.catalogs.length, 4);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0].message, /session event handler failed/);
 
   unsubscribe();
   fixture.appendEvent('dsh_s1', 'turn/start', { turn: 3 });
+  fixture.emitCordisEvent('llm/adapters-updated');
   assert.equal(seen.events.length, 3);
+  assert.equal(seen.catalogs.length, 4);
 });
 
 test('session search falls back to provider-independent event scans when DSH full-text search is disabled', async (t) => {

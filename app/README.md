@@ -17,20 +17,32 @@ kotlinx.serialization, with no local language model.
 - Chat list with search, capability-gated Rename / Pin / Archive / Delete,
   offline cache and per-chat drafts.
 - Native chat: right-aligned user bubble in the neutral `primaryContainer`,
-  unlabelled Success Markdown assistant prose, one collapsible no-box
-  `Work details` group per assistant turn (thinking and tool rows only inside
-  an expanded group), system notices/errors, symbol-only message actions
-  (Copy message/response, Copy code, Copy thought process/tool output, Copy
+  unlabelled Markdown assistant prose in Body colours (`#202124`/`#E8EAED` from
+  v1.2) covering headings, ordered/unordered/nested/task lists, blockquotes,
+  GFM tables with column alignment and horizontal scroll, horizontal rules,
+  fenced code with gutter/syntax colours/Copy code, inline code, bold, italic,
+  strikethrough, links and autolinks; one collapsible no-box `Work details`
+  group per assistant turn (thinking and tool rows only inside an expanded
+  group) with the DSH-style header: live activity title while running, or
+  `Completed in <duration>` from real host turn timing, `Stopped`/`Failed`
+  without a duration (only the live running header is Accent; the others are
+  neutral Subtle); system notices/errors, symbol-only message actions (Copy
+  message/response, Copy code, Copy thought process/tool output, Copy
   notice/error, Edit message / Retry response only where advertised, composer
   Stop response) with settled/expanded visibility gating, and Android text
-  selection on long press. Pi delivery ticks appear only when the host
-  advertises `deliveryTicks`.
+  selection on long press. Delivery ticks are drawn inside the user bubble at
+  the bottom-right (Sent Subtle, Read Success, `Delivery failed` Error) and
+  appear only when the host advertises `deliveryTicks`: Pi/local exact (Sent
+  at prefill start after any model loading, Read when prefill ends and the
+  model starts thinking/tool/answering) and DSH/cloud approximation (Sent when
+  the request is sent to the engine, Read at the first output).
 - Composer with gallery/camera/file attachments (only when `images` / `files`
   are advertised), percent upload progress and retry/remove, model and
   per-model thinking pickers (the Thinking sheet lists only the selected
-  model's levels; no-level models hide the chip; invalid levels resolve to the
-  model default/first), the Stop symbol replacing Send while a run is active,
-  and Send disabled while offline or while uploads are pending/failed.
+  model's current levels, refreshes when the host catalog or selected model
+  changes, hides the chip for a no-level model, and resolves an invalid level
+  to the model default/first), the Stop symbol replacing Send while a run is
+  active, and Send disabled while offline or while uploads are pending/failed.
 - Blocking approval and question sheets (confirm, choice, text, editor,
   question batches), first accepted answer wins, offline waiting banner.
 - One foreground service (`AlertService`, `connectedDevice`) watches every
@@ -61,7 +73,10 @@ kotlinx.serialization, with no local language model.
   the five exact code token colours. Every Material 3 colour role is defined
   explicitly, so no baseline palette colour leaks through cards, sheets,
   dialogs or fields; Body reaches AAA, the other text tokens meet AA except
-  the documented light Muted line-number/comment value. Full specification:
+  the documented light Muted line-number/comment value. The v1.2 mappings
+  (assistant prose Body, ticks Subtle/Success/Error, Work details header
+  Accent only when running) are in [docs/theme.md](../docs/theme.md) section
+  7. Full token specification:
   [docs/v1.1-interaction-spec.md](../docs/v1.1-interaction-spec.md) (v1.0
   record: [docs/theme.md](../docs/theme.md)).
 - Launcher icon (unchanged from v1.0): an original, locally generated
@@ -87,13 +102,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Outputs: `app/build/outputs/apk/debug/app-debug.apk` and
 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`. The app
-version is 1.1 (`versionCode` 3). `:app:assembleRelease` builds the signed
+version is 1.2 (`versionCode` 4). `:app:assembleRelease` builds the signed
 release variant when the four `AGENTLAN_RELEASE_*` signing variables are set
 (see [docs/install.md](../docs/install.md#release-build)); without them the
-release APK is unsigned. The published v1.1 asset is `AgentLAN-v1.1.apk`
-(32,282,326 bytes; SHA-256
-`fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`); the v1.0
-asset is `AgentLAN-v1.0.apk` on the v1.0 release.
+release APK is unsigned. The published v1.2 asset is `AgentLAN-v1.2.apk`
+(32,364,246 bytes; SHA-256
+`27f3b5b26be0ffaa71f276e8eb461333dce6dc284ef80f3063f4ac15d2a722ad`); the v1.1 and v1.0 assets are
+`AgentLAN-v1.1.apk` and `AgentLAN-v1.0.apk` on their releases.
 Requirements: JDK 17, Android SDK platform 37 (`compileSdk = 37`), build-tools
 36.0.0; Gradle 9.6.0 is fetched by the included wrapper. The launcher host and
 Android version details are in [docs/install.md](../docs/install.md); test
