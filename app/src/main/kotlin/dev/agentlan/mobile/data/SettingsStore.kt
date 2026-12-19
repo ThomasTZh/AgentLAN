@@ -10,6 +10,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import java.io.File
 
 /** Theme choice from the product brief: follow the system, or force light/dark. */
@@ -29,14 +33,49 @@ enum class ThemeMode {
 data class SettingsFile(
     val version: Int = 1,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** True once the first-run nearby-devices rationale has been shown. */
+    val nearbyPermissionPromptSeen: Boolean = false,
+    /** True once the system nearby-devices permission dialog has been launched. */
+    val nearbyPermissionRequested: Boolean = false,
+    /** How much detail the Work details group and member rows show (default Detailed). */
+    val workDetails: WorkDetailsMode = WorkDetailsMode.DETAILED,
+    /** When a completed turn's Work details group auto-collapses (default On completion). */
+    val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
 )
 
 object SettingsCodec {
     fun encode(file: SettingsFile): String =
         dev.agentlan.mobile.proto.ProtocolJson.encodeToString(SettingsFile.serializer(), file)
 
-    fun decode(raw: String): SettingsFile? =
-        runCatching { dev.agentlan.mobile.proto.ProtocolJson.decodeFromString(SettingsFile.serializer(), raw) }.getOrNull()
+    /**
+     * Tolerant decode: known fields are read individually so a missing, null or
+     * unknown value falls back to that field's default without discarding the
+     * other saved preferences (for example the theme). Returns null only when
+     * the raw text is not a JSON object.
+     */
+    fun decode(raw: String): SettingsFile? = runCatching {
+        val obj = dev.agentlan.mobile.proto.ProtocolJson.parseToJsonElement(raw) as? JsonObject
+            ?: return@runCatching null
+        val defaults = SettingsFile()
+        fun boolField(name: String): Boolean =
+            (obj[name] as? JsonPrimitive)?.booleanOrNull ?: false
+        fun stringField(name: String): String? {
+            val primitive = obj[name] as? JsonPrimitive ?: return null
+            return if (primitive.isString) primitive.content else null
+        }
+        SettingsFile(
+            version = (obj["version"] as? JsonPrimitive)?.intOrNull ?: defaults.version,
+            themeMode = when (stringField("themeMode")) {
+                "light" -> ThemeMode.LIGHT
+                "dark" -> ThemeMode.DARK
+                else -> defaults.themeMode
+            },
+            nearbyPermissionPromptSeen = boolField("nearbyPermissionPromptSeen"),
+            nearbyPermissionRequested = boolField("nearbyPermissionRequested"),
+            workDetails = WorkDetailsMode.fromWire(stringField("workDetails")),
+            collapseTiming = CollapseTiming.fromWire(stringField("collapseTiming")),
+        )
+    }.getOrNull()
 }
 
 /**
@@ -65,6 +104,18 @@ class SettingsStore(private val file: File) {
     }
 
     suspend fun setThemeMode(mode: ThemeMode): SettingsFile = update { it.copy(themeMode = mode) }
+
+    suspend fun setNearbyPermissionPromptSeen(seen: Boolean): SettingsFile =
+        update { it.copy(nearbyPermissionPromptSeen = seen) }
+
+    suspend fun setNearbyPermissionRequested(requested: Boolean): SettingsFile =
+        update { it.copy(nearbyPermissionRequested = requested) }
+
+    suspend fun setWorkDetails(mode: WorkDetailsMode): SettingsFile =
+        update { it.copy(workDetails = mode) }
+
+    suspend fun setCollapseTiming(timing: CollapseTiming): SettingsFile =
+        update { it.copy(collapseTiming = timing) }
 
     private fun ensureLoadedLocked() {
         if (loaded) return

@@ -153,4 +153,40 @@ class DiscoveryParserTest {
         )
         assertEquals("Desk Pi", result.host!!.displayName)
     }
+
+    @Test
+    fun multipleResolvedAddressesPreferPrivateIpv4AndSkipPublicOverlayAndLinkLocal() {
+        val result = DiscoveryParser.candidate(
+            serviceName = "Desk DSH._agentlan._tcp.local.",
+            hostAddresses = listOf("fe80::1%wlan0", "8.8.8.8", "100.64.0.9", "192.168.1.20"),
+            port = 3083,
+            attributes = fullTxt,
+        )
+        assertTrue(result.error, result.ok)
+        assertEquals("192.168.1.20", result.host!!.host)
+        assertEquals("Desk DSH", result.host!!.displayName)
+        assertEquals("dsh", result.host!!.harnessHint)
+    }
+
+    @Test
+    fun multipleResolvedAddressesAreRejectedOnlyWhenNoneIsOnThePrivateLan() {
+        val rejected = DiscoveryParser.candidate(
+            "Desk", listOf("8.8.8.8", "100.64.0.9", "", null), 3083, fullTxt,
+        )
+        assertNull(rejected.host)
+        assertNotNull(rejected.error)
+
+        val empty = DiscoveryParser.candidate("Desk", emptyList<String?>(), 3083, fullTxt)
+        assertNull(empty.host)
+        assertNotNull(empty.error)
+    }
+
+    @Test
+    fun aPrivateIpv6OrLocalHostnameIsUsedWhenNoIpv4AddressIsAvailable() {
+        val v6 = DiscoveryParser.candidate("Desk", listOf("fd00::5"), 3083, fullTxt)
+        assertEquals("fd00::5", v6.host!!.host)
+
+        val hostname = DiscoveryParser.candidate("Desk", listOf("desk-dsh.local"), 3083, fullTxt)
+        assertEquals("desk-dsh.local", hostname.host!!.host)
+    }
 }

@@ -25,6 +25,7 @@
     "./server": "./src/server.js"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "mdns-diag": "node scripts/mdns-diag.mjs"
   }
 }

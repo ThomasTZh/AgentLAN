@@ -6,6 +6,17 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 13+ (API 33+) gates Wi-Fi discovery (NsdManager) behind the
+         nearby-devices runtime permission. neverForLocation keeps the grant
+         scoped to discovery: AgentLAN does not use location. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+    <!-- Install-time permission for the WifiManager multicast lock held while
+         a Wi-Fi discovery scan is active, so multicast mDNS answers are not
+         filtered by the Wi-Fi chip. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- One foreground service watches alert-enabled LAN hosts. "connectedDevice"
          needs a matching qualifier permission; CHANGE_NETWORK_STATE is install-time. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -13,7 +24,8 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Android 17 gates local-network sockets behind this runtime permission.
          The app targets 36 (legacy implicit grant) for now, so it declares the
-         permission without requesting it yet. -->
+         permission without requesting it yet. When the app targets 37 the same
+         nearby-devices rationale and first-run flow must request it too. -->
     <uses-permission
         android:name="android.permission.ACCESS_LOCAL_NETWORK"
         tools:targetApi="37" />

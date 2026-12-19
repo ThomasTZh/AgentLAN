@@ -1076,4 +1076,541 @@ class ChatControllerTest {
         assertEquals("From the run event", controller.state.value.session?.title)
         assertTrue(transport.commands().isEmpty())
     }
+
+    @Test
+    fun displaySettingsDefaultsAndUpdateLiveWithoutRestartingTheController() = runBlocking {
+        val controller = controller()
+        assertEquals(dev.agentlan.mobile.data.WorkDetailsMode.DETAILED, controller.state.value.workDetailsMode)
+        assertEquals(dev.agentlan.mobile.data.CollapseTiming.ON_COMPLETION, controller.state.value.collapseTiming)
+
+        controller.updateDisplaySettings(
+            dev.agentlan.mobile.data.WorkDetailsMode.VERBOSE,
+            dev.agentlan.mobile.data.CollapseTiming.ON_NEXT_MESSAGE,
+        )
+        assertEquals(dev.agentlan.mobile.data.WorkDetailsMode.VERBOSE, controller.state.value.workDetailsMode)
+        assertEquals(dev.agentlan.mobile.data.CollapseTiming.ON_NEXT_MESSAGE, controller.state.value.collapseTiming)
+        assertTrue("display settings must not talk to the host", transport.calls.isEmpty())
+        assertTrue(controller.state.value.items.isEmpty())
+
+        controller.updateDisplaySettings(
+            dev.agentlan.mobile.data.WorkDetailsMode.COMPACT,
+            dev.agentlan.mobile.data.CollapseTiming.ON_COMPLETION,
+        )
+        assertEquals(dev.agentlan.mobile.data.WorkDetailsMode.COMPACT, controller.state.value.workDetailsMode)
+        assertEquals(dev.agentlan.mobile.data.CollapseTiming.ON_COMPLETION, controller.state.value.collapseTiming)
+    }
+
+    @Test
+    fun itemEventsStampTheRunIdAndTerminalRunEventsRecordTheOutcome() = runBlocking {
+        val controller = controller()
+        online(controller)
+
+        controller.onHostEvent(ItemEvent("thinking", "s1", "th1", "r1", thinkingItem(createdAt = 15), done = true))
+        controller.onHostEvent(ItemEvent("tool", "s1", "t1", "r1", toolItem(createdAt = 30), done = true))
+        assertEquals("r1", controller.state.value.items.first { it.id == "th1" }.runId)
+        assertEquals("r1", controller.state.value.items.first { it.id == "t1" }.runId)
+        // An explicit runId on the item is preserved.
+        controller.onHostEvent(
+            ItemEvent(
+                "tool",
+                "s1",
+                "t2",
+                "r_other",
+                toolItem(id = "t2", createdAt = 35).copy(runId = "explicit"),
+                done = true,
+            ),
+        )
+        assertEquals("explicit", controller.state.value.items.first { it.id == "t2" }.runId)
+
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 5))
+        controller.onHostEvent(RunEvent("s1", "r1", "finished", endedAt = 9))
+        assertEquals(mapOf("r1" to "finished"), controller.state.value.runOutcomes)
+
+        controller.onHostEvent(RunEvent("s1", "r2", "started", startedAt = 10))
+        controller.onHostEvent(RunEvent("s1", "r2", "error", error = RunError("bad-request", "Provider failed.")))
+        assertEquals("error", controller.state.value.runOutcomes["r2"])
+
+        controller.onHostEvent(RunEvent("s1", "r3", "started", startedAt = 11))
+        controller.onHostEvent(RunEvent("s1", "r3", "stopped"))
+        assertEquals("stopped", controller.state.value.runOutcomes["r3"])
+        assertEquals("error", controller.state.value.runOutcomes["r2"])
+    }
+
+    @Test
+    fun acceptedPromptAndRetryIncrementThePromptSubmitCounterOnlyOnSuccess() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "session.prompt" to { promptOk("r1") },
+        )
+        controller.updateComposerText("hello")
+        assertNull(controller.send())
+        assertEquals(1, controller.state.value.promptSubmitCount)
+        assertTrue(controller.state.value.runOutcomes.isEmpty())
+
+        // A failed prompt submission does not count as the next prompt.
+        controller.onHostEvent(RunEvent("s1", "r1", "finished"))
+        respondWith("session.prompt" to { HostResult.Err("busy", "Still busy.") })
+        controller.updateComposerText("again")
+        assertEquals("Still busy.", controller.send())
+        assertEquals(1, controller.state.value.promptSubmitCount)
+
+        // Retry uses session.prompt too and counts as an accepted submission.
+        respondWith("session.prompt" to { promptOk("r2") })
+        assertNull(controller.retry(assistantItem(id = "a1")))
+        assertEquals(2, controller.state.value.promptSubmitCount)
+        assertEquals(dev.agentlan.mobile.data.CollapseTiming.ON_COMPLETION, controller.state.value.collapseTiming)
+    }
+
+    @Test
+    fun historySnapshotDoesNotPopulateLiveRunOutcomes() = runBlocking {
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(
+                            items = listOf(
+                                userItem(),
+                                thinkingItem(id = "th1").copy(runId = "old"),
+                                toolItem(id = "t1").copy(runId = "old"),
+                            ),
+                        ),
+                        pendingInteractions = emptyList(),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        val controller = controller()
+        online(controller)
+        controller.open()
+        assertTrue(controller.state.value.items.any { it.kind == "thinking" })
+        assertTrue("history groups use the member lifecycle, not run outcomes", controller.state.value.runOutcomes.isEmpty())
+        assertEquals(0, controller.state.value.promptSubmitCount)
+    }
+
+    // ---- Model-specific thinking reconciliation and recovery ---------------
+
+    private fun modelFlash() = ModelOption(
+        id = "m1",
+        label = "Model One",
+        supportsThinking = true,
+        thinking = listOf(ThinkingOption("low", "Low"), ThinkingOption("high", "High")),
+        defaultThinking = "low",
+    )
+
+    private fun modelPlus() = ModelOption(
+        id = "m2",
+        label = "Model Two",
+        supportsThinking = true,
+        thinking = listOf(ThinkingOption("low", "Low"), ThinkingOption("medium", "Medium")),
+        defaultThinking = "medium",
+    )
+
+    private fun modelChat() = ModelOption(
+        id = "m3",
+        label = "Model Three",
+        supportsThinking = false,
+        thinking = emptyList(),
+    )
+
+    private fun topThinking() = listOf(
+        ThinkingOption("low", "Low"),
+        ThinkingOption("medium", "Medium"),
+        ThinkingOption("high", "High"),
+    )
+
+    private fun onlineModels(
+        controller: ChatController,
+        models: List<ModelOption> = listOf(modelFlash(), modelPlus(), modelChat()),
+        capabilities: dev.agentlan.mobile.proto.Capabilities = TestCapabilities.full,
+        thinking: List<ThinkingOption> = topThinking(),
+        defaultModel: String = "m1",
+        defaultThinking: String = "low",
+    ) {
+        controller.updateRuntime(
+            hello(
+                capabilities = capabilities,
+                models = models,
+                thinking = thinking,
+                defaultModel = defaultModel,
+                defaultThinking = defaultThinking,
+            ),
+            capabilities,
+        )
+        controller.setConnection(ChatConnectionUi.Online)
+    }
+
+    private fun sessionsListOk(vararg summaries: SessionSummary): HostResult<JsonObject> = HostResult.Ok(
+        jsonObjectOf(
+            """{"sessions":[${summaries.joinToString(",") { ProtocolJson.encodeToString(SessionSummary.serializer(), it) }}]}""",
+        ),
+    )
+
+    @Test
+    fun setModelAdoptsTheHostSummaryAndSkipsSetThinkingWhenTheReturnedLevelIsValid() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        assertTrue(controller.state.value.showThinkingPicker)
+
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = "low")) },
+            "session.setThinking" to { HostResult.Err("bad-request", "must not be called") },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel"), transport.calls.map { it.command })
+
+        val state = controller.state.value
+        assertEquals("m2", state.currentModelId)
+        assertEquals("low", state.currentThinkingId)
+        assertEquals("Low", state.currentThinkingLabel)
+        assertEquals(listOf("low", "medium"), state.thinkingOptions.map { it.id })
+        assertEquals("low", state.session?.thinking)
+        assertTrue(state.showThinkingPicker)
+        assertNull(state.notice)
+    }
+
+    @Test
+    fun setModelCallsSetThinkingOnceWithTheModelDefaultWhenTheSummaryOmitsThinking() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = null)) },
+            "session.setThinking" to { sessionOk(session(model = "m2", thinking = "medium")) },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel", "session.setThinking"), transport.calls.map { it.command })
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"medium"}"""), transport.lastParams())
+
+        val state = controller.state.value
+        assertEquals("m2", state.currentModelId)
+        assertEquals("medium", state.currentThinkingId)
+        assertEquals("Medium", state.currentThinkingLabel)
+        assertEquals("medium", state.session?.thinking)
+        assertTrue(state.showThinkingPicker)
+        assertNull(state.notice)
+        assertFalse(state.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun setModelFallsBackToTheFirstLevelWhenTheModelDefaultIsInvalid() = runBlocking {
+        val modelFour = ModelOption(
+            id = "m4",
+            label = "Model Four",
+            supportsThinking = true,
+            thinking = listOf(ThinkingOption("medium", "Medium"), ThinkingOption("high", "High")),
+            defaultThinking = "bogus",
+        )
+        val controller = controller()
+        onlineModels(controller, models = listOf(modelFlash(), modelFour))
+        // Previous selection "low" is not valid for m4; its default is invalid too.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m4", thinking = null)) },
+            "session.setThinking" to { sessionOk(session(model = "m4", thinking = "medium")) },
+        )
+        assertNull(controller.setModel("m4"))
+        assertEquals(listOf("session.setModel", "session.setThinking"), transport.calls.map { it.command })
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"medium"}"""), transport.lastParams())
+        assertEquals("medium", controller.state.value.currentThinkingId)
+        assertEquals("Medium", controller.state.value.currentThinkingLabel)
+    }
+
+    @Test
+    fun setModelKeepsTheCurrentSelectionWhenTheSummaryOmitsThinkingAndItIsValidForTheNewModel() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        // "low" is valid for m2 (levels low/medium), even though m2's default is "medium".
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = null)) },
+            "session.setThinking" to { sessionOk(session(model = "m2", thinking = "low")) },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel", "session.setThinking"), transport.calls.map { it.command })
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"low"}"""), transport.lastParams())
+        assertEquals("low", controller.state.value.currentThinkingId)
+        assertEquals("Low", controller.state.value.currentThinkingLabel)
+        assertEquals("low", controller.state.value.session?.thinking)
+    }
+
+    @Test
+    fun setModelNormalizingToAValidHostLevelDoesNotCallSetThinkingAgain() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        // The host normalized the old "high" to the new model's default "low".
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = "low")) },
+            "session.setThinking" to { HostResult.Err("bad-request", "must not be called") },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel"), transport.calls.map { it.command })
+        assertEquals("low", controller.state.value.currentThinkingId)
+        assertEquals("low", controller.state.value.session?.thinking)
+    }
+
+    @Test
+    fun setModelToANoLevelModelNeverCallsSetThinkingAndHidesTheChip() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m3", thinking = "high")) }, // stale host value
+            "session.setThinking" to { HostResult.Err("bad-request", "must not be called") },
+        )
+        assertNull(controller.setModel("m3"))
+        assertEquals(listOf("session.setModel"), transport.calls.map { it.command })
+
+        val state = controller.state.value
+        assertEquals("m3", state.currentModelId)
+        assertFalse(state.showThinkingPicker)
+        assertNull(state.currentThinkingId)
+        assertEquals("Thinking", state.currentThinkingLabel)
+        assertEquals(emptyList<ThinkingOption>(), state.thinkingOptions)
+        assertTrue(state.showModelPicker)
+        assertNull(state.notice)
+        assertFalse(state.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun modelChangeFallbackFailureShowsNoticeHidesChipAndReconcilesOnNextSessionUpdate() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        val fallbackError = "Unknown thinking level for this model: medium"
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = null)) },
+            "session.setThinking" to { HostResult.Err("bad-request", fallbackError) },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel", "session.setThinking"), transport.calls.map { it.command })
+
+        val failed = controller.state.value
+        assertEquals("m2", failed.currentModelId)
+        assertEquals("m2", failed.session?.model)
+        assertNull(failed.session?.thinking)
+        assertEquals(fallbackError, failed.notice)
+        assertTrue(failed.thinkingSelectionSuppressed)
+        assertFalse(failed.showThinkingPicker)
+        assertNull(failed.currentThinkingId)
+        assertEquals("Thinking", failed.currentThinkingLabel)
+
+        // The next session update reconciles from the host-backed summary.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m2", thinking = "low")))
+        val reconciled = controller.state.value
+        assertFalse(reconciled.thinkingSelectionSuppressed)
+        assertTrue(reconciled.showThinkingPicker)
+        assertEquals("low", reconciled.currentThinkingId)
+        assertEquals("Low", reconciled.currentThinkingLabel)
+        assertEquals("low", reconciled.session?.thinking)
+    }
+
+    @Test
+    fun modelChangeWithThinkingCapabilityOffNeverCallsSetThinkingAndHidesChip() = runBlocking {
+        val controller = controller()
+        onlineModels(controller, capabilities = TestCapabilities.full.copy(thinkingPicker = false))
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "high")))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = null)) },
+            "session.setThinking" to { HostResult.Err("bad-request", "must not be called") },
+        )
+        assertNull(controller.setModel("m2"))
+        assertEquals(listOf("session.setModel"), transport.calls.map { it.command })
+        assertFalse(controller.state.value.showThinkingPicker)
+        assertEquals("m2", controller.state.value.currentModelId)
+    }
+
+    @Test
+    fun thinkingChangeSuccessAdoptsSummaryAndUsesTheModelLevelLabel() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        respondWith("session.setThinking" to { sessionOk(session(model = "m1", thinking = "high")) })
+        assertNull(controller.setThinking("high"))
+        assertEquals(listOf("session.setThinking"), transport.calls.map { it.command })
+        assertEquals("high", controller.state.value.currentThinkingId)
+        assertEquals("High", controller.state.value.currentThinkingLabel)
+        assertFalse(controller.state.value.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun badRequestThinkingRevertsToTheValidRefreshedSummaryWithoutRetry() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        val error = "Unknown thinking level for this model: high"
+        respondWith(
+            "session.setThinking" to { HostResult.Err("bad-request", error) },
+            "sessions.list" to { sessionsListOk(session(model = "m1", thinking = "low")) },
+        )
+        assertEquals(error, controller.setThinking("high"))
+        assertEquals(listOf("session.setThinking", "sessions.list"), transport.calls.map { it.command })
+        val state = controller.state.value
+        assertEquals("low", state.currentThinkingId)
+        assertEquals("Low", state.currentThinkingLabel)
+        assertEquals("low", state.session?.thinking)
+        assertTrue(state.showThinkingPicker)
+        assertFalse(state.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun badRequestThinkingRetriesTheResolvedFallbackOnceWhenSummaryHasNoValidLevel() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        var attempts = 0
+        val error = "Unknown thinking level for this model: high"
+        respondWith(
+            "session.setThinking" to {
+                attempts += 1
+                if (attempts == 1) {
+                    HostResult.Err("bad-request", error)
+                } else {
+                    sessionOk(session(model = "m1", thinking = "low"))
+                }
+            },
+            "sessions.list" to { sessionsListOk(session(model = "m1", thinking = null)) },
+        )
+        assertEquals(error, controller.setThinking("high"))
+        assertEquals(
+            listOf("session.setThinking", "sessions.list", "session.setThinking"),
+            transport.calls.map { it.command },
+        )
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"low"}"""), transport.lastParams())
+        val state = controller.state.value
+        assertEquals("low", state.session?.thinking)
+        assertEquals("low", state.currentThinkingId)
+        assertEquals("Low", state.currentThinkingLabel)
+        assertTrue(state.showThinkingPicker)
+        assertFalse(state.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun badRequestThinkingHidesTheChipWhenTheSingleFallbackRetryFails() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        val error = "Unknown thinking level for this model: high"
+        respondWith(
+            "session.setThinking" to { HostResult.Err("bad-request", error) },
+            "sessions.list" to { sessionsListOk(session(model = "m1", thinking = null)) },
+        )
+        assertEquals(error, controller.setThinking("high"))
+        assertEquals(
+            listOf("session.setThinking", "sessions.list", "session.setThinking"),
+            transport.calls.map { it.command },
+        )
+        assertEquals(2, transport.calls.count { it.command == "session.setThinking" })
+        val state = controller.state.value
+        assertNull(state.session?.thinking)
+        assertTrue(state.thinkingSelectionSuppressed)
+        assertFalse(state.showThinkingPicker)
+        assertNull(state.currentThinkingId)
+        assertEquals("Thinking", state.currentThinkingLabel)
+
+        // Next session update with a valid level brings the chip back.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        assertTrue(controller.state.value.showThinkingPicker)
+        assertEquals("low", controller.state.value.currentThinkingId)
+    }
+
+    @Test
+    fun badRequestThinkingNeverRetriesTheRejectedIdItself() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        val error = "Unknown thinking level for this model: low"
+        respondWith(
+            "session.setThinking" to { HostResult.Err("bad-request", error) },
+            "sessions.list" to { sessionsListOk(session(model = "m1", thinking = null)) },
+        )
+        assertEquals(error, controller.setThinking("low"))
+        // The resolved level equals the rejected id, so there is no second setThinking.
+        assertEquals(listOf("session.setThinking", "sessions.list"), transport.calls.map { it.command })
+        val state = controller.state.value
+        assertTrue(state.thinkingSelectionSuppressed)
+        assertFalse(state.showThinkingPicker)
+        assertNull(state.currentThinkingId)
+    }
+
+    @Test
+    fun nonBadRequestThinkingErrorDoesNotRefreshOrChangeTheSelection() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m1", thinking = "low")))
+        respondWith(
+            "session.setThinking" to { HostResult.Err("busy", "Still busy.") },
+            "sessions.list" to { sessionsListOk(session(model = "m1", thinking = "low")) },
+        )
+        assertEquals("Still busy.", controller.setThinking("high"))
+        assertEquals(listOf("session.setThinking"), transport.calls.map { it.command })
+        val state = controller.state.value
+        assertEquals("low", state.currentThinkingId)
+        assertEquals("low", state.session?.thinking)
+        assertTrue(state.showThinkingPicker)
+        assertFalse(state.thinkingSelectionSuppressed)
+    }
+
+    @Test
+    fun modelAndThinkingChangesAreBlockedWhileARunIsActive() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 5))
+        assertEquals("Stop the current run before changing the model.", controller.setModel("m2"))
+        assertEquals("Stop the current run before changing the thinking level.", controller.setThinking("high"))
+        assertTrue(transport.calls.isEmpty())
+        controller.onHostEvent(RunEvent("s1", "r1", "finished", endedAt = 9))
+        respondWith(
+            "session.setModel" to { sessionOk(session(model = "m2", thinking = "low")) },
+            "session.setThinking" to { sessionOk(session(model = "m2", thinking = "medium")) },
+        )
+        assertNull(controller.setModel("m2"))
+        assertNull(controller.setThinking("medium"))
+    }
+
+    @Test
+    fun thinkingChangeOnANoLevelModelIsNeverSentToTheHost() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m3", thinking = null)))
+        assertFalse(controller.state.value.showThinkingPicker)
+        assertEquals("No thinking levels are available for this model.", controller.setThinking("low"))
+        assertTrue(transport.calls.isEmpty())
+        assertNull(controller.state.value.currentThinkingId)
+        assertNull(controller.state.value.session?.thinking)
+    }
+
+    @Test
+    fun badRequestThinkingKeepsThePreviousSelectionWhenTheRefreshedSummaryOmitsThinking() = runBlocking {
+        val controller = controller()
+        onlineModels(controller)
+        // m2 levels are low/medium with default medium; the previous selection "low"
+        // is valid for m2 even though it differs from the model default.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(model = "m2", thinking = "low")))
+        var attempts = 0
+        val error = "Unknown thinking level for this model: high"
+        respondWith(
+            "session.setThinking" to {
+                attempts += 1
+                if (attempts == 1) {
+                    HostResult.Err("bad-request", error)
+                } else {
+                    sessionOk(session(model = "m2", thinking = "low"))
+                }
+            },
+            "sessions.list" to { sessionsListOk(session(model = "m2", thinking = null)) },
+        )
+        assertEquals(error, controller.setThinking("high"))
+        assertEquals(
+            listOf("session.setThinking", "sessions.list", "session.setThinking"),
+            transport.calls.map { it.command },
+        )
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"low"}"""), transport.lastParams())
+        assertEquals("low", controller.state.value.session?.thinking)
+        assertEquals("low", controller.state.value.currentThinkingId)
+    }
 }

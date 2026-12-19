@@ -142,7 +142,15 @@ test('hello advertises Pi models, thinking levels and defaults', async () => {
     assert.equal(hello.models[0].provider, 'stub');
     assert.equal(hello.models[0].supportsVision, true);
     assert.equal(hello.models[0].supportsThinking, true);
+    assert.deepEqual(hello.models[0].thinking, [
+      { id: 'off', label: 'Off' },
+      { id: 'low', label: 'Low' },
+      { id: 'medium', label: 'Medium' },
+      { id: 'high', label: 'High' },
+    ]);
+    assert.equal(hello.models[0].defaultThinking, 'low');
     assert.equal(hello.models[1].supportsThinking, false);
+    assert.deepEqual(hello.models[1].thinking, []);
     assert.deepEqual(hello.thinking.map((level) => level.id), ['off', 'low', 'medium', 'high']);
     assert.equal(hello.hello, undefined);
     assert.equal(hello.defaultModel, 'stub/stub-model');

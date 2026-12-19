@@ -1,10 +1,20 @@
-# AgentLAN theme tokens
+# AgentLAN theme tokens (v1.0 record)
 
-Status: implemented in
-`app/src/main/kotlin/dev/agentlan/mobile/ui/theme/Theme.kt` and verified on the
-Android 15 testing phone for v1.0. This is the source of truth for the dark and
-light colour tokens; implementation and verification must not introduce other
-colours.
+Status: **v1.0 record, superseded for v1.1.** This document is the token
+specification that was implemented and verified for AgentLAN **v1.0**. The
+current app uses the **v1.1** palette defined in
+[`v1.1-interaction-spec.md`](v1.1-interaction-spec.md) section 2, which
+replaces the green light page and mint/deep-green text roles with the exact
+dual-mode palette: light page `#FFFFFF` with neutral near-white surfaces
+(`#F8F9FA`, `#F1F3F4`), dark page `#000000` with neutral surfaces (`#121214`,
+`#1E1F22`), Body `#202124`/`#E8EAED`, Accent `#1967D2`/`#8AB4F8`, Success
+`#188038`/`#81C995`, Error `#C5221F`/`#F28B82`, Subtle `#3C4043`/`#BDC1C6`,
+Muted `#80868B` in both modes, a neutral user bubble (`#E8EAED`/`#2A2B2E`) and
+the five code token colours. The v1.1 implementation is in the same
+`Theme.kt`/`ThemeTest.kt`/`ThemeContentColorTest` and was verified on the ASUS
+Android 15 testing phone (see [verification/README.md](verification/README.md)).
+The token tables and contrast numbers below are kept as the v1.0 release
+record; do not use them for new v1.1 work.
 
 The design stays interaction-first and minimal: only colour tokens change.
 Layout, typography, shapes, spacing, touch targets, elevation and component
@@ -601,8 +611,9 @@ inherited text colour in both modes; lint reports 0 errors. The device check on
 the Android 15 phone measured the expected page backgrounds and inherited text
 and icon colours in the chat list, chat/composer, approval sheet, settings and
 connect screens, with 0 pixels of the baseline `#1d1b20` in all 12 light/dark
-screenshots. Screenshots and measurements are in
-[verification/README.md](verification/README.md).
+screenshots. The v1.0 screenshots and measurements are preserved in the v1.0
+release and repository history; the current [verification/README.md](verification/README.md)
+holds the v1.1 set.
 
 ## 6. Acceptance checklist
 
@@ -639,5 +650,8 @@ screenshots. Screenshots and measurements are in
   summary table to describe the dark accent as mint `#c8e3ce`.
 
 All items above were verified for v1.0 by the JVM and instrumented suites, lint,
-the device check recorded in [verification/README.md](verification/README.md),
-and the updated product-brief and release documentation.
+the v1.0 device check (preserved in the v1.0 release and repository history),
+and the updated product-brief and release documentation. They record v1.0; the
+current v1.1 palette and its verification are in
+[v1.1-interaction-spec.md](v1.1-interaction-spec.md) and
+[verification/README.md](verification/README.md).

@@ -1,64 +1,39 @@
 package dev.agentlan.mobile.ui.connect
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalContext
 import dev.agentlan.mobile.data.ConnectionsFile
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.discovery.DiscoveredHost
 import dev.agentlan.mobile.discovery.MdnsDiscovery
-import dev.agentlan.mobile.proto.Protocol
-import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Connect screen: the first screen when no connections are saved, and the
- * add/manage surface afterwards. Shows saved connections (select, edit,
- * remove), Wi-Fi discovery results, manual entry and QR pairing. Every added
- * host is verified through `/info` before it is saved.
+ * Android host for the Connect screen: resolves the nearby-devices permission
+ * state, runs the first-run rationale/system-request flow, auto-starts Wi-Fi
+ * discovery when the screen is active and a scan is allowed, and renders the
+ * pure [ConnectContent].
+ *
+ * Discovery stops and its job is cancelled when Connect leaves composition
+ * (route change, back, app disposed) or when the permission is revoked while
+ * connected. Manual address/PIN entry and QR pairing never depend on the
+ * permission.
  */
 @Composable
 fun ConnectScreen(
@@ -73,308 +48,222 @@ fun ConnectScreen(
     onEdit: (SavedConnection) -> Unit,
     onRemove: (SavedConnection) -> Unit,
     onOpenSettings: () -> Unit = {},
+    nearbyPromptSeen: Boolean = false,
+    nearbyRequested: Boolean = false,
+    onMarkNearbyPromptSeen: () -> Unit = {},
+    onMarkNearbyRequested: () -> Unit = {},
+    /** True while a parent-owned modal (manual sheet, edit sheet, busy overlay) covers Connect. */
+    modalOpen: Boolean = false,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val extra = LocalAgentLanExtraColors.current
     var discovering by remember { mutableStateOf(false) }
     var discovered by remember { mutableStateOf<List<DiscoveredHost>>(emptyList()) }
-    var discoveryError by remember { mutableStateOf<String?>(null) }
+    var discoveryNotice by remember { mutableStateOf<String?>(null) }
+    var searchCompleted by remember { mutableStateOf(false) }
     var discoveryJob by remember { mutableStateOf<Job?>(null) }
-    var removeTarget by remember { mutableStateOf<SavedConnection?>(null) }
+    var autoStarted by remember { mutableStateOf(false) }
 
+    var promptSeenLocally by remember { mutableStateOf(nearbyPromptSeen) }
+    var requestedLocally by remember { mutableStateOf(nearbyRequested) }
+    var rationaleVisible by remember { mutableStateOf(false) }
+    var requestInFlight by remember { mutableStateOf(false) }
+    var permissionTick by remember { mutableIntStateOf(0) }
+    var foregroundTick by remember { mutableIntStateOf(0) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                // Re-checks the grant when returning from the system permission
+                // or settings screen, including a revocation while open.
+                Lifecycle.Event.ON_RESUME -> {
+                    permissionTick += 1
+                    foregroundTick += 1
+                }
+
+                // Never leave NsdManager discovery running while AgentLAN is in
+                // the background; a fresh scan auto-starts when Connect returns.
+                Lifecycle.Event.ON_STOP -> {
+                    discoveryJob?.cancel()
+                    discoveryJob = null
+                    discovering = false
+                    autoStarted = false
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(Unit) {
         onDispose { discoveryJob?.cancel() }
     }
 
+    LaunchedEffect(nearbyPromptSeen) { if (nearbyPromptSeen) promptSeenLocally = true }
+    LaunchedEffect(nearbyRequested) { if (nearbyRequested) requestedLocally = true }
+
+    val granted = remember(permissionTick) { NearbyPermission.isGranted(context) }
+    val shouldShowRationale = remember(permissionTick) { NearbyPermission.shouldShowRationale(context) }
+    val permissionView = remember(permissionTick, granted, shouldShowRationale, promptSeenLocally, requestedLocally) {
+        NearbyPermissionRules.view(
+            sdkInt = Build.VERSION.SDK_INT,
+            granted = granted,
+            shouldShowRationale = shouldShowRationale,
+            promptSeen = promptSeenLocally,
+            requested = requestedLocally,
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        requestInFlight = false
+        permissionTick += 1
+    }
+
     fun startDiscovery() {
         if (discovering || busy) return
+        autoStarted = true
         discovering = true
-        discoveryError = null
+        searchCompleted = false
+        discoveryNotice = null
         discovered = emptyList()
+        discoveryJob?.cancel()
         discoveryJob = scope.launch {
-            var received = false
+            var lastHosts: List<DiscoveredHost> = emptyList()
             try {
                 discovery.discover(timeoutMs = 6_000).collect { hosts ->
-                    received = received || hosts.isNotEmpty()
+                    lastHosts = hosts
                     discovered = hosts
                 }
-                if (!received) {
-                    discoveryError = "No AgentLAN host answered on this Wi-Fi. Check that the host is running and the phone is on the same network."
+                if (lastHosts.isEmpty()) {
+                    discoveryNotice = NearbyPermissionRules.EMPTY_RESULT
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                discoveryError = error.message?.takeIf { it.isNotBlank() }
+                discoveryNotice = error.message?.takeIf { it.isNotBlank() }
                     ?: "Wi-Fi discovery failed. Check that Wi-Fi is on and try again."
             } finally {
                 discovering = false
+                // A revoked permission (or a request race) must not leave the
+                // button offering "Search again" for a scan that was stopped.
+                if (lastHosts.isEmpty() && NearbyPermission.isGranted(context)) searchCompleted = true
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+    fun requestNearbyPermission() {
+        if (requestInFlight || !NearbyPermission.runtimePermissionApplicable()) return
+        promptSeenLocally = true
+        onMarkNearbyPromptSeen()
+        requestInFlight = true
+        val started = runCatching { permissionLauncher.launch(NearbyPermission.PERMISSION) }.isSuccess
+        if (started) {
+            requestedLocally = true
+            onMarkNearbyRequested()
+        } else {
+            requestInFlight = false
+        }
+    }
+
+    // First-run rationale: show once the screen is active, mark it as seen when
+    // shown. Back and outside dismissal count as "Not now".
+    LaunchedEffect(permissionView.showRationale, requestInFlight, busy, foregroundTick) {
+        if (foregroundTick > 0 && permissionView.showRationale && !requestInFlight && !busy && !rationaleVisible) {
+            promptSeenLocally = true
+            onMarkNearbyPromptSeen()
+            rationaleVisible = true
+        }
+    }
+
+    // A revoked permission stops a running scan, clears a stale discovery
+    // notice and parks auto-start until the permission is granted again.
+    LaunchedEffect(permissionView.discoveryAllowed) {
+        if (!permissionView.discoveryAllowed) {
+            autoStarted = false
+            discoveryJob?.cancel()
+            discoveryJob = null
+            discovering = false
+            discoveryNotice = null
+            searchCompleted = false
+        }
+    }
+
+    // Auto-discovery on Connect entry, immediately after a grant, and on later
+    // entries; never while the rationale, a system request or another modal is open.
+    LaunchedEffect(
+        permissionView.discoveryAllowed,
+        permissionView.showRationale,
+        rationaleVisible,
+        requestInFlight,
+        modalOpen,
+        busy,
+        foregroundTick,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "A",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("AgentLAN", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Chat with hosts on your local network",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "Settings")
-            }
+        if (foregroundTick == 0) return@LaunchedEffect
+        if (!permissionView.discoveryAllowed) {
+            autoStarted = false
+            return@LaunchedEffect
         }
-
-        if (message != null) {
-            Spacer(Modifier.height(16.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text(
-                        message,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onDismissMessage) {
-                            Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (connections.connections.isNotEmpty()) {
-            Spacer(Modifier.height(26.dp))
-            Text(
-                "Saved connections",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (NearbyPermissionRules.shouldAutoStartDiscovery(
+                view = permissionView,
+                alreadyStarted = autoStarted,
+                discovering = discovering,
+                modalOpen = modalOpen || rationaleVisible,
+                requestInFlight = requestInFlight,
+                busy = busy,
             )
-            Spacer(Modifier.height(8.dp))
-            val activeId = connections.resolvedActiveId()
-            connections.connections.sortedByDescending { it.lastUsedAt }.forEach { connection ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .clickable(enabled = !busy) { onSelect(connection) },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(
-                                        if (connection.id == activeId) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outline
-                                        },
-                                        RoundedCornerShape(5.dp),
-                                    ),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    connection.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    connectionSummary(connection),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(
-                                onClick = { onEdit(connection) },
-                                enabled = !busy,
-                                colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
-                            ) { Text("Edit") }
-                            TextButton(
-                                onClick = { removeTarget = connection },
-                                enabled = !busy,
-                                colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
-                            ) { Text("Remove") }
-                        }
-                    }
+        ) {
+            startDiscovery()
+        }
+    }
+
+    val state = ConnectUiState(
+        connections = connections,
+        busy = busy,
+        message = message,
+        discovering = discovering,
+        discovered = discovered,
+        discoveryNotice = discoveryNotice,
+        searchCompleted = searchCompleted,
+        nearby = permissionView,
+        rationaleVisible = rationaleVisible,
+        requestInFlight = requestInFlight,
+    )
+    val actions = ConnectActions(
+        onDismissMessage = onDismissMessage,
+        onOpenManual = onOpenManual,
+        onScan = onScan,
+        onSelect = onSelect,
+        onEdit = onEdit,
+        onRemove = onRemove,
+        onOpenSettings = onOpenSettings,
+        onSearch = {
+            when (NearbyPermissionRules.searchAction(permissionView)) {
+                NearbySearchAction.START_DISCOVERY -> startDiscovery()
+                NearbySearchAction.SHOW_RATIONALE -> {
+                    promptSeenLocally = true
+                    onMarkNearbyPromptSeen()
+                    rationaleVisible = true
                 }
+
+                NearbySearchAction.REQUEST_PERMISSION -> requestNearbyPermission()
+                NearbySearchAction.OPEN_SETTINGS -> NearbyPermission.openAppSettings(context)
             }
-        }
-
-        Spacer(Modifier.height(26.dp))
-        Text(
-            "Add a host",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Start the AgentLAN host on your computer and keep the phone on the same Wi-Fi. " +
-                "The host prints a 6-digit PIN and may show a pairing QR code.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = onScan,
-            enabled = !busy,
-            colors = ButtonDefaults.buttonColors(
-                disabledContainerColor = extra.disabledContainer,
-                disabledContentColor = extra.disabledText,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-        ) {
-            Text("Scan pairing code")
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = { onOpenManual("", "3083") },
-            enabled = !busy,
-            colors = ButtonDefaults.outlinedButtonColors(disabledContentColor = extra.disabledText),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-        ) {
-            Text("Enter address and PIN")
-        }
-        Spacer(Modifier.height(4.dp))
-        TextButton(
-            onClick = { startDiscovery() },
-            enabled = !busy,
-            colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (discovering) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("Searching this Wi-Fi…")
-            } else {
-                Text("Find hosts on Wi-Fi")
-            }
-        }
-
-        if (discovered.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text("Found on this network", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(6.dp))
-            discovered.forEach { host ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .clickable(enabled = !busy) { onOpenManual(host.host, host.port.toString()) },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(host.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            val hint = host.harnessHint?.let { " · ${Protocol.harnessLabel(it)}" }.orEmpty()
-                            Text(
-                                "${displayEndpoint(host.host, host.port)}$hint",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text(
-                            "Use",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "Tap a host, then enter the 6-digit PIN the host shows.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        discoveryError?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
-
-        Spacer(Modifier.height(28.dp))
-        Text(
-            "Local network only. Public, cloud and overlay addresses are rejected before any request.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-
-    removeTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { removeTarget = null },
-            title = { Text("Remove ${target.name}?") },
-            text = {
-                Text("The saved PIN and any offline chats for this connection are removed from this phone.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    removeTarget = null
-                    onRemove(target)
-                }) { Text("Remove") }
-            },
-            dismissButton = {
-                TextButton(onClick = { removeTarget = null }) { Text("Cancel") }
-            },
-        )
-    }
-}
-
-internal fun displayEndpoint(host: String, port: Int): String {
-    val shown = if (host.contains(':')) "[$host]" else host
-    return "$shown:$port"
-}
-
-internal fun connectionSummary(connection: SavedConnection): String {
-    val parts = mutableListOf(displayEndpoint(connection.host, connection.port))
-    connection.harness?.let { harness ->
-        if (Protocol.isSupportedHarness(harness)) {
-            parts.add(Protocol.harnessLabel(harness))
-        } else if (harness.isNotBlank()) {
-            parts.add("${harness} (not supported yet)")
-        }
-    }
-    if (!connection.pinSaved) parts.add("PIN not saved")
-    return parts.joinToString(" · ")
+        },
+        onRationaleAllow = {
+            rationaleVisible = false
+            requestNearbyPermission()
+        },
+        onRationaleDismiss = { rationaleVisible = false },
+        onDeniedAllow = {
+            // Re-show the rationale; its Allow launches the system request.
+            promptSeenLocally = true
+            onMarkNearbyPromptSeen()
+            rationaleVisible = true
+        },
+        onOpenNearbySettings = { NearbyPermission.openAppSettings(context) },
+    )
+    ConnectContent(state = state, actions = actions)
 }

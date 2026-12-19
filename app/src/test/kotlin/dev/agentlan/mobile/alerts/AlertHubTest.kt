@@ -4,6 +4,8 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.ReconnectBackoff
 import dev.agentlan.mobile.proto.obj
 import dev.agentlan.mobile.proto.str
+import dev.agentlan.mobile.service.BackExitMark
+import dev.agentlan.mobile.service.taskRemovalIsFullStop
 import dev.agentlan.mobile.support.FakeHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -328,10 +330,88 @@ class AlertHubTest {
         assertEquals(1, status.total)
         assertEquals(0, status.online)
         assertEquals(0, status.watching)
+        assertFalse(status.running)
+        assertEquals("Stopped", status.summary)
         val postsAfterStop = ops.posts().size
         val infoAfterStop = desk.infoCount.get()
         delay(250)
         assertEquals(postsAfterStop, ops.posts().size)
         assertEquals(infoAfterStop, desk.infoCount.get())
+    }
+
+    @Test
+    fun aBackExitLeavesWatchersRunningWhileARecentsSwipeStopsThem() = runBlocking {
+        val desk = host("Desk A")
+        val watches = AtomicInteger(0)
+        alertResponder(desk, { snapshot() }, watches)
+        val ops = CopyOnWriteArrayList<AlertOp>()
+        val started = startHub(listOf(connection("a", desk, "Desk A")), ops)
+        awaitUntil { watches.get() >= 1 && started.status.value.watching == 1 }
+
+        // Back finish: a fresh mark means the task removal is not a Recents
+        // swipe, so the service keeps the hub and its watchers running.
+        val backExit = BackExitMark(now = { 1_000L }, windowMs = 2_000L)
+        backExit.markBackFinish()
+        assertFalse(taskRemovalIsFullStop(backExit))
+        assertEquals("Watching 1 of 1 host", started.status.value.summary)
+        assertTrue(started.status.value.running)
+        desk.push(
+            """{"type":"run","sessionId":"s1","runId":"r1","status":"finished","endedAt":5,"session":{"id":"s1","title":"Deploy","preview":"All done","createdAt":1,"updatedAt":2}}""",
+        )
+        awaitUntil { ops.posts().any { it.eventKind == "Run finished" } }
+        assertEquals(1, started.status.value.watching)
+        assertTrue(ops.cancels().isEmpty())
+
+        // Recents swipe (no Back mark): the full stop ends the watchers and reports stopped.
+        assertTrue(taskRemovalIsFullStop(backExit))
+        started.stop()
+        assertFalse(started.status.value.running)
+        assertEquals("Stopped", started.status.value.summary)
+        val infoAfterStop = desk.infoCount.get()
+        delay(250)
+        assertEquals(infoAfterStop, desk.infoCount.get())
+        assertEquals(0, started.status.value.watching)
+    }
+
+    @Test
+    fun stoppedHubReportsStoppedUntilItIsStartedAgain() = runBlocking {
+        val desk = host("Desk A")
+        val watches = AtomicInteger(0)
+        alertResponder(desk, { snapshot(pendingJson()) }, watches)
+        val ops = CopyOnWriteArrayList<AlertOp>()
+        val created = AlertHub(
+            connections = listOf(connection("a", desk, "Desk A")),
+            pinProvider = { "123456" },
+            scope = scope,
+            backoff = ReconnectBackoff(listOf(50L, 50L, 100L)),
+            onOps = { op -> ops.add(op) },
+        )
+        hub = created
+        // A hub that was never started reports stopped instead of "Connecting…".
+        assertFalse(created.status.value.running)
+        assertEquals("Stopped", created.status.value.summary)
+
+        created.start()
+        awaitUntil { created.status.value.watching == 1 && ops.posts().isNotEmpty() }
+        assertTrue(created.status.value.running)
+        assertEquals("Watching 1 of 1 host", created.status.value.summary)
+
+        created.stop()
+        assertEquals("Stopped", created.status.value.summary)
+
+        // Opening the app again restores the watchers and reposts the pending interaction.
+        val postsBeforeReopen = ops.posts().size
+        created.start()
+        awaitUntil {
+            watches.get() >= 2 &&
+                created.status.value.watching == 1 &&
+                created.status.value.running &&
+                ops.posts().size > postsBeforeReopen
+        }
+        assertEquals("Watching 1 of 1 host", created.status.value.summary)
+        assertEquals(
+            ops.posts().first().notificationId,
+            ops.posts().last().notificationId,
+        )
     }
 }

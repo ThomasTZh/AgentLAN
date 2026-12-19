@@ -152,7 +152,59 @@ class ProtocolTest {
         assertEquals(1, hello.models.size)
         assertEquals("llama", hello.models[0].id)
         assertTrue(hello.models[0].supportsVision)
+        assertEquals(true, hello.models[0].supportsThinking)
+        // Legacy host without per-model fields: absent stays null for the fallback.
+        assertEquals(null, hello.models[0].thinking)
+        assertEquals(null, hello.models[0].defaultThinking)
         assertEquals(2, hello.thinking.size)
+        assertEquals("low", hello.defaultThinking)
+    }
+
+    @Test
+    fun parsesModelSpecificThinkingCatalogsAndPreservesAbsentVersusEmpty() {
+        val message = ProtocolMessages.parseRecord(
+            """
+            {"type":"hello","protocol":1,"harness":"dsh","name":"Desk DSH","version":"1.1.0",
+             "capabilities":{"modelPicker":true,"thinkingPicker":true},
+             "models":[
+               {"id":"flash","label":"DeepSeek Flash","provider":"deepseek","supportsVision":false,"supportsThinking":true,
+                "thinking":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],"defaultThinking":"low"},
+               {"id":"chat","label":"DeepSeek Chat","provider":"deepseek","supportsVision":false,"supportsThinking":false,"thinking":[]},
+               {"id":"legacy","label":"Legacy","supportsThinking":true},
+               {"id":"plain","label":"Plain","supportsThinking":false}
+             ],
+             "thinking":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],
+             "defaultModel":"flash","defaultThinking":"low"}
+            """.trimIndent(),
+        )
+        assertTrue(message is ServerMessage.Hello)
+        val hello = (message as ServerMessage.Hello).hello
+        assertEquals(4, hello.models.size)
+
+        val flash = hello.models[0]
+        assertEquals(true, flash.supportsThinking)
+        assertEquals(listOf("low", "high"), flash.thinking?.map { it.id })
+        assertEquals("Low", flash.thinking?.first()?.label)
+        assertEquals("low", flash.defaultThinking)
+
+        val chat = hello.models[1]
+        assertEquals(false, chat.supportsThinking)
+        assertEquals(emptyList<ThinkingOption>(), chat.thinking)
+        assertEquals(null, chat.defaultThinking)
+
+        // Missing per-model thinking stays null (legacy fallback), distinct from explicit [].
+        val legacy = hello.models[2]
+        assertEquals(true, legacy.supportsThinking)
+        assertEquals(null, legacy.thinking)
+        assertEquals(null, legacy.defaultThinking)
+
+        val plain = hello.models[3]
+        assertEquals(false, plain.supportsThinking)
+        assertEquals(null, plain.thinking)
+
+        // Top-level union/defaults remain for old clients.
+        assertEquals(2, hello.thinking.size)
+        assertEquals("flash", hello.defaultModel)
         assertEquals("low", hello.defaultThinking)
     }
 

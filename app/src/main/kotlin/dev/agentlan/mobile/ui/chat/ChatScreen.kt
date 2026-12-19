@@ -28,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.OfflineCache
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.Protocol
@@ -62,6 +64,8 @@ fun ChatScreen(
     onUpdatePin: () -> Unit,
     onReconnect: () -> Unit,
     focusInteractionId: String? = null,
+    workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+    collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -118,6 +122,19 @@ fun ChatScreen(
     }
     LaunchedEffect(controller, focusInteractionId) {
         controller.focusInteraction(focusInteractionId)
+    }
+    // Device-local display settings apply live to the open chat without
+    // recreating the controller or restarting the connection.
+    LaunchedEffect(controller, workDetailsMode, collapseTiming) {
+        controller.updateDisplaySettings(workDetailsMode, collapseTiming)
+    }
+    // A stale Thinking sheet must never show or submit an option that is not in
+    // the current model's levels: close it when the model or level list changes.
+    LaunchedEffect(state.currentModelId, state.thinkingOptions) {
+        if (thinkingPickerOpen) thinkingPickerOpen = false
+    }
+    LaunchedEffect(state.showThinkingPicker) {
+        if (!state.showThinkingPicker) thinkingPickerOpen = false
     }
     // Drafts persist per chat; the composer never auto-sends.
     LaunchedEffect(state.composer.text, state.composer.editing, state.composer.draftLoaded) {
@@ -302,7 +319,7 @@ fun ChatScreen(
                 title = "Model",
                 options = state.models.map { it.id to it.label.ifBlank { it.id } },
                 selectedId = state.currentModelId,
-                enabled = state.canWrite && !state.composer.sending,
+                enabled = state.canWrite && !state.composer.sending && !state.running,
                 onSelect = { id ->
                     scope.launch {
                         val error = controller.setModel(id)
@@ -313,24 +330,47 @@ fun ChatScreen(
         }
     }
 
-    if (thinkingPickerOpen && state.showThinkingPicker) {
-        ModalBottomSheet(
-            onDismissRequest = { thinkingPickerOpen = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            SelectionPickerContent(
-                title = "Thinking",
-                options = state.thinking.map { it.id to it.label.ifBlank { it.id } },
-                selectedId = state.currentThinkingId,
-                enabled = state.canWrite && !state.composer.sending,
-                onSelect = { id ->
-                    scope.launch {
-                        val error = controller.setThinking(id)
-                        if (error != null) controller.postNotice(error) else thinkingPickerOpen = false
-                    }
-                },
-            )
-        }
+    if (thinkingPickerOpen) {
+        ThinkingPickerSheet(
+            state = state,
+            enabled = state.canWrite && !state.composer.sending && !state.running,
+            onSelect = { id ->
+                scope.launch {
+                    val error = controller.setThinking(id)
+                    if (error != null) controller.postNotice(error) else thinkingPickerOpen = false
+                }
+            },
+            onDismiss = { thinkingPickerOpen = false },
+        )
+    }
+}
+
+/**
+ * The Thinking sheet lists only the resolved levels for the current model, in
+ * host order, with the resolved level selected. It renders nothing when the
+ * capability is off, the model has no levels, or a failed fallback is awaiting
+ * reconciliation, so a stale sheet cannot submit an invalid option.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ThinkingPickerSheet(
+    state: ChatUiState,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!state.showThinkingPicker) return
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        SelectionPickerContent(
+            title = "Thinking",
+            options = state.thinkingOptions.map { it.id to it.label.ifBlank { it.id } },
+            selectedId = state.currentThinkingId,
+            enabled = enabled,
+            onSelect = onSelect,
+        )
     }
 }
 

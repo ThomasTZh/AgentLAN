@@ -1,5 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
+import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.DeliveryEvent
@@ -74,6 +76,20 @@ data class ChatUiState(
     val answeringInteractionId: String? = null,
     val interactionError: String? = null,
     val stopping: Boolean = false,
+    /** Device-local "Work details" mode; changes apply without restarting the connection. */
+    val workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+    /** Device-local "When to Collapse Work Details" timing. */
+    val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    /** Terminal run outcomes observed live in this view (runId -> finished/stopped/error). */
+    val runOutcomes: Map<String, String> = emptyMap(),
+    /** Incremented when a prompt submission is accepted locally (next-message collapse trigger). */
+    val promptSubmitCount: Int = 0,
+    /**
+     * True after a model-change thinking fallback was rejected and no valid
+     * host-backed level is known: the Thinking chip is hidden until the next
+     * session summary reconciles (spec 6.3 error recovery).
+     */
+    val thinkingSelectionSuppressed: Boolean = false,
 ) {
     val online: Boolean get() = connection is ChatConnectionUi.Online
     val running: Boolean get() = activeRun != null
@@ -87,18 +103,41 @@ data class ChatUiState(
     val currentModelId: String?
         get() = session?.model?.takeIf { it.isNotBlank() } ?: defaultModel
 
+    val currentModel: ModelOption?
+        get() = models.firstOrNull { it.id == currentModelId }
+
     val currentModelLabel: String
-        get() = models.firstOrNull { it.id == currentModelId }?.label?.takeIf { it.isNotBlank() }
+        get() = currentModel?.label?.takeIf { it.isNotBlank() }
             ?: currentModelId
             ?: "Model"
 
+    /** Resolved thinking levels/selection for the current model (spec 6.3). */
+    val thinkingResolution: ThinkingResolution
+        get() = ThinkingLevels.resolve(
+            model = currentModel,
+            fallbackThinking = thinking,
+            topDefaultThinking = defaultThinking,
+            currentThinking = session?.thinking,
+        )
+
+    /** Levels shown by the Thinking picker: only the current model's levels, in host order. */
+    val thinkingOptions: List<ThinkingOption>
+        get() = thinkingResolution.options
+
+    /**
+     * The resolved selected thinking id; null when the current model has no
+     * levels or a failed fallback is awaiting reconciliation. Never an invalid
+     * id for the current model.
+     */
     val currentThinkingId: String?
-        get() = session?.thinking?.takeIf { it.isNotBlank() } ?: defaultThinking
+        get() = if (thinkingSelectionSuppressed) null else thinkingResolution.selectedId
 
     val currentThinkingLabel: String
-        get() = thinking.firstOrNull { it.id == currentThinkingId }?.label?.takeIf { it.isNotBlank() }
-            ?: currentThinkingId
-            ?: "Thinking"
+        get() = if (thinkingSelectionSuppressed) {
+            "Thinking"
+        } else {
+            thinkingResolution.selectedLabel ?: "Thinking"
+        }
 
     val hasUploadingAttachment: Boolean get() = composer.attachments.any { it.status is AttachmentStatus.Uploading }
     val hasFailedAttachment: Boolean get() = composer.attachments.any { it.status is AttachmentStatus.Failed }
@@ -118,7 +157,18 @@ data class ChatUiState(
     val canAttach: Boolean get() = canWrite && composer.attachments.size < MAX_CHAT_ATTACHMENTS && !composer.sending
 
     val showModelPicker: Boolean get() = capabilities.modelPicker && models.isNotEmpty()
-    val showThinkingPicker: Boolean get() = capabilities.thinkingPicker && thinking.isNotEmpty()
+
+    /**
+     * Thinking chip visibility: capability true, a non-empty resolved level
+     * list for the current model (per-model or legacy fallback), a resolved
+     * selection, and no unresolved fallback failure. A model with no levels
+     * hides the chip entirely instead of showing an empty disabled chip.
+     */
+    val showThinkingPicker: Boolean
+        get() = capabilities.thinkingPicker &&
+            !thinkingSelectionSuppressed &&
+            thinkingResolution.selectedId != null &&
+            thinkingResolution.options.isNotEmpty()
 }
 
 /**

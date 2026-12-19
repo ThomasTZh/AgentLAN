@@ -13,7 +13,16 @@ export {
   readJsonlRecords,
   activeBranchEntries,
 } from './session-catalog.js';
-export { buildModelCatalog, buildThinkingCatalog, catalogFromOptions, probePiCatalog, resolvePiBinary } from './pi-catalog.js';
+export {
+  applyModelThinking,
+  buildModelCatalog,
+  buildThinkingCatalog,
+  catalogFromOptions,
+  finalizePiCatalog,
+  probePiCatalog,
+  resolvePiBinary,
+  unionModelThinking,
+} from './pi-catalog.js';
 export {
   renderPairingPage,
   renderDesktopPage,

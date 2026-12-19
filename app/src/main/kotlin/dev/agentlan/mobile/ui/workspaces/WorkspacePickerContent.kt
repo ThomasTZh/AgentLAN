@@ -109,7 +109,7 @@ fun WorkspacePickerContent(
                 Text(
                     "Not supported yet: this host cannot create chats.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(12.dp),
                 )
             }
@@ -231,7 +231,7 @@ private fun PickerHeader(label: String) {
     Text(
         label,
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 6.dp),
     )
 }
@@ -317,6 +317,7 @@ private fun CurrentFolderCard(
                         path,
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("browse-path"),

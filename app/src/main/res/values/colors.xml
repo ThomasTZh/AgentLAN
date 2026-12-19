@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Launch window colours mirror the product brief: light page #c8e3ce,
-         dark pure black. The Compose theme takes over once the app is drawn.
-         The launcher icon background is the solid dark-surface layer of the
+    <!-- Launch window colours from docs/v1.1-interaction-spec.md: the light
+         page is white #FFFFFF and the dark page (values-night) is pure black
+         #000000. The Compose theme takes over once the app is drawn. The
+         launcher icon background is the solid dark-surface layer of the
          monochrome icon (drawable-<density>/ic_launcher_agentlan_background.png,
          #0B1A14), not a colour resource. -->
-    <color name="agentlan_background">#C8E3CE</color>
+    <color name="agentlan_background">#FFFFFF</color>
 </resources>

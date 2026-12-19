@@ -19,14 +19,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
-/** Live state of the alert connections, shown in the foreground-service notification. */
+/**
+ * Live state of the alert connections, shown in the foreground-service
+ * notification. While stopped (the hub was never started or [AlertHub.stop]
+ * ended it) the summary says so instead of reporting a connection attempt.
+ */
 data class AlertHubStatus(
     val total: Int = 0,
     val online: Int = 0,
     val watching: Int = 0,
+    val running: Boolean = false,
 ) {
     val summary: String
         get() = when {
+            !running -> "Stopped"
             total == 0 -> "No hosts to watch"
             watching > 0 -> "Watching $watching of $total host${if (total == 1) "" else "s"}"
             online > 0 -> "Connected · subscribing…"
@@ -66,7 +72,7 @@ class AlertHub(
     private val runtimes = LinkedHashMap<String, HostConnection>()
     private var started = false
 
-    private val _status = MutableStateFlow(AlertHubStatus(total = connections.size))
+    private val _status = MutableStateFlow(AlertHubStatus(total = connections.size, running = false))
     val status: StateFlow<AlertHubStatus> = _status.asStateFlow()
 
     fun start() {
@@ -211,6 +217,7 @@ class AlertHub(
                 total = connectionsById.size,
                 online = online.size,
                 watching = watching.size,
+                running = started,
             )
         }
         _status.value = snapshot

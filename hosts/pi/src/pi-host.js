@@ -22,11 +22,19 @@ import {
   detectLanAddresses,
   formatPairingUri,
   isLoopback,
+  modelThinkingIds,
   normalizeAttachment,
+  resolveModelThinking,
   writeUploadFile,
 } from '../../shared/src/index.js';
 import { SessionCatalog, defaultSessionDir } from './session-catalog.js';
-import { buildThinkingCatalog, catalogFromOptions, probePiCatalog, resolvePiBinary } from './pi-catalog.js';
+import {
+  buildThinkingCatalog,
+  catalogFromOptions,
+  finalizePiCatalog,
+  probePiCatalog,
+  resolvePiBinary,
+} from './pi-catalog.js';
 import { PiSession, composePromptText, snapshotItem } from './pi-session.js';
 import { PiRpcClient } from './pi-rpc.js';
 import { handleDesktopPage } from './desktop-page.js';
@@ -125,6 +133,7 @@ export class PiHost {
 
     this.models = [];
     this.modelIndex = new Map();
+    this.modelById = new Map();
     this.thinking = [];
     this.defaultModel = undefined;
     this.defaultThinking = undefined;
@@ -240,11 +249,18 @@ export class PiHost {
         catalog.defaultThinking = this.options.defaultThinking;
       }
     }
-    this.models = catalog.models;
+    const finalized = finalizePiCatalog({
+      models: catalog.models,
+      thinking: catalog.thinking,
+      defaultModel: catalog.defaultModel,
+      defaultThinking: catalog.defaultThinking,
+    });
+    this.models = finalized.models;
     this.modelIndex = catalog.modelIndex;
-    this.thinking = catalog.thinking;
+    this.modelById = new Map(this.models.map((model) => [model.id, model]));
+    this.thinking = finalized.thinking;
     this.defaultModel = catalog.defaultModel;
-    this.defaultThinking = catalog.defaultThinking;
+    this.defaultThinking = finalized.defaultThinking;
     this.capabilities = {
       ...this.capabilities,
       modelPicker: this.models.length > 0,
@@ -477,6 +493,27 @@ export class PiHost {
 
   // --------------------------------------------------------------- sessions
 
+  modelInfoFor(modelId) {
+    return typeof modelId === 'string' && modelId.length > 0 ? this.modelById.get(modelId) : undefined;
+  }
+
+  /**
+   * Resolve a model/thinking pair against the Pi catalog. Models with no
+   * levels lose any stale thinking value; models with levels keep the current
+   * level when valid, else use the model default, else the first level.
+   */
+  normalizeSelection(model, thinking) {
+    const modelId =
+      typeof model === 'string' && model.length > 0
+        ? model
+        : typeof this.defaultModel === 'string' && this.defaultModel.length > 0
+          ? this.defaultModel
+          : undefined;
+    const current = typeof thinking === 'string' && thinking.length > 0 ? thinking : undefined;
+    const info = this.modelInfoFor(modelId);
+    return { model: modelId, thinking: info ? resolveModelThinking(info, current) : current };
+  }
+
   buildRuntime(config) {
     let runtime;
     runtime = new PiSession({
@@ -501,8 +538,9 @@ export class PiHost {
       abortTimeoutMs: this.abortTimeoutMs,
     });
     runtime.filePath = config.filePath ?? null;
-    runtime.model = config.model;
-    runtime.thinking = config.thinking;
+    const selection = this.normalizeSelection(config.model, config.thinking);
+    runtime.model = selection.model;
+    runtime.thinking = selection.thinking;
     runtime.modelOverride = config.modelOverride === true;
     runtime.thinkingOverride = config.thinkingOverride === true;
     runtime.firstPrompt = config.firstPrompt;
@@ -591,8 +629,9 @@ export class PiHost {
       pendingInteractions: Number.isFinite(base.pendingInteractions) ? Math.max(0, Math.trunc(base.pendingInteractions)) : 0,
     };
     if (typeof base.preview === 'string' && base.preview.length > 0) summary.preview = base.preview;
-    if (typeof base.model === 'string' && base.model.length > 0) summary.model = base.model;
-    if (typeof base.thinking === 'string' && base.thinking.length > 0) summary.thinking = base.thinking;
+    const selection = this.normalizeSelection(base.model, base.thinking);
+    if (typeof selection.model === 'string' && selection.model.length > 0) summary.model = selection.model;
+    if (typeof selection.thinking === 'string' && selection.thinking.length > 0) summary.thinking = selection.thinking;
     return summary;
   }
 
@@ -756,11 +795,18 @@ export class PiHost {
     if (params.model !== undefined && !this.modelIndex.has(params.model)) {
       throw new HostError('bad-request', `Unknown model: ${params.model}.`);
     }
-    if (params.thinking !== undefined && !this.thinking.some((level) => level.id === params.thinking)) {
-      throw new HostError('bad-request', `Unknown thinking level: ${params.thinking}.`);
-    }
     const model = params.model ?? this.defaultModel;
-    const thinking = params.thinking ?? this.defaultThinking;
+    const modelInfo = this.modelInfoFor(model);
+    if (params.thinking !== undefined) {
+      const allowed = modelInfo ? modelThinkingIds(modelInfo) : this.thinking.map((level) => level.id);
+      if (!allowed.includes(params.thinking)) {
+        if (modelInfo && this.thinking.some((level) => level.id === params.thinking)) {
+          throw new HostError('bad-request', `Unknown thinking level for this model: ${params.thinking}.`);
+        }
+        throw new HostError('bad-request', `Unknown thinking level: ${params.thinking}.`);
+      }
+    }
+    const thinking = params.thinking ?? (modelInfo ? resolveModelThinking(modelInfo, undefined) : this.defaultThinking);
     const now = this.now();
     const id = randomUUID();
     const runtime = this.buildRuntime({
@@ -982,6 +1028,9 @@ export class PiHost {
         if (typeof state.thinkingLevel === 'string' && state.thinkingLevel.length > 0 && !runtime.thinkingOverride) {
           runtime.thinking = state.thinkingLevel;
         }
+        const normalized = this.normalizeSelection(runtime.model, runtime.thinking);
+        runtime.model = normalized.model;
+        runtime.thinking = normalized.thinking;
         runtime.touch();
       }
     } catch (error) {
@@ -1075,7 +1124,11 @@ export class PiHost {
     if (!runtime) throw new HostError('not-found', 'Chat not found.');
     const info = this.modelIndex.get(params.model);
     if (!info) throw new HostError('bad-request', `Unknown model: ${params.model}.`);
+    const modelInfo = this.modelInfoFor(params.model);
     const previous = { model: runtime.model, override: runtime.modelOverride };
+    // Keep the current level when the new model supports it; otherwise use
+    // the new model's default, then its first level, then omit thinking.
+    const targetThinking = modelInfo ? resolveModelThinking(modelInfo, runtime.thinking) : runtime.thinking;
     if (runtime.hasLiveChild()) {
       if (!info.provider) throw new HostError('bad-request', 'The model catalog does not identify a provider for this model.');
       try {
@@ -1085,8 +1138,21 @@ export class PiHost {
         runtime.modelOverride = previous.override;
         throw new HostError('bad-request', `Could not select the model: ${error?.message ?? 'Pi rejected the model.'}`);
       }
+      if (targetThinking) {
+        try {
+          await runtime.child.sendCommand('set_thinking_level', { level: targetThinking }, { timeoutMs: this.requestTimeoutMs });
+        } catch (error) {
+          // The model switch succeeded; the host summary stays valid and the
+          // failed normalization is reported without leaving a half-updated model.
+          this.logger.warn?.('Pi thinking level could not be normalized after model switch', {
+            sessionId: runtime.id,
+            code: error?.code ?? 'error',
+            message: error?.message ?? String(error),
+          });
+        }
+      }
     } else {
-      const filePath = await this.currentFilePath(runtime);
+      let filePath = await this.currentFilePath(runtime);
       if (filePath) {
         const fields = { type: 'model_change' };
         if (info.provider) fields.provider = info.provider;
@@ -1096,11 +1162,27 @@ export class PiHost {
         } catch (error) {
           if (error?.code !== 'ENOENT') throw new HostError('bad-request', 'Could not save the model selection.');
           runtime.filePath = null;
+          filePath = null;
+        }
+      }
+      if (filePath && targetThinking && targetThinking !== runtime.thinking) {
+        try {
+          await this.catalog.appendEntry(filePath, { type: 'thinking_level_change', thinkingLevel: targetThinking });
+        } catch (error) {
+          if (error?.code === 'ENOENT') runtime.filePath = null;
+          else {
+            this.logger.warn?.('Pi thinking level could not be persisted after model switch', {
+              sessionId: runtime.id,
+              code: error?.code ?? 'error',
+              message: error?.message ?? String(error),
+            });
+          }
         }
       }
     }
     runtime.model = params.model;
     runtime.modelOverride = true;
+    runtime.thinking = targetThinking;
     runtime.touch();
     return { session: this.summaryFromRuntime(runtime) };
   }
@@ -1108,8 +1190,14 @@ export class PiHost {
   async sessionSetThinking(params) {
     const runtime = await this.getRuntime(params.sessionId);
     if (!runtime) throw new HostError('not-found', 'Chat not found.');
-    if (!this.thinking.some((level) => level.id === params.thinking)) {
-      throw new HostError('bad-request', `Unknown thinking level: ${params.thinking}.`);
+    const modelInfo = this.modelInfoFor(runtime.model);
+    const effort = params.thinking;
+    const allowed = modelInfo ? modelThinkingIds(modelInfo) : this.thinking.map((level) => level.id);
+    if (!allowed.includes(effort)) {
+      if (modelInfo && this.thinking.some((level) => level.id === effort)) {
+        throw new HostError('bad-request', `Unknown thinking level for this model: ${effort}.`);
+      }
+      throw new HostError('bad-request', `Unknown thinking level: ${effort}.`);
     }
     const previous = { thinking: runtime.thinking, override: runtime.thinkingOverride };
     if (runtime.hasLiveChild()) {

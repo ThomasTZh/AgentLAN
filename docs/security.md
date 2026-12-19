@@ -74,6 +74,20 @@ in mDNS. Discovery is only a hint: clients fetch `GET /agentlan/v1/info` and
 apply their own address policy before creating a connection. On shutdown the
 host sends a goodbye with TTL 0.
 
+v1.1 hardens the advertiser: it detects the physical LAN interfaces, binds its
+mDNS socket per interface and advertises only on those, excluding
+overlay/CGNAT default routes (for example a Tailscale or WireGuard route) that
+previously swallowed the multicast announcement. The phone receives the
+announcement over the shared Wi-Fi and resolves the service with Android's
+`NsdManager`; it uses the resolved service name, port and TXT records (not the
+unresolved `onServiceFound` service, whose port is 0 on Android 15). After a
+host update the host process must be restarted to load the new binding; the
+`node hosts/shared/scripts/mdns-diag.mjs --probe` diagnostic lists interfaces,
+the multicast route and answering services, and the app logs redacted discovery
+events under the `AgentLANDiscovery` tag. Discovery also requires the Wi-Fi
+access point to forward multicast; typed address/PIN entry and QR pairing do not
+use discovery.
+
 ### 2.3 Client-side LAN policy (Android)
 
 The Android app applies the same LAN-only policy before any request
@@ -86,6 +100,22 @@ non-`http` schemes, credentials in the address and malformed input. The policy
 is applied to manual entry, discovery results, pairing QR payloads and saved
 connections, so the app does not contact a public or overlay address on the
 user's behalf.
+
+**Nearby-device permission (Android 13+).** The manifest declares
+`android.permission.NEARBY_WIFI_DEVICES` with
+`android:usesPermissionFlags="neverForLocation"`, `CHANGE_WIFI_MULTICAST` for
+the multicast lock used while browsing, and `ACCESS_LOCAL_NETWORK` with
+`tools:targetApi="37"` for a future target API. No location permission is
+requested or used, and the app never reads or records location. The permission
+only enables local mDNS discovery; the first-run flow asks with an in-app
+rationale before the system dialog, handles denial and permanent denial with
+inline banners and an `Open settings` path, and shows the status and actions in
+Settings > Nearby devices. Android 10-12 needs no such permission. Manual
+address/PIN entry and QR scanning never require it and remain available in every
+permission state. Discovery is started only while the connect screen is active
+and is stopped when it leaves. Addresses in discovery diagnostics are redacted,
+and every discovered result is still checked by the LAN policy and confirmed
+with `/info` before a connection is saved.
 
 ## 3. Authentication and sessions
 
@@ -221,6 +251,25 @@ Alert notifications are intentionally minimal and private
   watched. The notification permission prompt is preceded by an explanation
   that alerts include the connection, chat, kind and a short preview and never
   PINs, cookies or full transcripts.
+- **Background stop (v1.1).** The ongoing "AgentLAN alerts" notification adds
+  a text action with the exact label `Stop AgentLAN`; it is a
+  `PendingIntent` service command (`ACTION_STOP`), not a data-carrying
+  broadcast, and performs the same complete stop as Settings > Background >
+  `Stop AgentLAN`. Swiping AgentLAN from Recents also performs the complete
+  stop. The stop cancels the foreground notification and every pending
+  approval/question/run/error notification (tracked in a persistent
+  `AlertNotificationLedger`, so they can be withdrawn even after a service
+  restart), cancels the service scope and every `AlertHub` watcher/reconnect,
+  stops the in-app WebSocket, sets a user-stopped mark, and stops the service
+  with a non-sticky start so it is not resurrected. Back from the root and Home
+  are ordinary leaving and keep alerts running: a short-lived Back-exit mark on
+  the activity distinguishes a Back finish (which Android can report as task
+  removal) from a Recents swipe. `cancelForeground` blocks late status reposts.
+  Reopening the app clears the user-stopped mark and restarts the service for
+  connections with alerts on and a saved PIN; saved connections, PINs, drafts,
+  cache and settings are not deleted, and host-side sessions/runs are untouched.
+  The stop is idempotent; notifications belonging to other apps are not
+  touched.
 
 ## 4. Transport, WebSocket and framing
 
@@ -357,11 +406,13 @@ Alert notifications are intentionally minimal and private
 | PIN guessing | Six digits (1,000,000 values) with per-IP login lockout (5 failures in 60 s → 30 s lock). An attacker with many LAN addresses or network observation is out of scope for the trusted-LAN model. |
 | Loopback pages | Anyone with local access to the host computer can open a pairing page and read the PIN; the page is loopback-only, not LAN-accessible. Lock the computer; stop hosts when not needed. |
 | Paired device has full access | One PIN grants all sessions on that host, including answering approvals. Remove a device's access by rotating the PIN and restarting the host; sessions are in memory and restart invalidates cookies. |
-| mDNS visibility | Advertises host name, harness, address and port on the LAN by design; no PIN in mDNS. |
+| mDNS visibility | Advertises host name, harness, address and port on the LAN by design; no PIN in mDNS. v1.1 binds the advertiser to physical LAN interfaces and excludes overlay/CGNAT routes, but the advertisement is still visible to the local network. |
+| Network permission | Android 13+ needs the nearby-devices permission for Wi-Fi discovery (`neverForLocation`; no location is requested or used). Manual address/PIN and QR pairing do not need it. A denied permission disables automatic discovery only. |
+| Background stop relies on app callbacks | The Back/Recents distinction uses an explicit Back-exit mark because Android can report a Back finish as task removal; a force-stop or system kill bypasses the app's stop path. Hosts keep their own sessions and runs regardless. |
 | Uploads | Not malware-scanned and never served back over HTTP; storage placement and boundaries are enforced. The harness must treat them as untrusted input. |
 | Harness behaviour | AgentLAN passes prompts, answers and files to the harness; what the harness runs or sends elsewhere is governed by DSH/Pi and the host adapter, not by this protocol. |
 | Configurable limits | Rate limits and the peer guard are configurable in `createHostServer`. Do not disable them on a shared LAN; `allowLoopback:false` can reduce exposure for loopback pages and the desktop client. |
-| Logs | Protected only by file permissions. They can reveal host addresses, session IDs and activity patterns even though PINs and cookies are redacted. |
+| Logs | Protected only by file permissions. They can reveal host addresses, session IDs and activity patterns even though PINs and cookies are redacted. Discovery diagnostics log redacted events without PINs or full endpoints. |
 | No independent audit | AgentLAN v1 has not undergone an independent third-party security audit. Review the code and threat model before relying on it in a sensitive environment. |
 | Availability | Sessions are in host memory; a host restart logs every device out and loses any live run on that host. There is no clustering or failover. |
 

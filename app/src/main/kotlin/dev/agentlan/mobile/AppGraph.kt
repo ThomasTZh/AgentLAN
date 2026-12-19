@@ -15,12 +15,15 @@ import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.PinRules
 import dev.agentlan.mobile.net.LocalNetworkPolicy
 import dev.agentlan.mobile.proto.Protocol
+import dev.agentlan.mobile.service.AlertNotifications
 import dev.agentlan.mobile.service.AlertServiceController
+import dev.agentlan.mobile.service.BackgroundStopState
 import dev.agentlan.mobile.session.ConnectionConnector
 import dev.agentlan.mobile.session.HostConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,7 +51,22 @@ class AppGraph(context: Context) {
     val connector: ConnectionConnector = ConnectionConnector(http)
     val mdns: MdnsDiscovery = MdnsDiscovery(appContext)
 
-    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /**
+     * Scope for the visible chat connection. A complete background stop
+     * cancels it and installs a fresh scope so reopening starts cleanly.
+     */
+    private var appScope: CoroutineScope = newScope()
+    val scope: CoroutineScope get() = appScope
+
+    /**
+     * Set by a complete background stop (Recents swipe or Stop AgentLAN): no
+     * connection or alert service may start until the app is opened again,
+     * which clears the mark and restores the saved settings.
+     */
+    private val backgroundStop = BackgroundStopState()
+
+    /** True between a complete background stop and the next time the app is opened. */
+    val backgroundStopped: Boolean get() = backgroundStop.isStopped
 
     private val _active = MutableStateFlow<HostConnection?>(null)
     val active: StateFlow<HostConnection?> = _active.asStateFlow()
@@ -84,6 +102,8 @@ class AppGraph(context: Context) {
             activeSignature = null
             return
         }
+        // A user stop parks background starts until the app is opened again.
+        if (backgroundStop.isStopped) return
         val signature = "${connection.id}|${connection.baseUrl}|${connection.name}|${connection.pinSaved}"
         if (_active.value != null && activeSignature == signature) return
         _active.value?.stop()
@@ -107,14 +127,57 @@ class AppGraph(context: Context) {
      * connections: it runs while at least one connection has alerts on and a
      * saved PIN. [resync] asks a running service to re-subscribe and repost
      * pending interactions (used after notification permission is granted).
+     * After a complete stop this does nothing until the app is opened again.
      */
     fun syncAlertService(connections: List<SavedConnection>, resync: Boolean = false) {
+        if (backgroundStop.isStopped) return
         if (AlertSettings.shouldRunService(connections)) {
             AlertServiceController.start(appContext, resync)
         } else {
             AlertServiceController.stop(appContext)
         }
     }
+
+    /**
+     * Explicit Stop AgentLAN from the settings screen. The alert service runs
+     * the complete stop (the same sequence as the Recents swipe); if that
+     * command cannot be delivered the app stops the same work directly.
+     */
+    fun stopAgentLan() {
+        if (AlertServiceController.requestStop(appContext)) return
+        AlertServiceController.stop(appContext)
+        AlertNotifications.cancelForeground(appContext)
+        AlertNotifications.cancelAllPending(appContext)
+        stopLocalRuntime()
+        TaskCloser.finishTask(appContext)
+    }
+
+    /**
+     * Stops the in-app runtime (the visible chat connection and its scope) and
+     * parks background starts until the app is opened again. Called by the
+     * alert service's complete stop for both the Recents swipe and the
+     * explicit Stop AgentLAN action.
+     */
+    fun stopLocalRuntime() {
+        backgroundStop.stop()
+        activate(null)
+        appScope.cancel()
+        appScope = newScope()
+    }
+
+    /**
+     * Called when the app is opened (cold start or returning to the
+     * foreground): clears a previous stop and restores the active connection
+     * and the alert service from the saved settings. Saved connections, PINs,
+     * drafts, cache and settings are never touched by a stop.
+     */
+    fun restoreBackgroundWork(active: SavedConnection?, connections: List<SavedConnection>) {
+        backgroundStop.onAppOpened()
+        activate(active)
+        syncAlertService(connections)
+    }
+
+    private fun newScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * Verifies and saves a new connection. Supported harnesses are logged in

@@ -1,25 +1,47 @@
 package dev.agentlan.mobile.ui.settings
 
+import dev.agentlan.mobile.alerts.AlertSettings
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.ThemeMode
+import dev.agentlan.mobile.data.WorkDetailsMode
+import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
 
 /** Everything the settings screen renders; produced by [SettingsScreen]. */
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Device-local Work details mode (default Detailed). */
+    val workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+    /** Device-local When to Collapse Work Details timing (default On completion). */
+    val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
     val connections: List<SavedConnection> = emptyList(),
     val alertsSummary: String = "",
     val notificationsAllowed: Boolean = true,
     val notificationsRequestable: Boolean = true,
     val batteryOptimizationIgnored: Boolean = false,
     val showBatteryShortcut: Boolean = false,
+    /** True while at least one connection is eligible for the background alert service. */
+    val backgroundAlertsRunning: Boolean = AlertSettings.shouldRunService(connections),
+    /** Nearby-devices discovery permission state (API 33+ runtime grant; not applicable below). */
+    val nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
 )
 
 /** Callbacks for the settings screen. */
 data class SettingsActions(
     val onBack: () -> Unit = {},
     val onThemeChange: (ThemeMode) -> Unit = {},
+    /** Save the selected Work details mode immediately. */
+    val onWorkDetailsChange: (WorkDetailsMode) -> Unit = {},
+    /** Save the selected When to Collapse Work Details timing immediately. */
+    val onCollapseTimingChange: (CollapseTiming) -> Unit = {},
     val onToggleAlerts: (String, Boolean) -> Unit = { _, _ -> },
     val onRequestNotifications: () -> Unit = {},
     val onOpenNotificationSettings: () -> Unit = {},
     val onOpenBatterySettings: () -> Unit = {},
+    /** Complete stop: background alerts, connections, pending alerts and the app task. */
+    val onStopAgentLan: () -> Unit = {},
+    /** Launch the nearby-devices permission request (API 33+). */
+    val onAllowNearby: () -> Unit = {},
+    /** Open the app's Android settings page to turn the nearby-devices permission on. */
+    val onOpenNearbySettings: () -> Unit = {},
 )

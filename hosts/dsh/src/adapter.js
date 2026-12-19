@@ -17,9 +17,11 @@ import {
   expandHome,
   isPathInside,
   isPlainObject,
+  modelThinkingIds,
   normalizeAttachment,
   normalizeSessionSummary,
   normalizeWorkspace,
+  resolveModelThinking,
   notSupportedError,
   validateInteractionAnswer,
 } from '../../shared/src/index.js';
@@ -113,23 +115,36 @@ export function buildCatalogPresentation(rawCatalog) {
         ? model.reasoning.efforts.filter((effort) => isPlainObject(effort) && typeof effort.id === 'string' && effort.id.length > 0)
         : [];
       const label = typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id;
-      const entry = { id, label, provider: providerLabel };
-      if (efforts.length > 0) entry.supportsThinking = true;
+      const modelThinking = efforts.map((effort) => ({
+        id: effort.id,
+        label: typeof effort.name === 'string' && effort.name.length > 0 ? effort.name : effort.id,
+      }));
+      const defaultEffort =
+        typeof model.reasoning?.defaultEffort === 'string' &&
+        modelThinking.some((level) => level.id === model.reasoning.defaultEffort)
+          ? model.reasoning.defaultEffort
+          : undefined;
+      const entry = {
+        id,
+        label,
+        provider: providerLabel,
+        supportsThinking: modelThinking.length > 0,
+        thinking: modelThinking,
+        ...(defaultEffort ? { defaultThinking: defaultEffort } : {}),
+      };
       models.push(entry);
       modelMap.set(id, {
         provider: group.id,
         model: model.id,
         providerLabel,
         label,
-        efforts: efforts.map((effort) => ({
-          id: effort.id,
-          label: typeof effort.name === 'string' && effort.name.length > 0 ? effort.name : effort.id,
-        })),
+        thinking: modelThinking,
+        ...(defaultEffort ? { defaultThinking: defaultEffort } : {}),
       });
-      for (const effort of efforts) {
-        if (thinkingIds.has(effort.id)) continue;
-        thinkingIds.add(effort.id);
-        thinking.push({ id: effort.id, label: typeof effort.name === 'string' && effort.name.length > 0 ? effort.name : effort.id });
+      for (const level of modelThinking) {
+        if (thinkingIds.has(level.id)) continue;
+        thinkingIds.add(level.id);
+        thinking.push({ ...level });
       }
     }
   }
@@ -283,7 +298,10 @@ export class DshAdapter {
   describe() {
     return {
       capabilities: { ...this.capabilities },
-      models: this.catalog.models.map((model) => ({ ...model })),
+      models: this.catalog.models.map((model) => ({
+        ...model,
+        ...(Array.isArray(model.thinking) ? { thinking: model.thinking.map((level) => ({ ...level })) } : {}),
+      })),
       thinking: this.catalog.thinking.map((level) => ({ ...level })),
       defaultModel: this.catalog.defaultModel,
       defaultThinking: this.catalog.defaultThinking,
@@ -535,6 +553,12 @@ export class DshAdapter {
       selected && typeof selected.provider === 'string' && typeof selected.model === 'string'
         ? encodeDshModelId(selected.provider, selected.model)
         : undefined;
+    const modelInfo = model ? this.catalog.modelMap.get(model) : undefined;
+    const selectedThinking =
+      selected && typeof selected.reasoningEffort === 'string' && selected.reasoningEffort.length > 0
+        ? selected.reasoningEffort
+        : undefined;
+    const thinking = modelInfo ? resolveModelThinking(modelInfo, selectedThinking) : selectedThinking;
     try {
       return normalizeSessionSummary({
         id: info.sessionId,
@@ -553,7 +577,7 @@ export class DshAdapter {
         running: this.runs.has(info.sessionId) || info.running === true,
         pendingInteractions: this.interactions.pendingCount(info.sessionId),
         model,
-        thinking: selected?.reasoningEffort,
+        thinking,
       });
     } catch (error) {
       this.logger.warn('DSH session summary failed', { message: error?.message ?? String(error) });
@@ -663,12 +687,22 @@ export class DshAdapter {
       if (!modelInfo) throw new HostError('bad-request', `Unknown model: ${modelId}`);
       let reasoningEffort;
       if (params.thinking !== undefined) {
-        if (!modelInfo.efforts.some((effort) => effort.id === params.thinking)) {
+        if (!modelThinkingIds(modelInfo).includes(params.thinking)) {
           throw new HostError('bad-request', `Unknown thinking level for this model: ${params.thinking}`);
         }
         reasoningEffort = params.thinking;
+      } else {
+        reasoningEffort = resolveModelThinking(modelInfo, undefined);
       }
       selection = { provider: modelInfo.provider, model: modelInfo.model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    } else if (this.catalog.defaultModel) {
+      // The host chooses the default model: use its default/first level when
+      // it supports thinking, otherwise omit thinking.
+      const modelInfo = this.catalog.modelMap.get(this.catalog.defaultModel);
+      if (modelInfo) {
+        const reasoningEffort = resolveModelThinking(modelInfo, undefined);
+        selection = { provider: modelInfo.provider, model: modelInfo.model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+      }
     }
 
     const resolved = await this.services.resolveWorkspace(workspacePath);
@@ -843,20 +877,34 @@ export class DshAdapter {
     if (!info) throw new HostError('not-found', 'Chat not found.');
     const modelInfo = this.catalog.modelMap.get(params.model);
     if (!modelInfo) throw new HostError('bad-request', `Unknown model: ${params.model}`);
+    const currentThinking =
+      typeof info.selectedModel?.reasoningEffort === 'string' && info.selectedModel.reasoningEffort.length > 0
+        ? info.selectedModel.reasoningEffort
+        : undefined;
+    // Keep the current level when the new model supports it; otherwise use the
+    // new model's default, then its first level, then omit thinking.
+    const targetThinking = resolveModelThinking(modelInfo, currentThinking);
     const result = await this.services.selectModel({
       sessionId,
       provider: modelInfo.provider,
       model: modelInfo.model,
+      ...(targetThinking ? { reasoningEffort: targetThinking } : {}),
     });
     const selected = isPlainObject(result?.selected)
       ? result.selected
       : { provider: modelInfo.provider, model: modelInfo.model };
+    const returnedThinking =
+      typeof selected.reasoningEffort === 'string' && selected.reasoningEffort.length > 0
+        ? selected.reasoningEffort
+        : undefined;
+    const thinking =
+      returnedThinking && modelThinkingIds(modelInfo).includes(returnedThinking)
+        ? returnedThinking
+        : targetThinking;
     info.selectedModel = {
       provider: typeof selected.provider === 'string' ? selected.provider : modelInfo.provider,
       model: typeof selected.model === 'string' ? selected.model : modelInfo.model,
-      ...(typeof selected.reasoningEffort === 'string' && selected.reasoningEffort.length > 0
-        ? { reasoningEffort: selected.reasoningEffort }
-        : {}),
+      ...(thinking ? { reasoningEffort: thinking } : {}),
     };
     this.infoCache.set(sessionId, info);
     return { session: this.summaryFromInfo(info) };
@@ -877,7 +925,7 @@ export class DshAdapter {
     }
     const modelId = encodeDshModelId(selection.provider, selection.model);
     const modelInfo = this.catalog.modelMap.get(modelId);
-    if (modelInfo && !modelInfo.efforts.some((entry) => entry.id === effort)) {
+    if (modelInfo && !modelThinkingIds(modelInfo).includes(effort)) {
       throw new HostError('bad-request', `Unknown thinking level for this model: ${effort}`);
     }
     const result = await this.services.selectModel({

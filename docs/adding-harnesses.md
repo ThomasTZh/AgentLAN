@@ -341,11 +341,24 @@ documented defaults and throw `TypeError` for malformed adapter data. A
 
 `hello` catalogs use `normalizeModelOption` and `normalizeThinkingOption`.
 Each model needs `id` and `label`; optional `provider`, `supportsVision`,
-`supportsThinking`. Each thinking level needs `id` and `label`.
+`supportsThinking`, and (v1.1 addition) a per-model `thinking` array of
+`{ id, label }` levels valid for that model in display order and an optional
+`defaultThinking` that must be one of that model's ids. An explicit
+`thinking: []` means the model has no levels; an omitted `thinking` keeps the
+legacy top-level `hello.thinking` fallback. The top-level `thinking` and
+`defaultThinking` keys and the existing command shapes are unchanged. A new
+adapter must validate `session.setThinking` against the session's current
+model (`bad-request` for an invalid pair) and normalize `session.setModel` /
+`sessions.create` in the order keep the current level if valid, else the new
+model's `defaultThinking` if valid, else its first level, else no thinking;
+the returned session summary must already carry the normalized pair. Each
+thinking level needs `id` and `label`.
 
 When in doubt, look at the tables and examples in
 [`docs/host-protocol.md`](host-protocol.md) sections 7 and 8. The normalizers
-are tested in `hosts/shared/test/models.test.js`.
+are tested in `hosts/shared/test/models.test.js`; the per-model thinking
+contract and client resolution algorithm are in
+[`v1.1-interaction-spec.md`](v1.1-interaction-spec.md) section 6.
 
 ## 5. Events: publish normalized progress
 

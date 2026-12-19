@@ -240,10 +240,17 @@ test('new chats use default model/thinking, can be renamed before prompting, and
       ws.request('sessions.create', { workspaceId: t.env.workspace, thinking: 'extreme' }),
       (error) => error.code === 'bad-request',
     );
-    const chosen = await ws.request('sessions.create', { workspaceId: t.env.workspace, title: 'Chosen', model: 'stub/stub-fast', thinking: 'high' });
+    const chosen = await ws.request('sessions.create', { workspaceId: t.env.workspace, title: 'Chosen', model: 'stub/stub-model', thinking: 'high' });
     assert.equal(chosen.session.title, 'Chosen');
-    assert.equal(chosen.session.model, 'stub/stub-fast');
+    assert.equal(chosen.session.model, 'stub/stub-model');
     assert.equal(chosen.session.thinking, 'high');
+    const chosenNoLevels = await ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'stub/stub-fast' });
+    assert.equal(chosenNoLevels.session.model, 'stub/stub-fast');
+    assert.equal(chosenNoLevels.session.thinking, undefined);
+    await assert.rejects(
+      ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'stub/stub-fast', thinking: 'high' }),
+      (error) => error.code === 'bad-request' && /for this model/.test(error.message),
+    );
 
     const opened = await ws.request('sessions.open', { sessionId });
     assert.deepEqual(opened.transcript.items, []);

@@ -23,7 +23,7 @@ chat on default port **3083**.
 | `delete` | `false` | DSH host services expose no session-deletion seam; `sessions.delete` returns `Not supported yet: deleting chats.` |
 | `search`, `create` | `true` | Session title + message search, new chats in a workspace. DSH full-text search is used when its session-query index is enabled; otherwise message search falls back to a literal event scan (see "Search and folder browse fallbacks"). |
 | `browse` | `true` | Folder browse inside allowed roots. Uses DSH `directoryPickerController.list` when the composed picker serves `browse`; when it serves `native`, a host-side bounds-safe browser over `roots` is used (see "Search and folder browse fallbacks"). |
-| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog; thinking levels come from the models' reasoning efforts. |
+| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog. Each model advertises per-model `thinking` levels from its `reasoning.efforts` and `defaultThinking` from `reasoning.defaultEffort` (a model without efforts advertises `thinking: []`); top-level `thinking` remains the union for old clients. `session.setModel`, `session.setThinking` and `sessions.create` validate per-model pairs and normalize invalid thinking in the documented fallback order. |
 | `images`, `files` | `true` when the DSH services exist | Images become DSH image prompt parts; general files become DSH upload receipts. |
 | `editMessage`, `retryMessage` | `false` | Not exposed by the DSH host controller. |
 | `stop`, `alerts`, `liveFollow` | `true` | Stop cancels the active DSH turn; alert subscribers get run finished/stopped/error events. |
@@ -238,7 +238,7 @@ Plugin row config in the DSH profile (`cordis.patch.yml`):
 | `roots` | `[home]` | Folders allowed for `workspace.browse` and for new workspaces. Existing DSH workspaces are always listed. |
 | `pairingPage` | `true` | Serve the loopback pairing page at `/pair`. |
 | `printPairing` | `true` | Print pairing info (including PIN) to the DSH console on start. Logs stay redacted. |
-| `mdns` | `true` | Advertise `_agentlan._tcp` with TXT `version=1`, `harness=dsh`, `name=<name>`. |
+| `mdns` | `true` | Advertise `_agentlan._tcp` with TXT `version=1`, `harness=dsh`, `name=<name>`. An object may set `hostLabel`, `addresses` (IPv4 A records; default detected LAN address on the main-route physical interface) or `enabled: false`. Each address is announced on the interface that owns it, bypassing VPN/overlay multicast routes. |
 | `capabilities` | `{}` | Capability overrides (booleans); catalog-dependent flags still follow the catalog. |
 | `logLevel` | `info` | `debug`, `info`, `warn`, `error` or `silent` for the AgentLAN logger. |
 | `httpRateLimit` | shared default (300/min) | Per-IP HTTP/upgrade limit, for example `{ limit: 600, windowMs: 60000 }`. |
@@ -247,6 +247,12 @@ Plugin row config in the DSH profile (`cordis.patch.yml`):
 
 Environment overrides: `AGENTLAN_DSH_PORT`, `AGENTLAN_DSH_BIND`,
 `AGENTLAN_DSH_NAME`, `AGENTLAN_DSH_PIN_FILE`, `AGENTLAN_DSH_DATA_DIR`.
+
+If Wi-Fi discovery fails, run `node hosts/shared/scripts/mdns-diag.mjs --probe`
+from the repository root. The diagnostic shows the detected LAN interface, the
+OS multicast route for `224.0.0.251`, and the `_agentlan._tcp.local` services
+that answer on each interface. The manual address/port/PIN and QR paths do not
+depend on mDNS.
 
 ## Pairing and security
 

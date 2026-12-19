@@ -2,17 +2,21 @@ package dev.agentlan.mobile.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -20,33 +24,62 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.agentlan.mobile.R
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.ThemeMode
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.Protocol
+import dev.agentlan.mobile.ui.chat.SelectionPickerContent
+import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
+import dev.agentlan.mobile.ui.connect.NearbySettingsAction
 import dev.agentlan.mobile.ui.connect.displayEndpoint
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 
+private enum class SettingsPicker { WORK_DETAILS, COLLAPSE_TIMING }
+
 /**
- * Pure settings screen: theme override, notification permission state with a
- * clear explanation path, per-connection alert toggles, battery-optimization
- * shortcut when needed and a neutral privacy footer. No Android APIs are used
- * here so states and callbacks are covered by Compose UI tests.
+ * Pure settings screen: theme override, Chat display (Work details and When to
+ * Collapse Work Details rows with DSH option pickers), notification permission
+ * state with a clear explanation path, Nearby devices permission
+ * status/actions, per-connection alert toggles, the Background section (alert
+ * status and Stop AgentLAN), battery-optimization shortcut when needed and a
+ * neutral privacy footer. No Android APIs are used here so states and callbacks
+ * are covered by Compose UI tests.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsContent(
     state: SettingsUiState,
@@ -54,6 +87,7 @@ fun SettingsContent(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalAgentLanExtraColors.current
+    var openPicker by remember { mutableStateOf<SettingsPicker?>(null) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -113,10 +147,32 @@ fun SettingsContent(
                     RadioButton(
                         selected = state.themeMode == mode,
                         onClick = { actions.onThemeChange(mode) },
+                        colors = RadioButtonDefaults.colors(
+                            unselectedColor = MaterialTheme.colorScheme.outline,
+                        ),
                     )
                     Text(label, style = MaterialTheme.typography.bodyLarge)
                 }
             }
+
+            SectionHeader("Chat display")
+            SettingsPickerRow(
+                title = "Work details",
+                description = "Choose how much detail to show for tool calls",
+                value = state.workDetailsMode.label,
+                rowTag = "work-details-row",
+                valueTag = "work-details-value",
+                onClick = { openPicker = SettingsPicker.WORK_DETAILS },
+            )
+            Spacer(Modifier.height(6.dp))
+            SettingsPickerRow(
+                title = "When to Collapse Work Details",
+                description = "Choose when to automatically collapse work details",
+                value = state.collapseTiming.label,
+                rowTag = "collapse-timing-row",
+                valueTag = "collapse-timing-value",
+                onClick = { openPicker = SettingsPicker.COLLAPSE_TIMING },
+            )
 
             SectionHeader("Notifications")
             Text(
@@ -153,14 +209,48 @@ fun SettingsContent(
                 Text(if (state.notificationsAllowed) "Notification settings" else "Open notification settings")
             }
 
-            SectionHeader("Alerts")
+            SectionHeader("Nearby devices")
             Text(
-                state.alertsSummary,
+                NearbyPermissionRules.statusText(state.nearbyPermissionStatus),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.testTag("alerts-summary"),
+                modifier = Modifier.testTag("nearby-status"),
             )
             Spacer(Modifier.height(4.dp))
+            Text(
+                NearbyPermissionRules.SETTINGS_DESCRIPTION,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when (NearbyPermissionRules.settingsAction(state.nearbyPermissionStatus)) {
+                NearbySettingsAction.ALLOW -> {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { actions.onAllowNearby() },
+                        colors = ButtonDefaults.buttonColors(
+                            disabledContainerColor = extra.disabledContainer,
+                            disabledContentColor = extra.disabledText,
+                        ),
+                        modifier = Modifier.testTag("nearby-allow"),
+                    ) { Text(NearbyPermissionRules.DENIED_ACTION) }
+                }
+
+                NearbySettingsAction.OPEN_SETTINGS -> {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { actions.onOpenNearbySettings() },
+                        colors = ButtonDefaults.buttonColors(
+                            disabledContainerColor = extra.disabledContainer,
+                            disabledContentColor = extra.disabledText,
+                        ),
+                        modifier = Modifier.testTag("nearby-open-settings"),
+                    ) { Text(NearbyPermissionRules.PERMANENTLY_DENIED_ACTION) }
+                }
+
+                NearbySettingsAction.NONE -> Unit
+            }
+
+            SectionHeader("Alerts")
             Text(
                 "The alert service stays connected to every host with alerts on, even while AgentLAN is in the background. It never sends chat messages.",
                 style = MaterialTheme.typography.bodySmall,
@@ -182,17 +272,50 @@ fun SettingsContent(
                 }
             }
 
+            SectionHeader("Background")
+            Text(
+                state.alertsSummary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.testTag("background-status"),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Going back or pressing Home keeps alerts running. " +
+                    "Swiping AgentLAN away from Recents stops it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Stopping turns off background alerts and closes all connections. " +
+                    "AgentLAN stays stopped until you open it again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.backgroundAlertsRunning) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { actions.onStopAgentLan() },
+                    colors = ButtonDefaults.buttonColors(
+                        disabledContainerColor = extra.disabledContainer,
+                        disabledContentColor = extra.disabledText,
+                    ),
+                    modifier = Modifier.testTag("stop-agentlan"),
+                ) { Text("Stop AgentLAN") }
+            }
+
             SectionHeader("Battery")
             when {
                 state.showBatteryShortcut -> Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = CardDefaults.cardColors(containerColor = extra.warningContainer),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text(
                             "Android may pause background alerts to save battery. Allow AgentLAN to run without battery optimization if alerts stop while the screen is off.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = extra.onWarningContainer,
                         )
                         Spacer(Modifier.height(8.dp))
                         Button(
@@ -209,7 +332,7 @@ fun SettingsContent(
                 state.batteryOptimizationIgnored -> Text(
                     "Battery optimization is not restricting alerts.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = extra.success,
                     modifier = Modifier.testTag("battery-ok"),
                 )
 
@@ -226,6 +349,113 @@ fun SettingsContent(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+
+    openPicker?.let { picker ->
+        val title = when (picker) {
+            SettingsPicker.WORK_DETAILS -> "Work details"
+            SettingsPicker.COLLAPSE_TIMING -> "When to Collapse Work Details"
+        }
+        val options = when (picker) {
+            SettingsPicker.WORK_DETAILS -> WorkDetailsMode.entries.map { it.wire to it.label }
+            SettingsPicker.COLLAPSE_TIMING -> CollapseTiming.entries.map { it.wire to it.label }
+        }
+        val selectedId = when (picker) {
+            SettingsPicker.WORK_DETAILS -> state.workDetailsMode.wire
+            SettingsPicker.COLLAPSE_TIMING -> state.collapseTiming.wire
+        }
+        val optionTagPrefix = when (picker) {
+            SettingsPicker.WORK_DETAILS -> "work-details-option"
+            SettingsPicker.COLLAPSE_TIMING -> "collapse-timing-option"
+        }
+        ModalBottomSheet(
+            onDismissRequest = { openPicker = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            SelectionPickerContent(
+                title = title,
+                options = options,
+                selectedId = selectedId,
+                enabled = true,
+                onSelect = { id ->
+                    when (picker) {
+                        SettingsPicker.WORK_DETAILS -> actions.onWorkDetailsChange(WorkDetailsMode.fromWire(id))
+                        SettingsPicker.COLLAPSE_TIMING -> actions.onCollapseTimingChange(CollapseTiming.fromWire(id))
+                    }
+                    openPicker = null
+                },
+                optionTagPrefix = optionTagPrefix,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsPickerRow(
+    title: String,
+    description: String,
+    value: String,
+    rowTag: String,
+    valueTag: String,
+    onClick: () -> Unit,
+) {
+    val subtle = MaterialTheme.colorScheme.onSurfaceVariant
+    val currentOnClick by rememberUpdatedState(onClick)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(rowTag)
+            .pointerInput(rowTag) { detectTapGestures { currentOnClick() } }
+            .semantics {
+                role = Role.Button
+                contentDescription = "$title, $value"
+                onClick(label = "Change $title") {
+                    currentOnClick()
+                    true
+                }
+            }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtle,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.heightIn(min = 36.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = subtle,
+                    maxLines = 1,
+                    modifier = Modifier.testTag(valueTag),
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_down),
+                    contentDescription = null,
+                    tint = subtle,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

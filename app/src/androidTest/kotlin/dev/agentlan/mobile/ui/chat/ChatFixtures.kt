@@ -1,5 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
+import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.DeliveryState
@@ -11,6 +13,7 @@ import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.UiFixtures
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
+import kotlinx.serialization.json.JsonElement
 
 /** Fixtures for chat-screen Compose UI tests. */
 object ChatFixtures {
@@ -23,17 +26,41 @@ object ChatFixtures {
     fun assistant(id: String = "a1", text: String = "Hi! I fixed it.", createdAt: Long = 20, status: String = "complete") =
         TranscriptItem(id = id, role = "assistant", kind = "message", text = text, createdAt = createdAt, status = status)
 
-    fun thinking(id: String = "th1", text: String = "Let me check the logs...", createdAt: Long = 15, status: String = "complete") =
-        TranscriptItem(id = id, role = "assistant", kind = "thinking", text = text, createdAt = createdAt, status = status)
+    fun thinking(
+        id: String = "th1",
+        text: String = "Let me check the logs...",
+        createdAt: Long = 15,
+        status: String = "complete",
+        runId: String? = null,
+    ) = TranscriptItem(
+        id = id,
+        role = "assistant",
+        kind = "thinking",
+        text = text,
+        createdAt = createdAt,
+        status = status,
+        runId = runId,
+    )
 
-    fun tool(id: String = "t1", output: String = "file.txt", createdAt: Long = 30, status: String = "completed") = TranscriptItem(
+    fun tool(
+        id: String = "t1",
+        output: String = "file.txt",
+        createdAt: Long = 30,
+        status: String = "completed",
+        name: String = "bash",
+        input: JsonElement? = null,
+        runId: String? = null,
+        itemStatus: String? = status,
+        toolStatus: String? = status,
+    ) = TranscriptItem(
         id = id,
         role = "assistant",
         kind = "tool",
         text = output,
         createdAt = createdAt,
-        status = status,
-        tool = ToolState(callId = "call_1", name = "bash", output = output, status = status),
+        status = itemStatus,
+        runId = runId,
+        tool = ToolState(callId = "call_1", name = name, input = input, output = output, status = toolStatus),
     )
 
     fun notice(id: String = "n1", text: String = "Session started", createdAt: Long = 5) =
@@ -105,6 +132,10 @@ object ChatFixtures {
         interactionError: String? = null,
         models: List<ModelOption> = this.models,
         thinking: List<ThinkingOption> = this.thinking,
+        workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+        collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+        runOutcomes: Map<String, String> = emptyMap(),
+        promptSubmitCount: Int = 0,
     ) = ChatUiState(
         sessionId = "s1",
         connectionName = "Desk Host",
@@ -128,5 +159,9 @@ object ChatFixtures {
         answeringInteractionId = answeringInteractionId,
         interactionError = interactionError,
         stopping = stopping,
+        workDetailsMode = workDetailsMode,
+        collapseTiming = collapseTiming,
+        runOutcomes = runOutcomes,
+        promptSubmitCount = promptSubmitCount,
     )
 }

@@ -12,11 +12,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Regression tests for inherited text and icon colour. Text and Icon that do
- * not pass an explicit colour inherit LocalContentColor; AgentLanTheme must
- * provide the mode's onBackground, otherwise the nearest Surface composed
- * before the theme supplies Material's baseline #1D1B20 (unreadable on the
- * dark #000000 page and wrong in light mode too).
+ * Regression tests for the v1.1 theme values that production chat code reads
+ * from the active theme: inherited text/icons (LocalContentColor), the white
+ * light page and pure black dark page, the neutral user bubble with Body text,
+ * assistant Markdown prose in Success, Accent/Error and the fenced-code
+ * background and punctuation roles.
  */
 @RunWith(AndroidJUnit4::class)
 class ThemeContentColorTest {
@@ -26,32 +26,68 @@ class ThemeContentColorTest {
 
     private var inheritedContentColor: Color? = null
     private var pageBackground: Color? = null
+    private var userBubble: Color? = null
+    private var userBubbleText: Color? = null
+    private var assistantProse: Color? = null
+    private var accent: Color? = null
+    private var error: Color? = null
+    private var codeBackground: Color? = null
+    private var codePunctuation: Color? = null
 
     private fun composeInTheme(mode: ThemeMode) {
         rule.setContent {
             AgentLanTheme(themeMode = mode) {
                 inheritedContentColor = LocalContentColor.current
                 pageBackground = MaterialTheme.colorScheme.background
+                val roles = agentLanChatTextRoles()
+                userBubble = roles.userBubble
+                userBubbleText = roles.userBubbleText
+                assistantProse = roles.assistantProse
+                accent = MaterialTheme.colorScheme.primary
+                error = MaterialTheme.colorScheme.error
+                val extra = LocalAgentLanExtraColors.current
+                codeBackground = extra.codeBackground
+                codePunctuation = extra.codePunctuation
             }
         }
         rule.waitForIdle()
     }
 
     @Test
-    fun darkThemeInheritedTextIsMintOnBlack() {
+    fun darkThemeUsesBodyOnBlackNeutralBubbleAndSuccessAssistant() {
         composeInTheme(ThemeMode.DARK)
         rule.runOnIdle {
             assertEquals(Color(0xFF000000), pageBackground)
-            assertEquals(Color(0xFFC8E3CE), inheritedContentColor)
+            assertEquals(Color(0xFFE8EAED), inheritedContentColor)
+            // User bubble: neutral primaryContainer with Body text.
+            assertEquals(Color(0xFF2A2B2E), userBubble)
+            assertEquals(Color(0xFFE8EAED), userBubbleText)
+            assertEquals(inheritedContentColor, userBubbleText)
+            // Assistant Markdown prose is explicitly Success.
+            assertEquals(Color(0xFF81C995), assistantProse)
+            assertEquals(Color(0xFF8AB4F8), accent)
+            assertEquals(Color(0xFFF28B82), error)
+            assertEquals(Color(0xFF1A1A1D), codeBackground)
+            assertEquals(Color(0xFFE8EAED), codePunctuation)
         }
     }
 
     @Test
-    fun lightThemeInheritedTextIsTheSpecOnBackground() {
+    fun lightThemeUsesBodyOnWhiteNeutralBubbleAndSuccessAssistant() {
         composeInTheme(ThemeMode.LIGHT)
         rule.runOnIdle {
-            assertEquals(Color(0xFFC8E3CE), pageBackground)
-            assertEquals(Color(0xFF0E1F14), inheritedContentColor)
+            assertEquals(Color(0xFFFFFFFF), pageBackground)
+            assertEquals(Color(0xFF202124), inheritedContentColor)
+            // User bubble: neutral primaryContainer with Body text.
+            assertEquals(Color(0xFFE8EAED), userBubble)
+            assertEquals(Color(0xFF202124), userBubbleText)
+            assertEquals(inheritedContentColor, userBubbleText)
+            // Assistant Markdown prose is explicitly Success.
+            assertEquals(Color(0xFF188038), assistantProse)
+            assertEquals(Color(0xFF1967D2), accent)
+            assertEquals(Color(0xFFC5221F), error)
+            assertEquals(Color(0xFFFFFFFF), codeBackground)
+            assertEquals(Color(0xFF202124), codePunctuation)
         }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +22,7 @@ import dev.agentlan.mobile.proto.InteractionOption
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.UiFixtures
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -78,7 +80,7 @@ class ChatContentTest {
         rule.onNodeWithText("kotlin").assertExists()
         rule.onNodeWithText("val token = refresh()").assertExists()
 
-        rule.onNodeWithText("Copy code").performClick()
+        rule.onNodeWithTag("code-copy").performClick()
         assertEquals("val token = refresh()", copiedCode)
         rule.onNodeWithTag("copy-a1").performClick()
         assertEquals("a1", copiedMessage)
@@ -133,49 +135,119 @@ class ChatContentTest {
     }
 
     @Test
-    fun thinkingCardIsCollapsedUntilToggled() {
+    fun workDetailsGroupKeepsHistoryCollapsedAndShowsMemberBriefAndThoughtProcess() {
         setContent(
             ChatFixtures.state(
-                items = listOf(ChatFixtures.thinking(text = "Let me check the logs...", status = "complete")),
+                items = listOf(
+                    ChatFixtures.thinking(text = "**Let me check** the logs\nsecond line", status = "complete", runId = "r1"),
+                ),
             ),
         )
-        scrollTo("item-th1")
-        rule.onNodeWithText("Thinking").assertExists()
-        rule.onNodeWithText("Show thinking").assertExists().performClick()
+        scrollTo("work-details-group-th1")
+        // History turn: one collapsed group header, no member rows or actions.
+        rule.onNodeWithTag("work-details-group-th1").assertExists()
+        rule.onNodeWithText("Work details").assertExists()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Completed")
+        rule.onNodeWithTag("item-th1").assertDoesNotExist()
+        rule.onNodeWithTag("thinking-toggle-th1").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Copy thought process").assertDoesNotExist()
+
+        // Expand the group: the member row is collapsed with its one-line brief and no Copy.
+        rule.onNodeWithTag("work-details-toggle-th1").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Let me check the logs...").assertExists()
-        rule.onNodeWithText("Hide thinking").assertExists().performClick()
+        rule.onNodeWithTag("item-th1").assertExists()
+        rule.onNodeWithTag("thinking-toggle-th1").assertExists()
+        rule.onNodeWithText("Thought Process").assertExists()
+        rule.onNodeWithText("Let me check the logs", substring = true).assertExists()
+        rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
+        rule.onNodeWithText("second line").assertDoesNotExist()
+
+        // Expand the row: full reasoning text and the Copy thought process symbol.
+        rule.onNodeWithTag("thinking-toggle-th1").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Let me check the logs...").assertDoesNotExist()
+        rule.onNodeWithText("**Let me check** the logs\nsecond line").assertExists()
+        rule.onNodeWithTag("copy-thinking-th1")
+            .assertExists()
+            .assertContentDescriptionEquals("Copy thought process")
+        // Collapsing the group resets the member row; reopening shows the collapsed brief.
+        rule.onNodeWithTag("work-details-toggle-th1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("item-th1").assertDoesNotExist()
+        rule.onNodeWithTag("work-details-toggle-th1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Let me check the logs", substring = true).assertExists()
+        rule.onNodeWithText("**Let me check** the logs\nsecond line").assertDoesNotExist()
     }
 
     @Test
-    fun streamingThinkingShowsProgressAndContentOnlyWhenExpanded() {
+    fun streamingThinkingShowsRunningGroupAndLiveProgressWithoutCopy() {
         setContent(
             ChatFixtures.state(
-                items = listOf(ChatFixtures.thinking(text = "partial thought", status = "streaming")),
+                items = listOf(
+                    ChatFixtures.thinking(text = "partial thought", status = "streaming", runId = "r1"),
+                ),
+                activeRun = ActiveRun("r1", 1),
             ),
         )
-        scrollTo("item-th1")
+        scrollTo("work-details-group-th1")
+        rule.onNodeWithText("Work details").assertExists()
+        rule.onNodeWithTag("work-details-status-th1").assertTextEquals("Running")
+        // Running Detailed: group expanded, member collapsed with brief + thinking…; no Copy.
+        rule.onNodeWithTag("item-th1").assertExists()
+        rule.onNodeWithTag("thinking-toggle-th1").assertExists()
         rule.onNodeWithText("thinking…").assertExists()
-        rule.onNodeWithText("partial thought").assertDoesNotExist()
+        rule.onNodeWithText("partial thought", substring = true).assertExists()
+        rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
+
+        rule.onNodeWithTag("thinking-toggle-th1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("partial thought").assertExists()
+        rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
     }
 
     @Test
-    fun toolCardShowsNameStatusOutputAndCopy() {
+    fun toolMemberShowsBriefArgumentsOutputAndCopyOnlyWhenExpanded() {
         var copied: String? = null
+        val input = kotlinx.serialization.json.buildJsonObject {
+            put("description", "List files")
+            put("command", "ls -la")
+        }
         setContent(
-            ChatFixtures.state(items = listOf(ChatFixtures.tool(status = "completed"))),
+            ChatFixtures.state(
+                items = listOf(
+                    ChatFixtures.user(),
+                    ChatFixtures.tool(id = "t1", status = "completed", name = "bash", input = input, output = "file.txt", runId = "r1"),
+                ),
+            ),
             ChatActions(onCopyMessage = { copied = it.id }),
         )
-        scrollTo("item-t1")
+        scrollTo("work-details-group-t1")
+        rule.onNodeWithTag("work-details-group-t1").assertExists()
+        rule.onNodeWithText("Tool · bash").assertDoesNotExist()
+        rule.onNodeWithTag("item-t1").assertDoesNotExist()
+        rule.onNodeWithTag("work-details-toggle-t1").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Tool · bash").assertExists()
-        rule.onNodeWithText("Completed").assertExists()
-        rule.onNodeWithText("file.txt").assertExists()
-        rule.onNodeWithTag("copy-t1").performClick()
-        assertEquals("t1", copied)
+        rule.onNodeWithTag("tool-toggle-t1").assertExists()
+        rule.onNodeWithText("List files", substring = true).assertExists()
+        // Collapsed row: no Arguments, no Output, no Copy.
+        rule.onNodeWithText("Arguments").assertDoesNotExist()
+        rule.onNodeWithText("file.txt").assertDoesNotExist()
+        rule.onNodeWithTag("copy-tool-t1").assertDoesNotExist()
         rule.onNodeWithTag("edit-t1").assertDoesNotExist()
         rule.onNodeWithTag("retry-t1").assertDoesNotExist()
+
+        rule.onNodeWithTag("tool-toggle-t1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Arguments").assertExists()
+        rule.onNodeWithText("description", substring = true).assertExists()
+        rule.onNodeWithText("Output").assertExists()
+        rule.onNodeWithText("file.txt").assertExists()
+        rule.onNodeWithTag("copy-tool-t1")
+            .assertExists()
+            .assertContentDescriptionEquals("Copy tool output")
+            .performClick()
+        assertEquals("t1", copied)
     }
 
     @Test

@@ -21,6 +21,8 @@ import {
   PROTOCOL_VERSION,
   PUBLISHABLE_EVENT_TYPES,
   SESSION_COOKIE,
+  normalizeModelOption,
+  resolveModelThinking,
 } from '../src/index.js';
 
 const protocolDocUrl = new URL('../../../docs/host-protocol.md', import.meta.url);
@@ -217,6 +219,26 @@ test('product brief records every settled v1 product decision', async () => {
   }
   assert.equal(text.includes('deepseek flash for dsh'), true);
   assert.equal(text.includes('pi local llm'), true);
+});
+
+test('protocol document and shared schema cover the additive per-model thinking fields', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'models[].thinking');
+  includesToken(protocolDoc, 'models[].defaultThinking');
+  assert.ok(protocolDoc.includes('"thinking": []'), 'doc shows an explicit empty per-model thinking list');
+  assert.ok(protocolDoc.includes('Valid pair invariant'), 'doc states the session summary model/thinking invariant');
+
+  const model = normalizeModelOption({
+    id: 'm1',
+    label: 'Model 1',
+    supportsThinking: true,
+    thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
+    defaultThinking: 'low',
+  });
+  assert.deepEqual(model.thinking, [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }]);
+  assert.equal(model.defaultThinking, 'low');
+  assert.equal(resolveModelThinking(model, 'high'), 'high');
+  assert.equal(resolveModelThinking(model, 'medium'), 'low');
 });
 
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {

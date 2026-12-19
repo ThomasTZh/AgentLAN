@@ -2,6 +2,7 @@ package dev.agentlan.mobile.ui.settings
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -10,8 +11,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.alerts.AlertSettings
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.ThemeMode
+import dev.agentlan.mobile.data.WorkDetailsMode
+import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
+import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -47,6 +52,8 @@ class SettingsContentTest {
 
     private fun state(
         themeMode: ThemeMode = ThemeMode.SYSTEM,
+        workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+        collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
         connections: List<SavedConnection> = listOf(
             connection("c1", "Desk DSH"),
             connection("c2", "Desk Pi", alertsEnabled = false),
@@ -55,14 +62,18 @@ class SettingsContentTest {
         notificationsRequestable: Boolean = true,
         batteryOptimizationIgnored: Boolean = false,
         showBatteryShortcut: Boolean = AlertSettings.needsBatteryHint(connections, batteryOptimizationIgnored),
+        nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
     ) = SettingsUiState(
         themeMode = themeMode,
+        workDetailsMode = workDetailsMode,
+        collapseTiming = collapseTiming,
         connections = connections,
         alertsSummary = AlertSettings.summary(connections),
         notificationsAllowed = notificationsAllowed,
         notificationsRequestable = notificationsRequestable,
         batteryOptimizationIgnored = batteryOptimizationIgnored,
         showBatteryShortcut = showBatteryShortcut,
+        nearbyPermissionStatus = nearbyPermissionStatus,
     )
 
     private fun setContent(state: SettingsUiState, actions: SettingsActions = SettingsActions()) {
@@ -91,7 +102,7 @@ class SettingsContentTest {
             connection("c3", "Pi Old", alertsEnabled = true, pinSaved = false),
         )
         setContent(state(connections = connections), SettingsActions(onToggleAlerts = { id, enabled -> toggles.add(id to enabled) }))
-        rule.onNodeWithTag("alerts-summary").assertExists()
+        rule.onNodeWithTag("background-status").assertExists()
         rule.onNodeWithText(AlertSettings.summary(connections)).assertExists()
         rule.onNodeWithText("Desk DSH").assertExists()
         rule.onNodeWithText("Desk Pi").assertExists()
@@ -106,9 +117,71 @@ class SettingsContentTest {
     @Test
     fun emptyConnectionsShowTheOffSummaryAndHint() {
         setContent(state(connections = emptyList()))
-        rule.onNodeWithTag("alerts-summary").assertExists()
-        rule.onNodeWithText("Background alerts are off. Turn on alerts for at least one connection.").assertExists()
+        rule.onNodeWithTag("background-status").assertExists()
+        rule.onNodeWithText("Background alerts are off.").assertExists()
         rule.onNodeWithText("Add a host connection first.").assertExists()
+        rule.onNodeWithTag("stop-agentlan").assertDoesNotExist()
+    }
+
+    @Test
+    fun backgroundSectionShowsRunningStatusSupportAndStopAction() {
+        var stops = 0
+        setContent(
+            state(
+                connections = listOf(
+                    connection("c1", "Desk DSH"),
+                    connection("c2", "Desk Pi", alertsEnabled = false),
+                ),
+            ),
+            SettingsActions(onStopAgentLan = { stops += 1 }),
+        )
+        rule.onNodeWithText("Background").assertExists()
+        rule.onNodeWithTag("background-status").assertExists()
+        rule.onNodeWithText("Background alerts are running for 1 connection.").assertExists()
+        rule.onNodeWithText(
+            "Going back or pressing Home keeps alerts running. " +
+                "Swiping AgentLAN away from Recents stops it.",
+        ).assertExists()
+        rule.onNodeWithText(
+            "Stopping turns off background alerts and closes all connections. " +
+                "AgentLAN stays stopped until you open it again.",
+        ).assertExists()
+        rule.onNodeWithText("Stop AgentLAN").assertExists()
+        rule.onNodeWithTag("stop-agentlan").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, stops)
+    }
+
+    @Test
+    fun backgroundStatusUsesCorrectPluralAndStopIsShownWhileRunning() {
+        var stops = 0
+        setContent(
+            state(
+                connections = listOf(
+                    connection("c1", "Desk DSH"),
+                    connection("c2", "Desk Pi"),
+                ),
+            ),
+            SettingsActions(onStopAgentLan = { stops += 1 }),
+        )
+        rule.onNodeWithText("Background alerts are running for 2 connections.").assertExists()
+        rule.onNodeWithTag("stop-agentlan").performScrollTo().performClick()
+        assertEquals(1, stops)
+    }
+
+    @Test
+    fun stopActionIsHiddenWhenNoConnectionCanRunBackgroundAlerts() {
+        setContent(
+            state(
+                connections = listOf(
+                    connection("c1", "Desk DSH", alertsEnabled = false),
+                    connection("c2", "Pi Old", alertsEnabled = true, pinSaved = false),
+                ),
+            ),
+            SettingsActions(onStopAgentLan = { }),
+        )
+        rule.onNodeWithText("Background alerts are off.").assertExists()
+        rule.onNodeWithTag("stop-agentlan").assertDoesNotExist()
+        rule.onNodeWithText("Stop AgentLAN").assertDoesNotExist()
     }
 
     @Test
@@ -206,7 +279,127 @@ class SettingsContentTest {
         rule.waitForIdle()
         rule.onNodeWithText("Notifications are allowed.").assertExists()
         rule.onNodeWithTag("allow-notifications").assertDoesNotExist()
-        rule.onNodeWithTag("alerts-summary").assertExists()
+        rule.onNodeWithTag("background-status").assertExists()
         assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Desk DSH")).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun chatDisplayRowsShowDshLabelsDescriptionsAndDefaults() {
+        setContent(state())
+        rule.onNodeWithText("Chat display").assertExists()
+        rule.onNodeWithText("Work details").assertExists()
+        rule.onNodeWithText("Choose how much detail to show for tool calls").assertExists()
+        rule.onNodeWithTag("work-details-row").assertExists()
+        rule.onNodeWithTag("work-details-value").assertTextEquals("Detailed")
+        rule.onNodeWithText("When to Collapse Work Details").assertExists()
+        rule.onNodeWithText("Choose when to automatically collapse work details").assertExists()
+        rule.onNodeWithTag("collapse-timing-row").assertExists()
+        rule.onNodeWithTag("collapse-timing-value").assertTextEquals("On completion")
+    }
+
+    @Test
+    fun workDetailsPickerListsAllFourOptionsAndSavesImmediately() {
+        val changes = mutableListOf<WorkDetailsMode>()
+        setContent(state(), SettingsActions(onWorkDetailsChange = { changes.add(it) }))
+        rule.onNodeWithTag("work-details-row").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-option-compact").assertExists()
+        rule.onNodeWithTag("work-details-option-standard").assertExists()
+        rule.onNodeWithTag("work-details-option-detailed").assertExists()
+        rule.onNodeWithTag("work-details-option-verbose").assertExists()
+        rule.onNodeWithText("Compact").assertExists()
+        rule.onNodeWithText("Standard").assertExists()
+        rule.onNodeWithText("Verbose").assertExists()
+        rule.onNodeWithTag("work-details-option-verbose").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(WorkDetailsMode.VERBOSE), changes)
+        rule.onNodeWithTag("work-details-option-verbose").assertDoesNotExist()
+    }
+
+    @Test
+    fun collapseTimingPickerListsBothOptionsAndSavesImmediately() {
+        val changes = mutableListOf<CollapseTiming>()
+        setContent(state(), SettingsActions(onCollapseTimingChange = { changes.add(it) }))
+        rule.onNodeWithTag("collapse-timing-row").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("collapse-timing-option-completion").assertExists()
+        rule.onNodeWithTag("collapse-timing-option-next-input").assertExists()
+        rule.onNodeWithText("On next message").assertExists()
+        rule.onNodeWithTag("collapse-timing-option-next-input").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(CollapseTiming.ON_NEXT_MESSAGE), changes)
+        rule.onNodeWithTag("collapse-timing-option-next-input").assertDoesNotExist()
+    }
+
+    @Test
+    fun pickerSelectionWithNonDefaultInitialValuesAndStateRecomposition() {
+        val holder = mutableStateOf(state(workDetailsMode = WorkDetailsMode.COMPACT, collapseTiming = CollapseTiming.ON_NEXT_MESSAGE))
+        val changes = mutableListOf<WorkDetailsMode>()
+        rule.setContent {
+            SettingsContent(
+                state = holder.value,
+                actions = SettingsActions(onWorkDetailsChange = { changes.add(it) }),
+            )
+        }
+        rule.onNodeWithTag("work-details-value").performScrollTo().assertTextEquals("Compact")
+        rule.onNodeWithTag("collapse-timing-value").assertTextEquals("On next message")
+        rule.onNodeWithTag("work-details-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-option-standard").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(WorkDetailsMode.STANDARD), changes)
+        holder.value = state(workDetailsMode = WorkDetailsMode.STANDARD)
+        rule.waitForIdle()
+        rule.onNodeWithTag("work-details-value").assertTextEquals("Standard")
+    }
+
+    @Test
+    fun nearbySectionShowsAllowedStatusWithoutAnyAction() {
+        setContent(state(nearbyPermissionStatus = NearbyPermissionStatus.GRANTED))
+        rule.onNodeWithText("Nearby devices").assertExists()
+        rule.onNodeWithTag("nearby-status").assertExists()
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_STATUS_ALLOWED).assertExists()
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_DESCRIPTION).assertExists()
+        rule.onNodeWithTag("nearby-allow").assertDoesNotExist()
+        rule.onNodeWithTag("nearby-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun nearbySectionOffersAllowWhileThePermissionIsRequestable() {
+        var allows = 0
+        setContent(
+            state(nearbyPermissionStatus = NearbyPermissionStatus.DISMISSED),
+            SettingsActions(onAllowNearby = { allows += 1 }),
+        )
+        rule.onNodeWithTag("nearby-status").assertExists()
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_STATUS_OFF).assertExists()
+        rule.onNodeWithText("Allow nearby devices").assertExists()
+        rule.onNodeWithTag("nearby-allow").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, allows)
+        rule.onNodeWithTag("nearby-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun nearbySectionOffersOpenSettingsWhenPermanentlyDenied() {
+        var opened = 0
+        setContent(
+            state(nearbyPermissionStatus = NearbyPermissionStatus.DENIED_PERMANENTLY),
+            SettingsActions(onOpenNearbySettings = { opened += 1 }),
+        )
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_STATUS_OFF).assertExists()
+        rule.onNodeWithText("Open settings").assertExists()
+        rule.onNodeWithTag("nearby-open-settings").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+        rule.onNodeWithTag("nearby-allow").assertDoesNotExist()
+    }
+
+    @Test
+    fun nearbySectionShowsNotApplicableOnOlderAndroidWithoutActions() {
+        setContent(state(nearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE))
+        rule.onNodeWithTag("nearby-status").assertExists()
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_STATUS_NOT_APPLICABLE).assertExists()
+        rule.onNodeWithText(NearbyPermissionRules.SETTINGS_DESCRIPTION).assertExists()
+        rule.onNodeWithTag("nearby-allow").assertDoesNotExist()
+        rule.onNodeWithTag("nearby-open-settings").assertDoesNotExist()
     }
 }

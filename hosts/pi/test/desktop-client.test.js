@@ -174,7 +174,16 @@ test('desktop clients change model/thinking, reject busy prompts and stop runs',
 
       const model = await a.setModel('stub/stub-fast');
       assert.equal(model.model, 'stub/stub-fast');
+      assert.equal(model.thinking, undefined);
       assert.equal(a.state.session.model, 'stub/stub-fast');
+      assert.equal(a.state.session.thinking, undefined);
+      await assert.rejects(a.setThinking('high'), (error) => error.code === 'bad-request');
+
+      // Back to the reasoning model: default thinking is restored, then changed.
+      const back = await a.setModel('stub/stub-model');
+      assert.equal(back.model, 'stub/stub-model');
+      assert.equal(back.thinking, 'low');
+      assert.equal(a.state.session.thinking, 'low');
       const thinking = await a.setThinking('high');
       assert.equal(thinking.thinking, 'high');
       assert.equal(a.state.session.thinking, 'high');

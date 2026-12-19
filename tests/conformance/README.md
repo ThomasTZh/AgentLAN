@@ -61,6 +61,7 @@ unit suites, so the repository-wide pass covers everything. It is written for
 | Requirement | DSH (`dsh.test.mjs`) | Pi (`pi.test.mjs`) |
 | --- | --- | --- |
 | Auth/PIN | `/info` shape, no-secret checks, wrong/numeric/malformed login, cookie attributes, WS/upload/logout cookie enforcement, hello-first, PIN file `0600`/dir `0700`, no PIN/token in logs | same |
+| Hello / model catalogs | per-model `thinking` and `defaultThinking` (including a model with `thinking: []`), top-level union for old clients, setModel keep/default/first/omit normalization, invalid per-model setThinking, setThinking on a no-level model rejected | reasoning models get the global Pi level list plus defaultThinking, non-reasoning models get `thinking: []`; model switch to/from a no-level model clears/defaults thinking; invalid setThinking rejected |
 | Private-LAN rejection | host with `allowLoopback:false`: HTTP `/info`, `/login` and WS upgrade `403 unauthorized` | same |
 | Rate limiting | HTTP limit `429` + `Retry-After`; login lockout by default limits (`429`, `remainingAttempts:0`, correct PIN refused while locked) | HTTP limit `429`; login lockout with explicit limits + clock advance and unlock |
 | mDNS discovery | announcement PTR/SRV/TXT/A (version=1, harness=dsh, name, port, TTL 120), PTR/SRV/TXT queries, legacy unicast reply, unrelated/malformed ignored, TTL-0 goodbye, socket closed | same (harness=pi) |

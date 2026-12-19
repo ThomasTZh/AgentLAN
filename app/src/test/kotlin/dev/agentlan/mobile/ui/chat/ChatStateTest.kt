@@ -214,10 +214,13 @@ class ChatStateTest {
         assertEquals("Model Two", withSession.currentModelLabel)
         assertEquals("High", withSession.currentThinkingLabel)
 
-        // Unknown ids still show something sensible.
+        // Unknown model ids fall back to the top-level catalog; an invalid
+        // session thinking id is resolved to a valid level, never displayed raw.
         val unknown = base.copy(session = SessionSummary(id = "s1", title = "X", model = "zzz", thinking = "zzz", createdAt = 1, updatedAt = 2))
         assertEquals("zzz", unknown.currentModelLabel)
-        assertEquals("zzz", unknown.currentThinkingLabel)
+        assertEquals("low", unknown.currentThinkingId)
+        assertEquals("Low", unknown.currentThinkingLabel)
+        assertTrue(unknown.showThinkingPicker)
 
         // Pickers require both the capability and a non-empty catalog.
         assertFalse(base.copy(capabilities = TestCapabilities.full.copy(modelPicker = false)).showModelPicker)

@@ -5,6 +5,7 @@
  */
 
 import os from 'node:os';
+import { modelThinkingIds, resolveModelThinking } from '../../shared/src/index.js';
 import { PiRpcClient } from './pi-rpc.js';
 import { piModelId, thinkingLabel } from './normalize.js';
 
@@ -74,6 +75,70 @@ export function buildThinkingCatalog(rawLevels) {
 }
 
 /**
+ * Attach per-model thinking lists. Pi exposes one global level list for the
+ * probed model, so models with supportsThinking true receive that list (and
+ * the host default when valid); models without thinking support receive [].
+ */
+export function applyModelThinking(models, thinking, defaultThinking) {
+  const levels = buildThinkingCatalog(thinking);
+  const fallbackDefault = typeof defaultThinking === 'string' && levels.some((level) => level.id === defaultThinking)
+    ? defaultThinking
+    : undefined;
+  return (Array.isArray(models) ? models : []).map((model) => {
+    if (model.supportsThinking === true && levels.length > 0) {
+      return {
+        ...model,
+        supportsThinking: true,
+        thinking: levels.map((level) => ({ ...level })),
+        ...(fallbackDefault ? { defaultThinking: fallbackDefault } : {}),
+      };
+    }
+    return { ...model, supportsThinking: false, thinking: [] };
+  });
+}
+
+/** Union of per-model thinking levels in model order, deduplicated by id. */
+export function unionModelThinking(models) {
+  const union = [];
+  const seen = new Set();
+  for (const model of Array.isArray(models) ? models : []) {
+    for (const level of Array.isArray(model?.thinking) ? model.thinking : []) {
+      if (typeof level?.id !== 'string' || level.id.length === 0 || seen.has(level.id)) continue;
+      seen.add(level.id);
+      union.push({ id: level.id, label: typeof level.label === 'string' && level.label.length > 0 ? level.label : level.id });
+    }
+  }
+  return union;
+}
+
+/**
+ * Finalize a Pi catalog: attach per-model thinking from the global list,
+ * compute the top-level union for old clients, and choose a default level that
+ * is valid for the default model.
+ */
+export function finalizePiCatalog({ models, thinking, defaultModel, defaultThinking } = {}) {
+  const levels = buildThinkingCatalog(thinking);
+  const requestedDefault = typeof defaultThinking === 'string' && levels.some((level) => level.id === defaultThinking)
+    ? defaultThinking
+    : levels[0]?.id;
+  const withThinking = applyModelThinking(models, levels, requestedDefault);
+  const union = unionModelThinking(withThinking);
+  const defaultInfo = withThinking.find((model) => model.id === defaultModel);
+  let resolvedDefaultThinking;
+  if (defaultInfo) {
+    resolvedDefaultThinking = modelThinkingIds(defaultInfo).length > 0
+      ? resolveModelThinking(defaultInfo, requestedDefault)
+      : undefined;
+  } else if (requestedDefault && union.some((level) => level.id === requestedDefault)) {
+    resolvedDefaultThinking = requestedDefault;
+  } else {
+    resolvedDefaultThinking = union[0]?.id;
+  }
+  const finalized = applyModelThinking(withThinking, union, resolvedDefaultThinking);
+  return { models: finalized, thinking: union, defaultThinking: resolvedDefaultThinking };
+}
+
+/**
  * Assemble a catalog from explicit host options (no Pi probe).
  *
  * @param {{ models?: object[], thinking?: string[] | object[], defaultModel?: string, defaultThinking?: string }} options
@@ -86,12 +151,19 @@ export function catalogFromOptions({ models: rawModels, thinking: rawThinking, d
     : models.length > 0
       ? models[0].id
       : undefined;
-  const resolvedDefaultThinking = typeof defaultThinking === 'string' && thinking.some((level) => level.id === defaultThinking)
-    ? defaultThinking
-    : thinking.length > 0
-      ? thinking[0].id
-      : undefined;
-  return { models, modelIndex, thinking, defaultModel: resolvedDefaultModel, defaultThinking: resolvedDefaultThinking };
+  const finalized = finalizePiCatalog({
+    models,
+    thinking,
+    defaultModel: resolvedDefaultModel,
+    defaultThinking,
+  });
+  return {
+    models: finalized.models,
+    modelIndex,
+    thinking: finalized.thinking,
+    defaultModel: resolvedDefaultModel,
+    defaultThinking: finalized.defaultThinking,
+  };
 }
 
 /**
@@ -144,12 +216,19 @@ export async function probePiCatalog({
         ? models[0].id
         : undefined;
     const stateThinking = typeof state?.thinkingLevel === 'string' && state.thinkingLevel.length > 0 ? state.thinkingLevel : undefined;
-    const defaultThinking = stateThinking && thinking.some((level) => level.id === stateThinking)
-      ? stateThinking
-      : thinking.length > 0
-        ? thinking[0].id
-        : undefined;
-    return { models, modelIndex, thinking, defaultModel, defaultThinking };
+    const finalized = finalizePiCatalog({
+      models,
+      thinking,
+      defaultModel,
+      defaultThinking: stateThinking,
+    });
+    return {
+      models: finalized.models,
+      modelIndex,
+      thinking: finalized.thinking,
+      defaultModel,
+      defaultThinking: finalized.defaultThinking,
+    };
   } finally {
     try {
       await client.close({ graceMs: 500 });

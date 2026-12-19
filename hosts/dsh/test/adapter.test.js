@@ -53,13 +53,36 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
   assert.equal(typeof hello.serverTime, 'number');
   assert.deepEqual(
     hello.models.map((model) => model.id),
-    ['deepseek-official/deepseek-flash', 'deepseek-official/deepseek-pro'],
+    ['deepseek-official/deepseek-flash', 'deepseek-official/deepseek-pro', 'deepseek-official/deepseek-chat'],
   );
   assert.deepEqual(hello.models[0], {
     id: 'deepseek-official/deepseek-flash',
     label: 'DeepSeek Flash',
     provider: 'DeepSeek',
     supportsThinking: true,
+    thinking: [
+      { id: 'low', label: 'Low' },
+      { id: 'medium', label: 'Medium' },
+      { id: 'high', label: 'High' },
+    ],
+    defaultThinking: 'low',
+  });
+  assert.deepEqual(hello.models[1], {
+    id: 'deepseek-official/deepseek-pro',
+    label: 'DeepSeek Pro',
+    provider: 'DeepSeek',
+    supportsThinking: true,
+    thinking: [
+      { id: 'low', label: 'Low' },
+      { id: 'high', label: 'High' },
+    ],
+  });
+  assert.deepEqual(hello.models[2], {
+    id: 'deepseek-official/deepseek-chat',
+    label: 'DeepSeek Chat',
+    provider: 'DeepSeek',
+    supportsThinking: false,
+    thinking: [],
   });
   assert.deepEqual(hello.thinking, [
     { id: 'low', label: 'Low' },
@@ -448,22 +471,25 @@ test('rename, pin and archive update sessions and publish session events to open
   assert.equal(deleted.message, 'Not supported yet: deleting chats.');
 });
 
-test('model and thinking selection use the DSH catalog and per-session selection', async (t) => {
+test('model and thinking selection use per-model DSH levels and keep valid pairs', async (t) => {
   const server = await startDshTestHost();
   t.after(() => server.close());
   const { client } = await openClient(server, t);
   const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
   const proId = encodeDshModelId('deepseek-official', 'deepseek-pro');
+  const chatId = encodeDshModelId('deepseek-official', 'deepseek-chat');
   await client.request('sessions.open', { sessionId: 's1' });
 
+  // Flash has low/medium/high (default low); s1 starts at flash/low.
   const switched = await client.request('session.setModel', { sessionId: 's1', model: proId });
   assert.equal(switched.session.model, proId);
-  assert.equal(switched.session.thinking, undefined);
+  // Pro has low/high: the current low stays valid and is kept.
+  assert.equal(switched.session.thinking, 'low');
   assert.deepEqual(server.fixture.calls.selectModel.at(-1), {
     sessionId: 's1',
     provider: 'deepseek-official',
     model: 'deepseek-pro',
-    reasoningEffort: undefined,
+    reasoningEffort: 'low',
   });
 
   const thinking = await client.request('session.setThinking', { sessionId: 's1', thinking: 'high' });
@@ -473,6 +499,7 @@ test('model and thinking selection use the DSH catalog and per-session selection
   assert.equal(server.fixture.sessions.get('s1').selectedModel.model, 'deepseek-pro');
   assert.equal(server.fixture.sessions.get('s1').selectedModel.reasoningEffort, 'high');
 
+  // medium is a valid union level (flash) but not valid for pro.
   const unsupportedEffort = await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'medium' });
   assert.equal(unsupportedEffort.type, 'error');
   assert.equal(unsupportedEffort.code, 'bad-request');
@@ -487,14 +514,109 @@ test('model and thinking selection use the DSH catalog and per-session selection
   const missingSession = await client.sendCommand('session.setModel', { sessionId: 'missing', model: flashId });
   assert.equal(missingSession.code, 'not-found');
 
+  // Returning to flash keeps high because flash supports it.
   const back = await client.request('session.setModel', { sessionId: 's1', model: flashId });
   assert.equal(back.session.model, flashId);
-  assert.equal(back.session.thinking, 'low');
+  assert.equal(back.session.thinking, 'high');
+  assert.equal(server.fixture.calls.selectModel.at(-1).reasoningEffort, 'high');
+
+  // The chat model has no levels: thinking is omitted and setting one is rejected.
+  const chat = await client.request('session.setModel', { sessionId: 's1', model: chatId });
+  assert.equal(chat.session.model, chatId);
+  assert.equal(chat.session.thinking, undefined);
+  assert.equal(server.fixture.calls.selectModel.at(-1).reasoningEffort, undefined);
+  const chatThinking = await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'high' });
+  assert.equal(chatThinking.type, 'error');
+  assert.equal(chatThinking.code, 'bad-request');
+  assert.match(chatThinking.message, /Unknown thinking level for this model: high/);
+
+  // From a model with no levels, flash falls back to its defaultThinking (low).
+  const fromNoLevels = await client.request('session.setModel', { sessionId: 's1', model: flashId });
+  assert.equal(fromNoLevels.session.model, flashId);
+  assert.equal(fromNoLevels.session.thinking, 'low');
 
   const listed = await client.request('sessions.list', {});
   const summary = listed.sessions.find((session) => session.id === 's1');
   assert.equal(summary.model, flashId);
   assert.equal(summary.thinking, 'low');
+});
+
+test('setModel and sessions.create normalize model-specific thinking without invalid pairs', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
+  const proId = encodeDshModelId('deepseek-official', 'deepseek-pro');
+  const chatId = encodeDshModelId('deepseek-official', 'deepseek-chat');
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  // medium is valid on flash; switching to pro (levels low/high, no default)
+  // falls back to pro's first level, low.
+  await client.request('session.setThinking', { sessionId: 's1', thinking: 'medium' });
+  const fallbackFirst = await client.request('session.setModel', { sessionId: 's1', model: proId });
+  assert.equal(fallbackFirst.session.model, proId);
+  assert.equal(fallbackFirst.session.thinking, 'low');
+  assert.equal(server.fixture.calls.selectModel.at(-1).reasoningEffort, 'low');
+
+  // Flash's defaultThinking is used when the current level is absent.
+  const fresh = await client.request('sessions.create', { workspaceId: server.fixture.projectA, model: flashId });
+  assert.equal(fresh.session.model, flashId);
+  assert.equal(fresh.session.thinking, 'low');
+  assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'low',
+  });
+
+  // An explicit model without thinking uses that model's default/first level.
+  const proDefault = await client.request('sessions.create', { workspaceId: server.fixture.projectA, model: proId });
+  assert.equal(proDefault.session.model, proId);
+  assert.equal(proDefault.session.thinking, 'low');
+  assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    reasoningEffort: 'low',
+  });
+  const proHigh = await client.request('sessions.create', {
+    workspaceId: server.fixture.projectA,
+    model: proId,
+    thinking: 'high',
+  });
+  assert.equal(proHigh.session.model, proId);
+  assert.equal(proHigh.session.thinking, 'high');
+
+  // A model with no levels never gets thinking, and invalid model pairs fail.
+  const noLevels = await client.request('sessions.create', { workspaceId: server.fixture.projectA, model: chatId });
+  assert.equal(noLevels.session.model, chatId);
+  assert.equal(noLevels.session.thinking, undefined);
+  assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  });
+  const badPair = await client.sendCommand('sessions.create', {
+    workspaceId: server.fixture.projectA,
+    model: chatId,
+    thinking: 'high',
+  });
+  assert.equal(badPair.code, 'bad-request');
+  assert.match(badPair.message, /Unknown thinking level for this model: high/);
+  const wrongModelLevel = await client.sendCommand('sessions.create', {
+    workspaceId: server.fixture.projectA,
+    model: proId,
+    thinking: 'medium',
+  });
+  assert.equal(wrongModelLevel.code, 'bad-request');
+  assert.match(wrongModelLevel.message, /Unknown thinking level for this model: medium/);
+
+  // The host never exposes an invalid stored pair in a session summary.
+  const stale = server.fixture.sessions.get('s1');
+  stale.selectedModel = { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'medium' };
+  const listed = await client.request('sessions.list', {});
+  const summary = listed.sessions.find((session) => session.id === 's1');
+  assert.equal(summary.model, proId);
+  assert.equal(summary.thinking, 'low');
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.session.thinking, 'low');
 });
 
 test('workspace.list and workspace.browse stay inside allowed roots', async (t) => {
@@ -596,6 +718,11 @@ test('sessions.create resolves the workspace, applies title and selection, and r
   assert.equal(flashDefault.session.title, '');
   assert.equal(flashDefault.session.model, flashId);
   assert.equal(flashDefault.session.thinking, 'low');
+  assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'low',
+  });
 });
 
 test('uploads become DSH prompt content and are consumed by the prompt', async (t) => {

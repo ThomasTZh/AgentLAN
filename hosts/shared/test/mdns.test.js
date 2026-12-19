@@ -6,11 +6,13 @@ import {
   buildAnnouncement,
   buildResponse,
   decodeDnsName,
+  detectDefaultRouteInterfaces,
   detectLanAddresses,
   encodeDnsName,
   encodeDnsQuery,
   normalizeMdnsConfig,
   parseDnsMessage,
+  resolveMdnsInterfaces,
   startMdnsAdvertiser,
 } from '../src/index.js';
 
@@ -24,6 +26,13 @@ function config(overrides = {}) {
     ...overrides,
   });
 }
+
+/** Fake interface table used to pin advertiser tests to a LAN + overlay host. */
+const FIXTURE_INTERFACES = {
+  lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true, mac: '00:00:00:00:00:00' }],
+  enp5s0: [{ address: '192.168.0.15', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' }],
+  utun420: [{ address: '100.71.43.252', family: 'IPv4', internal: false, mac: '00:00:00:00:00:00' }],
+};
 
 function parseRecords(buffer, offset, count) {
   const records = [];
@@ -100,6 +109,10 @@ test('mDNS config normalizes display name, host label, TXT records and addresses
   assert.equal(normalized.targetName, 'desk-pc.local');
   assert.deepEqual(normalized.txt, { version: '1', harness: 'dsh', name: 'Desk DSH' });
   assert.deepEqual(normalized.addresses, ['192.168.0.15']);
+  assert.deepEqual(config({ addresses: ['192.168.0.15', '192.168.0.15', '192.168.0.20'] }).addresses, [
+    '192.168.0.15',
+    '192.168.0.20',
+  ]);
   assert.equal(normalized.port, 3083);
 
   const dotted = config({ name: 'Desk.DSH' });
@@ -112,7 +125,82 @@ test('mDNS config normalizes display name, host label, TXT records and addresses
   assert.throws(() => config({ addresses: ['not-an-ip'] }), TypeError);
   assert.deepEqual(normalizeMdnsConfig({ name: 'x', harness: 'pi', port: 7691, addresses: [] }).addresses, []);
   assert.ok(Array.isArray(detectLanAddresses()));
+  assert.ok(Array.isArray(detectDefaultRouteInterfaces()));
+  for (const name of detectDefaultRouteInterfaces()) assert.equal(typeof name, 'string');
   for (const address of detectLanAddresses()) assert.match(address, /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/);
+});
+
+test('LAN detection prefers the main-route physical LAN and skips overlays, containers and CGNAT', () => {
+  const interfaces = {
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    enp5s0: [{ address: '192.168.0.15', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' }],
+    wlan0: [{ address: '10.0.0.23', family: 'IPv4', internal: false, mac: '84:14:4d:2c:b0:19' }],
+    utun420: [{ address: '100.71.43.252', family: 'IPv4', internal: false }],
+    wg0: [{ address: '10.8.0.2', family: 'IPv4', internal: false }],
+    docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+    'br-abc123': [{ address: '172.18.0.1', family: 'IPv4', internal: false }],
+    apipa0: [{ address: '169.254.1.2', family: 'IPv4', internal: false, mac: '02:42:ac:11:00:01' }],
+    public0: [{ address: '203.0.113.5', family: 'IPv4', internal: false, mac: '02:42:ac:11:00:02' }],
+    // A custom-named WireGuard tunnel has a private address but no hardware MAC.
+    myvpn0: [{ address: '10.99.0.2', family: 'IPv4', internal: false, mac: '00:00:00:00:00:00' }],
+  };
+  assert.deepEqual(
+    detectLanAddresses({ networkInterfaces: interfaces, defaultRouteInterfaces: ['wlan0'] }),
+    ['10.0.0.23', '192.168.0.15', '169.254.1.2'],
+  );
+  assert.deepEqual(
+    detectLanAddresses({ networkInterfaces: interfaces, defaultRouteInterfaces: [] }),
+    ['192.168.0.15', '10.0.0.23', '169.254.1.2'],
+  );
+
+  // Multiple addresses on one interface keep order and are deduplicated.
+  const aliased = {
+    enp5s0: [
+      { address: '192.168.0.15', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' },
+      { address: '169.254.9.9', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' },
+      { address: '192.168.0.15', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' },
+      { address: '192.168.0.20', family: 'IPv4', internal: false, mac: 'd8:bb:c1:8f:48:3c' },
+    ],
+  };
+  assert.deepEqual(
+    detectLanAddresses({ networkInterfaces: aliased, defaultRouteInterfaces: ['enp5s0'] }),
+    ['192.168.0.15', '192.168.0.20'],
+  );
+
+  // Containers with only virtual interfaces still get a private address.
+  const virtualOnly = {
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+    utun420: [{ address: '100.71.43.252', family: 'IPv4', internal: false }],
+    wg0: [{ address: '10.8.0.2', family: 'IPv4', internal: false }],
+  };
+  assert.deepEqual(
+    detectLanAddresses({ networkInterfaces: virtualOnly, defaultRouteInterfaces: [] }),
+    ['172.17.0.1', '10.8.0.2'],
+  );
+  assert.deepEqual(detectLanAddresses({ networkInterfaces: { lo: [] }, defaultRouteInterfaces: [] }), []);
+});
+
+test('resolveMdnsInterfaces groups addresses by owning interface with a default-route fallback', () => {
+  const interfaces = {
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    enp5s0: [{ address: '192.168.0.15', family: 'IPv4', internal: false }],
+    wlan0: [{ address: '192.168.5.9', family: 'IPv4', internal: false }],
+  };
+  assert.deepEqual(
+    resolveMdnsInterfaces(['192.168.0.15', '192.168.5.9', '192.168.0.15', '203.0.113.5'], interfaces),
+    [
+      { interface: 'enp5s0', localAddress: '192.168.0.15', addresses: ['192.168.0.15'] },
+      { interface: 'wlan0', localAddress: '192.168.5.9', addresses: ['192.168.5.9'] },
+      { interface: null, localAddress: '203.0.113.5', addresses: ['203.0.113.5'] },
+    ],
+  );
+  assert.deepEqual(resolveMdnsInterfaces([], interfaces), [{ interface: null, localAddress: null, addresses: [] }]);
+  // Link-local on a dual-address interface is never the multicast interface.
+  const dual = { enp5s0: [{ address: '169.254.1.2', family: 'IPv4', internal: false }, { address: '192.168.0.15', family: 'IPv4', internal: false }] };
+  assert.deepEqual(resolveMdnsInterfaces(['169.254.1.2', '192.168.0.15'], dual), [
+    { interface: 'enp5s0', localAddress: '192.168.0.15', addresses: ['169.254.1.2', '192.168.0.15'] },
+  ]);
 });
 
 test('announcement contains PTR, SRV, TXT and A records; goodbye uses TTL 0', () => {
@@ -189,9 +277,12 @@ class FakeSocket {
     this.handlers = new Map();
     this.sent = [];
     this.memberships = [];
+    this.multicastInterfaces = [];
     this.ttl = null;
     this.closed = false;
     this.boundPort = null;
+    this.sendError = null;
+    this.membershipError = null;
   }
 
   on(event, handler) {
@@ -209,12 +300,19 @@ class FakeSocket {
     callback();
   }
 
-  addMembership(address) {
-    this.memberships.push(address);
+  addMembership(address, multicastInterface) {
+    if (this.membershipError) throw this.membershipError;
+    this.memberships.push({ address, interface: multicastInterface });
   }
 
-  dropMembership(address) {
-    this.memberships = this.memberships.filter((entry) => entry !== address);
+  dropMembership(address, multicastInterface) {
+    this.memberships = this.memberships.filter(
+      (entry) => !(entry.address === address && entry.interface === multicastInterface),
+    );
+  }
+
+  setMulticastInterface(address) {
+    this.multicastInterfaces.push(address);
   }
 
   setMulticastTTL(ttl) {
@@ -222,6 +320,10 @@ class FakeSocket {
   }
 
   send(buffer, offset, length, port, address, callback) {
+    if (this.sendError) {
+      callback?.(this.sendError);
+      return;
+    }
     this.sent.push({ buffer: Buffer.from(buffer.subarray(offset, offset + length)), port, address });
     callback?.();
   }
@@ -231,33 +333,41 @@ class FakeSocket {
   }
 }
 
-test('advertiser announces, answers queries and says goodbye on close', () => {
+test('advertiser binds the LAN interface, announces, answers queries and says goodbye on close', () => {
   const socket = new FakeSocket();
   const warnings = [];
   const advertiser = startMdnsAdvertiser(config(), {
     createSocket: () => socket,
     logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+    networkInterfaces: FIXTURE_INTERFACES,
   });
   assert.equal(socket.boundPort, MDNS_PORT);
-  assert.deepEqual(socket.memberships, [MDNS_ADDRESS]);
+  assert.deepEqual(socket.memberships, [{ address: MDNS_ADDRESS, interface: '192.168.0.15' }]);
+  assert.deepEqual(socket.multicastInterfaces, ['192.168.0.15']);
   assert.equal(socket.ttl, 255);
+  assert.deepEqual(advertiser.bindings, [
+    { interface: 'enp5s0', address: '192.168.0.15', addresses: ['192.168.0.15'] },
+  ]);
   assert.equal(socket.sent.length, 1);
   assert.equal(socket.sent[0].port, MDNS_PORT);
   assert.equal(socket.sent[0].address, MDNS_ADDRESS);
   assert.equal(parseResponse(socket.sent[0].buffer).answers.length, 4);
 
-  // Multicast query from the mDNS port: reply to the multicast group.
-  socket.emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }), { port: MDNS_PORT, address: '192.168.0.9' });
+  // Multicast query from the mDNS port: reply to the multicast group with ID 0.
+  socket.emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12, id: 7 }), { port: MDNS_PORT, address: '192.168.0.9' });
   assert.equal(socket.sent.length, 2);
   assert.equal(socket.sent[1].port, MDNS_PORT);
   assert.equal(socket.sent[1].address, MDNS_ADDRESS);
-  assert.equal(parseResponse(socket.sent[1].buffer).answers[0].data, 'Desk DSH._agentlan._tcp.local');
+  const multicastReply = parseResponse(socket.sent[1].buffer);
+  assert.equal(multicastReply.header.id, 0);
+  assert.equal(multicastReply.answers[0].data, 'Desk DSH._agentlan._tcp.local');
 
-  // Legacy unicast query: reply directly to the querier.
-  socket.emit('message', encodeDnsQuery({ name: 'Desk DSH._agentlan._tcp.local', type: 33 }), { port: 40000, address: '192.168.0.9' });
+  // Legacy unicast query: reply directly to the querier, echoing the query ID.
+  socket.emit('message', encodeDnsQuery({ name: 'Desk DSH._agentlan._tcp.local', type: 33, id: 42 }), { port: 40000, address: '192.168.0.9' });
   assert.equal(socket.sent.length, 3);
   assert.equal(socket.sent[2].port, 40000);
   assert.equal(socket.sent[2].address, '192.168.0.9');
+  assert.equal(parseResponse(socket.sent[2].buffer).header.id, 42);
   assert.equal(parseResponse(socket.sent[2].buffer).answers[0].data.port, 3083);
 
   // Unrelated and malformed messages are ignored.
@@ -275,16 +385,164 @@ test('advertiser announces, answers queries and says goodbye on close', () => {
   assert.deepEqual(warnings, []);
 });
 
+test('advertiser keeps one socket per LAN interface and advertises only that interface address', () => {
+  const interfaces = {
+    enp5s0: [{ address: '192.168.0.15', family: 'IPv4', internal: false }],
+    wlan0: [{ address: '192.168.5.9', family: 'IPv4', internal: false }],
+    utun420: [{ address: '100.71.43.252', family: 'IPv4', internal: false }],
+  };
+  const made = [];
+  const warnings = [];
+  const advertiser = startMdnsAdvertiser(config({ addresses: ['192.168.0.15', '192.168.5.9'] }), {
+    createSocket: () => {
+      const socket = new FakeSocket();
+      made.push(socket);
+      return socket;
+    },
+    networkInterfaces: interfaces,
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+  });
+  assert.equal(made.length, 2);
+  assert.deepEqual(made[0].memberships, [{ address: MDNS_ADDRESS, interface: '192.168.0.15' }]);
+  assert.deepEqual(made[0].multicastInterfaces, ['192.168.0.15']);
+  assert.deepEqual(made[1].memberships, [{ address: MDNS_ADDRESS, interface: '192.168.5.9' }]);
+  assert.deepEqual(made[1].multicastInterfaces, ['192.168.5.9']);
+  assert.deepEqual(
+    advertiser.bindings.map((binding) => binding.interface),
+    ['enp5s0', 'wlan0'],
+  );
+
+  const aRecords = (buffer, section) =>
+    parseResponse(buffer)[section]
+      .filter((record) => record.type === 1)
+      .map((record) => record.data);
+  assert.deepEqual(aRecords(made[0].sent[0].buffer, 'answers'), ['192.168.0.15']);
+  assert.deepEqual(aRecords(made[1].sent[0].buffer, 'answers'), ['192.168.5.9']);
+
+  // A query arriving on the wlan0 socket is answered with the wlan0 A record.
+  made[1].emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }), { port: MDNS_PORT, address: '192.168.5.50' });
+  assert.deepEqual(aRecords(made[1].sent[1].buffer, 'additionals'), ['192.168.5.9']);
+
+  // One socket failing must not silence the other interface.
+  made[0].emit('error', Object.assign(new Error('bad interface'), { code: 'EADDRNOTAVAIL' }));
+  made[1].emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }), { port: MDNS_PORT, address: '192.168.5.50' });
+  assert.equal(made[1].sent.length, 3);
+  assert.ok(
+    warnings.some((entry) => entry.message === 'mDNS socket error' && entry.meta.interface === 'enp5s0'),
+  );
+
+  advertiser.close();
+  assert.equal(made[0].closed, true);
+  assert.equal(made[1].closed, true);
+  assert.equal(made[0].sent.length, 1, 'a failed socket gets no goodbye');
+  assert.equal(made[1].sent.length, 4);
+  assert.equal(parseResponse(made[1].sent[3].buffer).answers[0].ttl, 0);
+  assert.deepEqual(made[1].memberships, []);
+});
+
+test('parseDnsMessage exposes the QU bit and the advertiser unicasts QU replies', () => {
+  const qu = parseDnsMessage(encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12, unicastResponse: true }));
+  assert.equal(qu.questions[0].unicastResponse, true);
+  const qm = parseDnsMessage(encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }));
+  assert.equal(qm.questions[0].unicastResponse, false);
+
+  const socket = new FakeSocket();
+  const warnings = [];
+  const advertiser = startMdnsAdvertiser(config(), {
+    createSocket: () => socket,
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+    networkInterfaces: FIXTURE_INTERFACES,
+  });
+
+  // Android's NsdManager first query arrives from port 5353 with the QU bit set.
+  socket.emit(
+    'message',
+    encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12, id: 1, unicastResponse: true }),
+    { port: MDNS_PORT, address: '192.168.0.37' },
+  );
+  assert.equal(socket.sent.length, 2);
+  assert.equal(socket.sent[1].port, MDNS_PORT);
+  assert.equal(socket.sent[1].address, '192.168.0.37');
+  assert.equal(parseResponse(socket.sent[1].buffer).header.id, 1);
+  assert.equal(parseResponse(socket.sent[1].buffer).answers[0].data, 'Desk DSH._agentlan._tcp.local');
+
+  // The QM retry from the same source port is answered on the multicast group.
+  socket.emit(
+    'message',
+    encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12, id: 2 }),
+    { port: MDNS_PORT, address: '192.168.0.37' },
+  );
+  assert.equal(socket.sent.length, 3);
+  assert.equal(socket.sent[2].address, MDNS_ADDRESS);
+  assert.equal(parseResponse(socket.sent[2].buffer).header.id, 0);
+  assert.equal(warnings.length, 0);
+  advertiser.close();
+});
+
 test('advertiser survives socket errors', () => {
   const socket = new FakeSocket();
   const warnings = [];
-  startMdnsAdvertiser(config(), {
+  const advertiser = startMdnsAdvertiser(config(), {
     createSocket: () => socket,
     logger: { warn: (message, meta) => warnings.push({ message, meta, code: meta?.code }) },
+    networkInterfaces: FIXTURE_INTERFACES,
   });
   socket.emit('error', Object.assign(new Error('address in use'), { code: 'EADDRINUSE' }));
   assert.equal(socket.closed, true);
   assert.equal(warnings.length, 1);
   socket.emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }), { port: 5353, address: '192.168.0.2' });
   assert.equal(socket.sent.length, 1);
+  advertiser.close();
+  assert.equal(socket.sent.length, 1, 'closing an advertiser whose only socket failed sends no goodbye');
+});
+
+test('advertiser reports multicast send failures instead of swallowing them', () => {
+  const socket = new FakeSocket();
+  socket.sendError = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  const warnings = [];
+  const advertiser = startMdnsAdvertiser(config(), {
+    createSocket: () => socket,
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+    networkInterfaces: FIXTURE_INTERFACES,
+  });
+  assert.equal(socket.sent.length, 0);
+  socket.emit('message', encodeDnsQuery({ name: '_agentlan._tcp.local', type: 12 }), { port: MDNS_PORT, address: '192.168.0.9' });
+  assert.equal(warnings.length, 1, 'repeated send failures on one interface are logged once');
+  assert.equal(warnings[0].message, 'mDNS send failed');
+  assert.equal(warnings[0].meta.code, 'EPERM');
+  assert.equal(warnings[0].meta.interface, 'enp5s0');
+  assert.equal(warnings[0].meta.localAddress, '192.168.0.15');
+  advertiser.close();
+});
+
+test('advertiser logs a membership failure and still announces on the interface', () => {
+  const socket = new FakeSocket();
+  socket.membershipError = new Error('cannot join group');
+  const warnings = [];
+  const advertiser = startMdnsAdvertiser(config(), {
+    createSocket: () => socket,
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+    networkInterfaces: FIXTURE_INTERFACES,
+  });
+  assert.equal(socket.sent.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].message, 'mDNS membership failed');
+  assert.equal(warnings[0].meta.interface, 'enp5s0');
+  assert.equal(warnings[0].meta.address, '192.168.0.15');
+  advertiser.close();
+});
+
+test('advertiser uses the default multicast route only for addresses not on a local interface', () => {
+  const socket = new FakeSocket();
+  const warnings = [];
+  const advertiser = startMdnsAdvertiser(config({ addresses: ['203.0.113.5'] }), {
+    createSocket: () => socket,
+    logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+    networkInterfaces: FIXTURE_INTERFACES,
+  });
+  assert.deepEqual(socket.memberships, [{ address: MDNS_ADDRESS, interface: undefined }]);
+  assert.deepEqual(socket.multicastInterfaces, []);
+  assert.deepEqual(advertiser.bindings, [{ interface: null, address: null, addresses: ['203.0.113.5'] }]);
+  assert.equal(warnings.length, 0);
+  advertiser.close();
 });

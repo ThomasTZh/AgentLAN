@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,18 +67,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import dev.agentlan.mobile.R
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
 
 /** Callbacks for every chat-screen interaction; the container wires them to [ChatController]. */
 data class ChatActions(
@@ -106,11 +114,16 @@ data class ChatActions(
 
 /**
  * Pure chat screen rendering: a function of [ChatUiState] and [ChatActions].
- * It renders the normalized transcript (user bubbles, assistant Markdown,
- * collapsible thinking, tool cards, notices/errors), per-item copy/edit/retry
- * actions gated by capabilities, Pi delivery ticks (only when the host
- * advertises `deliveryTicks`), the composer with attachments and model/thinking
- * chips, offline/read-only banners, drafts and the approval waiting banner.
+ * It renders the normalized transcript in DSH style: the existing right-aligned
+ * user bubble, unlabelled assistant Markdown, one collapsible/unboxed Work
+ * details group per assistant turn (all thinking/tool items as secondary
+ * unboxed member rows; see [WorkDetailsBuilder] and [WorkDetailsView]) and the
+ * existing notice/error cards. Message and work-detail content actions are
+ * symbol-only with exact accessibility labels and follow the fully-shown /
+ * settled visibility rules; edit/retry/stop stay capability-gated. It also
+ * renders Pi delivery ticks (only when advertised), the composer with
+ * attachments and model/thinking chips, offline/read-only banners, drafts and
+ * the approval waiting banner.
  *
  * Long-press on message text uses Android's native selection through
  * [SelectionContainer]; there is no custom long-press context menu.
@@ -142,7 +155,11 @@ fun ChatContent(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("The host needs attention", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "The host needs attention",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Text(
                         connection.message,
                         style = MaterialTheme.typography.bodySmall,
@@ -173,7 +190,11 @@ fun ChatContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Offline · read-only", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Offline · read-only",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                         Text(
                             connection.reason,
                             style = MaterialTheme.typography.bodySmall,
@@ -209,7 +230,7 @@ fun ChatContent(
                     Text(
                         notice,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
@@ -331,10 +352,25 @@ private fun ChatTopBar(state: ChatUiState, actions: ChatActions) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("chat-title"),
             )
+            // Connection name is Subtle; the status role carries success
+            // (Connected), active (Connecting…), neutral (Offline) or error
+            // (PIN needed). Kept as one Text so the subtitle text is unchanged.
+            val extra = LocalAgentLanExtraColors.current
+            val statusColor = when (state.connection) {
+                is ChatConnectionUi.Online -> extra.success
+                is ChatConnectionUi.Connecting -> MaterialTheme.colorScheme.primary
+                is ChatConnectionUi.Offline -> MaterialTheme.colorScheme.onSurfaceVariant
+                is ChatConnectionUi.AuthProblem -> MaterialTheme.colorScheme.error
+            }
             Text(
-                "${state.connectionName} · $status",
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                        append(state.connectionName)
+                        append(" · ")
+                    }
+                    withStyle(SpanStyle(color = statusColor)) { append(status) }
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("chat-subtitle"),
@@ -360,13 +396,35 @@ private fun ChatTopBar(state: ChatUiState, actions: ChatActions) {
 
 @Composable
 private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
+    val layout = remember(state.items) { WorkDetailsBuilder.build(state.items) }
+    var workDetailsState by remember { mutableStateOf(WorkDetailsUiState()) }
+    // View-lifetime group/member overrides plus automatic collapse on terminal
+    // runs (On completion), prompt submissions (On next message) and mode changes.
+    LaunchedEffect(
+        layout,
+        state.workDetailsMode,
+        state.collapseTiming,
+        state.activeRun,
+        state.runOutcomes,
+        state.promptSubmitCount,
+    ) {
+        workDetailsState = WorkDetailsStateMachine.reduce(
+            state = workDetailsState,
+            layout = layout,
+            mode = state.workDetailsMode,
+            timing = state.collapseTiming,
+            activeRun = state.activeRun,
+            runOutcomes = state.runOutcomes,
+            promptSubmitCount = state.promptSubmitCount,
+        )
+    }
     val listState = rememberLazyListState()
-    val count = state.items.size
     val newestId = state.items.lastOrNull()?.id
-    // Jump (not animate) so a freshly loaded or deep-linked chat lands on the newest
-    // message even when the viewport changes or the frame clock resumes late.
-    LaunchedEffect(count, newestId) {
-        if (count > 0) listState.scrollToItem(count - 1)
+    // Jump (not animate) so a freshly loaded or deep-linked chat lands on the
+    // newest transcript entry. Keyed on the newest item only so expanding or
+    // collapsing a Work details group never jumps the transcript.
+    LaunchedEffect(newestId) {
+        if (layout.entries.isNotEmpty()) listState.scrollToItem(layout.entries.lastIndex)
     }
     if (state.items.isEmpty()) {
         Column(
@@ -404,8 +462,64 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(state.items, key = { it.id }) { item ->
-                TranscriptItemRow(item = item, state = state, actions = actions)
+            itemsIndexed(
+                items = layout.entries,
+                key = { _, entry ->
+                    when (entry) {
+                        is TranscriptEntry.Item -> entry.item.id
+                        is TranscriptEntry.WorkGroup -> "work-details-${entry.group.key}"
+                    }
+                },
+            ) { _, entry ->
+                when (entry) {
+                    is TranscriptEntry.Item -> TranscriptItemRow(
+                        item = entry.item,
+                        state = state,
+                        actions = actions,
+                    )
+
+                    is TranscriptEntry.WorkGroup -> {
+                        val group = entry.group
+                        val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
+                        val status = WorkDetailsBuilder.groupStatus(
+                            group = group,
+                            activeRun = state.activeRun,
+                            runOutcomes = state.runOutcomes,
+                            isCurrentTurn = isCurrentTurn,
+                        )
+                        val expanded = WorkDetailsStateMachine.isGroupExpanded(
+                            state = workDetailsState,
+                            key = group.key,
+                            status = status,
+                            mode = state.workDetailsMode,
+                        )
+                        WorkDetailsGroupRow(
+                            group = group,
+                            status = status,
+                            expanded = expanded,
+                            mode = state.workDetailsMode,
+                            uiState = workDetailsState,
+                            actions = actions,
+                            onToggleGroup = {
+                                workDetailsState = WorkDetailsStateMachine.toggleGroup(
+                                    state = workDetailsState,
+                                    key = group.key,
+                                    currentlyExpanded = expanded,
+                                    mode = state.workDetailsMode,
+                                )
+                            },
+                            onToggleMember = { groupKey, itemId, currentlyExpanded ->
+                                workDetailsState = WorkDetailsStateMachine.toggleMember(
+                                    state = workDetailsState,
+                                    groupKey = groupKey,
+                                    memberId = itemId,
+                                    currentlyExpanded = currentlyExpanded,
+                                    mode = state.workDetailsMode,
+                                )
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -414,8 +528,6 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
 @Composable
 private fun TranscriptItemRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
     when {
-        item.kind == "thinking" -> ThinkingRow(item = item, state = state, actions = actions)
-        item.kind == "tool" -> ToolRow(item = item, state = state, actions = actions)
         item.kind == "notice" || item.kind == "error" -> SystemRow(item = item, state = state, actions = actions)
         item.role == "user" -> UserRow(item = item, state = state, actions = actions)
         else -> AssistantRow(item = item, state = state, actions = actions)
@@ -424,6 +536,7 @@ private fun TranscriptItemRow(item: TranscriptItem, state: ChatUiState, actions:
 
 @Composable
 private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
+    val chatRoles = agentLanChatTextRoles()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -432,14 +545,14 @@ private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActio
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
+            color = chatRoles.userBubble,
             modifier = Modifier.widthIn(max = 340.dp),
         ) {
             SelectionContainer {
                 Text(
                     item.text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = chatRoles.userBubbleText,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
@@ -455,7 +568,7 @@ private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActio
         if (state.capabilities.deliveryTicks) {
             DeliveryTicks(delivery = effectiveDelivery(item, state.deliveries), itemId = item.id)
         }
-        MessageActionRow(item = item, state = state, actions = actions)
+        UserActionRow(item = item, state = state, actions = actions)
     }
 }
 
@@ -474,7 +587,7 @@ private fun DeliveryTicks(delivery: DeliveryState?, itemId: String) {
         else -> "!"
     }
     val color = when (label) {
-        "Read" -> MaterialTheme.colorScheme.primary
+        "Read" -> LocalAgentLanExtraColors.current.success
         "Sent" -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.error
     }
@@ -499,7 +612,11 @@ private fun AssistantRow(item: TranscriptItem, state: ChatUiState, actions: Chat
             .testTag("item-${item.id}"),
     ) {
         if (item.text.isNotBlank()) {
-            MarkdownView(text = item.text, onCopyCode = actions.onCopyCode)
+            MarkdownView(
+                text = item.text,
+                onCopyCode = actions.onCopyCode,
+                showCodeCopy = item.status != "streaming",
+            )
         } else if (item.status == "streaming") {
             Text("…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -510,115 +627,9 @@ private fun AssistantRow(item: TranscriptItem, state: ChatUiState, actions: Chat
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 2.dp),
             )
+        } else {
+            AssistantActionRow(item = item, state = state, actions = actions)
         }
-        MessageActionRow(item = item, state = state, actions = actions)
-    }
-}
-
-@Composable
-private fun ThinkingRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
-    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("item-${item.id}"),
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Thinking",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (item.status == "streaming") {
-                        Text("thinking…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    TextButton(
-                        onClick = { expanded = !expanded },
-                        modifier = Modifier.testTag("thinking-toggle-${item.id}"),
-                    ) { Text(if (expanded) "Hide thinking" else "Show thinking") }
-                }
-                if (expanded && item.text.isNotBlank()) {
-                    SelectionContainer {
-                        Text(
-                            item.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(end = 8.dp, bottom = 4.dp),
-                        )
-                    }
-                }
-            }
-        }
-        MessageActionRow(item = item, state = state, actions = actions)
-    }
-}
-
-@Composable
-private fun ToolRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
-    val tool = item.tool
-    val output = item.text.ifBlank { tool?.output.orEmpty() }
-    val status = tool?.status ?: item.status
-    val statusLabel = when (status) {
-        "running" -> "Running"
-        "completed" -> "Completed"
-        "error" -> "Error"
-        null -> null
-        else -> status
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("item-${item.id}"),
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Tool · ${tool?.name?.takeIf { it.isNotBlank() } ?: "tool"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (statusLabel != null) {
-                        Text(
-                            statusLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (status == "error") {
-                                MaterialTheme.colorScheme.error
-                            } else if (status == "running") {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                }
-                if (output.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    SelectionContainer {
-                        Text(
-                            output,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-        MessageActionRow(item = item, state = state, actions = actions)
     }
 }
 
@@ -660,47 +671,105 @@ private fun SystemRow(item: TranscriptItem, state: ChatUiState, actions: ChatAct
                 }
             }
         }
-        MessageActionRow(item = item, state = state, actions = actions)
+        if (item.text.isNotBlank()) {
+            Row(
+                modifier = Modifier.padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CopyIconButton(
+                    description = if (isError) "Copy error" else "Copy notice",
+                    tag = "copy-${item.id}",
+                    onClick = { actions.onCopyMessage(item) },
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun MessageActionRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
-    val isUserMessage = item.role == "user" && item.kind == "message"
-    val isAssistantMessage = item.role == "assistant" && item.kind == "message"
-    val showEdit = isUserMessage && state.capabilities.editMessage
-    val showRetry = isAssistantMessage && state.capabilities.retryMessage
+private fun UserActionRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
+    val hasText = item.text.isNotBlank()
+    val showEdit = hasText && state.capabilities.editMessage
+    if (!hasText) return
     val writeEnabled = state.canWrite && state.activeRun == null && !state.composer.sending
-    val extra = LocalAgentLanExtraColors.current
-    val actionColors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CopyIconButton(
+            description = "Copy message",
+            tag = "copy-${item.id}",
+            onClick = { actions.onCopyMessage(item) },
+        )
+        if (showEdit) {
+            MessageActionButton(
+                imageVector = Icons.Filled.Edit,
+                description = "Edit message",
+                tag = "edit-${item.id}",
+                enabled = writeEnabled,
+                onClick = { actions.onEdit(item) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantActionRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
+    // Settled assistant messages only; streaming rows have no symbols.
+    if (item.status == "streaming") return
+    val showCopy = item.text.isNotBlank()
+    val showRetry = state.capabilities.retryMessage
+    if (!showCopy && !showRetry) return
+    val writeEnabled = state.canWrite && state.activeRun == null && !state.composer.sending
     Row(
         modifier = Modifier.padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(
-            onClick = { actions.onCopyMessage(item) },
-            colors = actionColors,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            modifier = Modifier.testTag("copy-${item.id}"),
-        ) { Text("Copy", style = MaterialTheme.typography.labelSmall) }
-        if (showEdit) {
-            TextButton(
-                onClick = { actions.onEdit(item) },
-                enabled = writeEnabled,
-                colors = actionColors,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.testTag("edit-${item.id}"),
-            ) { Text("Edit", style = MaterialTheme.typography.labelSmall) }
+        if (showCopy) {
+            CopyIconButton(
+                description = "Copy response",
+                tag = "copy-${item.id}",
+                onClick = { actions.onCopyMessage(item) },
+            )
         }
         if (showRetry) {
-            TextButton(
-                onClick = { actions.onRetry(item) },
+            MessageActionButton(
+                imageVector = Icons.Filled.Refresh,
+                description = "Retry response",
+                tag = "retry-${item.id}",
                 enabled = writeEnabled,
-                colors = actionColors,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.testTag("retry-${item.id}"),
-            ) { Text("Retry", style = MaterialTheme.typography.labelSmall) }
+                onClick = { actions.onRetry(item) },
+            )
         }
+    }
+}
+
+@Composable
+private fun MessageActionButton(
+    imageVector: ImageVector,
+    description: String,
+    tag: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        colors = IconButtonDefaults.iconButtonColors(
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            disabledContentColor = extra.disabledText,
+        ),
+        modifier = Modifier.testTag(tag),
+    ) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = description,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 
@@ -721,7 +790,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                 if (state.showModelPicker) {
                     PickerChip(
                         label = "Model: ${state.currentModelLabel}",
-                        enabled = state.canWrite && !state.composer.sending,
+                        enabled = state.canWrite && !state.composer.sending && !state.running,
                         tag = "model-chip",
                         onClick = actions.onModelClick,
                     )
@@ -729,7 +798,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                 if (state.showThinkingPicker) {
                     PickerChip(
                         label = "Thinking: ${state.currentThinkingLabel}",
-                        enabled = state.canWrite && !state.composer.sending,
+                        enabled = state.canWrite && !state.composer.sending && !state.running,
                         tag = "thinking-chip",
                         onClick = actions.onThinkingClick,
                     )
@@ -863,22 +932,34 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                         disabledSupportingTextColor = extra.disabledText,
                     ),
                 )
-                if (state.running) {
-                    Button(
+                if (state.running && state.capabilities.stop) {
+                    // Symbol-only Stop: replaces Send exactly while a run is active
+                    // and the host advertises stop. While stopping it is disabled
+                    // and shows a 16dp Accent spinner with the same description.
+                    IconButton(
                         onClick = actions.onStop,
                         enabled = state.canStop,
-                        colors = ButtonDefaults.buttonColors(
-                            disabledContainerColor = extra.disabledContainer,
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary,
                             disabledContentColor = extra.disabledText,
                         ),
                         modifier = Modifier
-                            .padding(bottom = 4.dp)
-                            .testTag("stop-button"),
+                            .padding(bottom = 2.dp)
+                            .testTag("stop-button")
+                            .semantics { contentDescription = "Stop response" },
                     ) {
                         if (state.stopping) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         } else {
-                            Text("Stop")
+                            Icon(
+                                painter = painterResource(R.drawable.ic_stop),
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp),
+                            )
                         }
                     }
                 } else {
@@ -971,6 +1052,7 @@ private fun AttachmentChip(
                 Text(
                     attachment.name,
                     style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1008,7 +1090,10 @@ private fun AttachmentChip(
             IconButton(
                 onClick = onRemove,
                 enabled = enabledRemove,
-                colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
+                colors = IconButtonDefaults.iconButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    disabledContentColor = extra.disabledText,
+                ),
                 modifier = Modifier.testTag("remove-attachment-${attachment.localId}"),
             ) {
                 Icon(Icons.Filled.Close, contentDescription = "Remove ${attachment.name}")
@@ -1017,7 +1102,12 @@ private fun AttachmentChip(
     }
 }
 
-/** Model/thinking option list shown in the compact picker sheets. */
+/**
+ * Option list shown in the compact picker sheets (model/thinking and the
+ * Settings Work details / When to Collapse Work Details sheets). The caller
+ * chooses the option-tag prefix so Settings rows can use the spec tags
+ * `work-details-option-<id>` and `collapse-timing-option-<id>`.
+ */
 @Composable
 fun SelectionPickerContent(
     title: String,
@@ -1025,6 +1115,7 @@ fun SelectionPickerContent(
     selectedId: String?,
     enabled: Boolean,
     onSelect: (String) -> Unit,
+    optionTagPrefix: String = "picker-option",
 ) {
     Column(
         modifier = Modifier
@@ -1045,7 +1136,7 @@ fun SelectionPickerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = enabled) { onSelect(id) }
-                    .testTag("picker-option-$id")
+                    .testTag("$optionTagPrefix-$id")
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1054,6 +1145,7 @@ fun SelectionPickerContent(
                     onClick = { if (enabled) onSelect(id) },
                     enabled = enabled,
                     colors = RadioButtonDefaults.colors(
+                        unselectedColor = MaterialTheme.colorScheme.outline,
                         disabledSelectedColor = extra.disabledText,
                         disabledUnselectedColor = extra.disabledOutline,
                     ),

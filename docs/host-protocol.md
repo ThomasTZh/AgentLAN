@@ -65,6 +65,14 @@ A host advertises itself with a minimal multicast DNS responder:
 - **SRV:** target `<host-label>.local`, port = the host HTTP/WebSocket port.
 - **A records:** private IPv4 LAN addresses detected on the machine (or
   configured explicitly). Hosts SHOULD NOT advertise non-private addresses.
+  v1 does not advertise AAAA records.
+- **Interface selection:** announcements and query responses are sent on the
+  LAN interface that owns the advertised address, with the multicast group
+  joined and the outgoing multicast interface set on that interface. A host
+  with several LAN interfaces advertises only the addresses of the interface
+  each message goes out on. Relying on the OS default multicast route is not
+  enough: a VPN or overlay route can capture 224.0.0.251 and hide the host
+  from the LAN.
 - **TXT records** (all three keys are required):
   - `version=1` - protocol version
   - `harness=<harness id>` - for example `harness=dsh` or `harness=pi`
@@ -73,7 +81,12 @@ A host advertises itself with a minimal multicast DNS responder:
   on shutdown.
 - The responder answers PTR queries for `_agentlan._tcp.local` and SRV, TXT, A
   and ANY queries for its instance and target names. Legacy unicast queries
-  (source port other than 5353) are answered directly to the querier.
+  (source port other than 5353) are answered directly to the querier, and a
+  question with the QU (unicast-response) bit set is answered directly even
+  when the querier uses port 5353. Android's `NsdManager` sends its first
+  discovery query with QU set and retries with QM (multicast). Multicast
+  announcements and responses use DNS message ID 0; direct unicast replies
+  echo the query ID.
 
 Discovery only yields a host and port. A client MUST fetch `GET /agentlan/v1/info`
 to confirm the harness and display name before creating a connection; TXT
@@ -420,7 +433,26 @@ The first message on every WebSocket connection:
   "serverTime": 1800000000000,
   "capabilities": { "rename": true, "pin": true, "archive": true },
   "models": [
-    { "id": "deepseek-flash", "label": "DeepSeek Flash", "provider": "deepseek", "supportsVision": false, "supportsThinking": true }
+    {
+      "id": "deepseek-flash",
+      "label": "DeepSeek Flash",
+      "provider": "deepseek",
+      "supportsVision": false,
+      "supportsThinking": true,
+      "thinking": [
+        { "id": "low", "label": "Low" },
+        { "id": "high", "label": "High" }
+      ],
+      "defaultThinking": "low"
+    },
+    {
+      "id": "deepseek-chat",
+      "label": "DeepSeek Chat",
+      "provider": "deepseek",
+      "supportsVision": false,
+      "supportsThinking": false,
+      "thinking": []
+    }
   ],
   "thinking": [
     { "id": "low", "label": "Low" },
@@ -442,6 +474,26 @@ The first message on every WebSocket connection:
   thinking level has `id` and `label`. `defaultModel`/`defaultThinking` are
   optional. A session summary reports the current `model` and `thinking`.
   Catalogs are refreshed by reconnecting.
+- `models[].thinking` (optional, additive within protocol 1): the array of
+  `{ "id", "label" }` thinking levels valid for **that** model, in display
+  order. An empty array means the model has no levels. When the field is
+  absent, a client uses the legacy fallback: no levels when
+  `supportsThinking` is `false`, otherwise the top-level `thinking` catalog.
+- `models[].defaultThinking` (optional): the model's default level id. It MUST
+  be one of that model's `thinking` ids; an unknown value is ignored.
+- Top-level `thinking` remains the union catalog for old clients and is not
+  removed. Top-level `defaultThinking` remains the host default model's level.
+  Old clients ignore the per-model additions and keep using the union; hosts
+  still reject a level that is not valid for the session's model, so an old
+  client can receive `bad-request` and must not treat that as support for the
+  invalid pair.
+- The model catalog may contain a model with `thinking: []`; clients hide the
+  thinking affordance for that model even when the top-level union is
+  non-empty.
+- A session summary's `model`/`thinking` pair is always valid: when `thinking`
+  is present and `model` is known, `thinking` is one of that model's `thinking`
+  ids. Hosts normalize pairs on `session.setModel`, `sessions.create` and every
+  summary they return.
 - The app gates every UI affordance on capability flags, never on the harness
   name.
 
@@ -455,7 +507,7 @@ The first message on every WebSocket connection:
 | `create` | `sessions.create` supported | DSH and Pi `true` |
 | `browse` | `workspace.browse` supported | DSH and Pi `true` |
 | `modelPicker` | `session.setModel` supported and `models` non-empty | DSH and Pi `true` |
-| `thinkingPicker` | `session.setThinking` supported and `thinking` non-empty | DSH and Pi `true` |
+| `thinkingPicker` | `session.setThinking` supported and top-level `thinking` non-empty | DSH and Pi `true`; a model's own `thinking` list may still be empty, in which case the Thinking control is hidden for that model |
 | `images` | Image uploads and image prompt attachments | DSH and Pi `true` |
 | `files` | General file uploads | DSH and Pi `true` |
 | `editMessage` | `session.prompt` with `editOf` | Only where the host can honor edits (v1: DSH helper `false`, Pi `false`) |
@@ -535,6 +587,11 @@ available when its handler exists):
 - `pinned`, `archived`, `running` default to `false`; `pendingInteractions` is
   the number of pending interactions (0 when none). `preview`, `model`,
   `thinking` are optional.
+- **Valid pair invariant:** when `thinking` is present and `model` is known,
+  `thinking` MUST be one of that model's `thinking` ids from the latest
+  `hello`. When the model has no levels, hosts omit `thinking`. Hosts
+  normalize the pair on `session.setModel`, `sessions.create` and in every
+  summary they return, so a summary never advertises an invalid pair.
 
 ### 8.3 Attachment
 
@@ -697,9 +754,17 @@ not exist. Unknown extra params are ignored.
 - Always creates a new chat in a chosen workspace. There is no implicit
   default workspace in v1: the app asks for a workspace before creating a
   chat.
-- Result: `{ "session": SessionSummary }`.
+- Selection: `model` defaults to the host default model. When `thinking` is
+  supplied it MUST be one of the chosen model's `thinking` ids (otherwise
+  `bad-request`). When `thinking` is omitted and the chosen model has levels,
+  hosts use that model's `defaultThinking` if valid, otherwise its first
+  level. A model with no levels (`thinking: []`) has no `thinking` in the
+  returned summary.
+- Result: `{ "session": SessionSummary }`; the returned session already has
+  the normalized model/thinking pair.
 - Errors: `workspace-invalid` (outside roots / not a folder), `not-found`
-  (folder missing), `bad-request` (unknown model/thinking id), `not-supported`.
+  (folder missing), `bad-request` (unknown model id or a thinking level not
+  valid for the chosen model), `not-supported`.
 
 ### 9.4 `sessions.open`
 
@@ -802,14 +867,25 @@ not exist. Unknown extra params are ignored.
 ### 9.11 `session.setModel`
 
 - Params: `sessionId`, `model` (id from `hello.models`).
-- Result: `{ "session": SessionSummary }` with the updated `model`.
+- Result: `{ "session": SessionSummary }` with the updated `model` and a
+  normalized `thinking`. Hosts MUST normalize in this order: keep the current
+  level if it is valid for the new model; otherwise use the new model's
+  `defaultThinking` if valid; otherwise the first level in the new model's
+  `thinking` list; otherwise omit `thinking` (the new model has no levels).
+  The returned summary MUST already reflect the normalized level.
 - Errors: `not-found`, `bad-request` (unknown model id), `not-supported`.
 
 ### 9.12 `session.setThinking`
 
-- Params: `sessionId`, `thinking` (id from `hello.thinking`).
+- Params: `sessionId`, `thinking` (id from the session's current model's
+  `thinking` list in `hello.models`; a top-level union level that is not valid
+  for that model is rejected).
 - Result: `{ "session": SessionSummary }` with the updated `thinking`.
-- Errors: `not-found`, `bad-request`, `not-supported`.
+- Errors: `not-found`, `bad-request` (unknown level, or a level not valid for
+  the session's current model), `not-supported`. DSH keeps the messages
+  `Unknown thinking level: <id>` for an unknown id and
+  `Unknown thinking level for this model: <id>` for a level valid elsewhere
+  but not for the current model.
 
 ### 9.13 `workspace.list`
 

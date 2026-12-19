@@ -152,7 +152,26 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(typeof hello.serverTime, 'number');
   assert.deepEqual(hello.capabilities, info.body.capabilities);
   assert.ok(Array.isArray(hello.models) && hello.models.length >= 2);
+  for (const model of hello.models) {
+    assert.equal(typeof model.id, 'string');
+    assert.equal(typeof model.label, 'string');
+    assert.ok(Array.isArray(model.thinking), 'each Pi model carries its per-model thinking list');
+    for (const level of model.thinking) {
+      assert.equal(typeof level.id, 'string');
+      assert.equal(typeof level.label, 'string');
+    }
+    assert.equal(model.supportsThinking, model.thinking.length > 0);
+    if (model.defaultThinking !== undefined) {
+      assert.ok(model.thinking.some((level) => level.id === model.defaultThinking));
+    }
+  }
+  assert.ok(hello.models.some((model) => model.thinking.length === 0), 'models without reasoning get []');
   assert.ok(Array.isArray(hello.thinking) && hello.thinking.length >= 2);
+  assert.deepEqual(
+    [...new Set(hello.models.flatMap((model) => model.thinking.map((level) => level.id)))].sort(),
+    hello.thinking.map((level) => level.id).sort(),
+    'top-level thinking stays the union of model levels',
+  );
   assert.equal(hello.defaultModel, 'stub/stub-model');
   assert.ok(hello.models.some((model) => model.id === hello.defaultModel));
   assert.equal(hello.defaultThinking, 'low');
@@ -556,11 +575,23 @@ test('Pi: sessions.search covers derived titles and message content; rename, del
   assert.deepEqual((await client.request('sessions.list', { filter: 'archived' })).sessions, []);
   assert.deepEqual((await client.request('sessions.list', { filter: 'pinned' })).sessions, []);
 
-  // Model and thinking pickers are live capabilities on Pi.
+  // Model and thinking pickers are live capabilities on Pi; levels are per model.
   const models = client.hello.models.map((model) => model.id);
   assert.ok(models.includes('stub/stub-fast'));
+  const reasoningModel = client.hello.models.find((model) => model.id === 'stub/stub-model');
+  const noLevelsModel = client.hello.models.find((model) => model.id === 'stub/stub-fast');
+  assert.ok(reasoningModel.thinking.length > 0);
+  assert.deepEqual(noLevelsModel.thinking, []);
   const modelSet = await client.request('session.setModel', { sessionId: first.id, model: 'stub/stub-fast' });
   assert.equal(modelSet.session.model, 'stub/stub-fast');
+  assert.equal(modelSet.session.thinking, undefined);
+  assertErrorReply(
+    await client.sendCommand('session.setThinking', { sessionId: first.id, thinking: 'high' }),
+    'bad-request',
+  );
+  const back = await client.request('session.setModel', { sessionId: first.id, model: 'stub/stub-model' });
+  assert.equal(back.session.model, 'stub/stub-model');
+  assert.equal(back.session.thinking, reasoningModel.defaultThinking ?? reasoningModel.thinking[0].id);
   const thinkingSet = await client.request('session.setThinking', { sessionId: first.id, thinking: 'high' });
   assert.equal(thinkingSet.session.thinking, 'high');
   assertErrorReply(await client.sendCommand('session.setModel', { sessionId: first.id, model: 'nope' }), 'bad-request');

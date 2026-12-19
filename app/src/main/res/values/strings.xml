@@ -15,4 +15,5 @@
     <!-- Ongoing alert service notification -->
     <string name="alert_service_title">AgentLAN alerts</string>
     <string name="alert_service_connecting">Connecting to hosts…</string>
+    <string name="alert_service_stop">Stop AgentLAN</string>
 </resources>

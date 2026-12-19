@@ -438,6 +438,7 @@ private fun QuestionsAnswer(
                     Text(
                         question.prompt.ifBlank { "Question" },
                         style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (question.kind == "confirm" || question.kind == "choice") {
                         val options = questionOptions(question)
@@ -464,12 +465,17 @@ private fun QuestionsAnswer(
                                     onClick = { if (enabled) selections[question.id] = option.id },
                                     enabled = enabled,
                                     colors = RadioButtonDefaults.colors(
+                                        unselectedColor = MaterialTheme.colorScheme.outline,
                                         disabledSelectedColor = extra.disabledText,
                                         disabledUnselectedColor = extra.disabledOutline,
                                     ),
                                 )
                                 Column {
-                                    Text(option.label.ifBlank { option.id }, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        option.label.ifBlank { option.id },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                     option.description?.takeIf { it.isNotBlank() }?.let {
                                         Text(
                                             it,

@@ -23,7 +23,13 @@ Defaults: port `7691`, bind `0.0.0.0`, harness `pi`, PIN file
 mode `0600`), Pi session store `~/.pi/agent/sessions` (or
 `PI_CODING_AGENT_SESSION_DIR`), workspace roots `[home]`, idle child stop after
 5 minutes, mDNS enabled (`_agentlan._tcp` with TXT `version=1`, `harness=pi`,
-`name=<display name>`).
+`name=<display name>`). The shared advertiser announces the detected private
+LAN IPv4 address on the interface that owns it, so a Tailscale/WireGuard
+overlay default route does not hide the Pi host from the phone. Pass
+`mdns: { addresses: [...] }` through `PiHost` options to override detection;
+`--no-mdns` disables advertising. If discovery fails, run
+`node hosts/shared/scripts/mdns-diag.mjs --probe`; typing the address/port/PIN
+or scanning the QR code still works without mDNS.
 
 The startup banner prints the PIN, the LAN pairing URI
 (`agentlan://pair?v=1&host=...&port=7691&pin=<six digits>&harness=pi&name=...`)
@@ -256,10 +262,16 @@ Pi advertises: `rename`, `delete`, `search`, `create`, `browse`, `modelPicker`,
 `thinkingPicker`, `images`, `files`, `stop`, `interactions`, `alerts`,
 `deliveryTicks`, `liveFollow` = `true`; `pin`, `archive`, `editMessage`,
 `retryMessage` = `false`. `modelPicker`/`thinkingPicker` require a non-empty
-catalog (probe or explicit options). Disabled commands fail before validation
-with the documented `Not supported yet: ...` messages (`pinning chats`,
-`archiving chats`, `editing messages`, `retrying messages`, `model selection`,
-`thinking selection`).
+catalog (probe or explicit options). Pi exposes one global thinking level list
+from `get_available_thinking_levels`; every model with `supportsThinking: true`
+advertises that list (plus the host `defaultThinking` when valid) and models
+without reasoning advertise `thinking: []`. Top-level `thinking` is the union
+for old clients. `session.setThinking` validates against the current model's
+list, and `session.setModel`/`sessions.create` normalize invalid levels in the
+documented order (live children receive the normalized level). Disabled
+commands fail before validation with the documented `Not supported yet: ...`
+messages (`pinning chats`, `archiving chats`, `editing messages`, `retrying
+messages`, `model selection`, `thinking selection`).
 
 ### Security
 
@@ -316,7 +328,9 @@ starts with a stub Pi and never sends a prompt).
   appears in the list once persisted, and the host starts its own child when it
   is prompted/resumed.
 - The model/thinking catalog is read at host start; reconnect (new `hello`) to
-  refresh.
+  refresh. Pi reports a thinking level list for the probed model rather than
+  per-model level lists, so all reasoning models share that list and Pi itself
+  clamps any level it does not support for a model.
 - The installed desktop entry embeds this checkout's absolute path (generated
   by `launcher/install.sh`); rerun the installer after moving the repository.
   No machine-specific absolute paths are stored in the repository itself.

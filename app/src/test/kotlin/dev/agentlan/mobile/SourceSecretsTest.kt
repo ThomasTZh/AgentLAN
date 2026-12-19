@@ -1,22 +1,28 @@
 package dev.agentlan.mobile
 
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * Static guard for the "no plaintext secrets in logs" acceptance rule. The app
- * currently performs no logging or printing at all: the PIN and session cookie
- * only travel through AgentLanHttp/AgentLanSocket and live in memory, and the
- * PIN is sealed by PinVault before it touches storage. If a future change needs
- * diagnostics, add an explicit redacting logger and update this guard rather
- * than printing requests, headers, bodies or secrets.
+ * Static guard for the "no plaintext secrets in logs" acceptance rule.
+ *
+ * The app has exactly one sanitized logging sink: DiscoveryDiagnostics.kt
+ * records fixed discovery event tokens, numeric NSD error codes and small
+ * counts; host/service names, IP addresses, ports, PINs and cookies are never
+ * parameters of its API. Every other main source must stay free of logging and
+ * printing, and this guard asserts that the diagnostics API takes no
+ * free-form strings.
  */
 class SourceSecretsTest {
 
     private val forbidden = Regex(
         """\b(Log\.[vdiwe]|println\(|printStackTrace\(|System\.out|HttpLoggingInterceptor)""",
     )
+
+    private val allowedDiagnosticsFile = "DiscoveryDiagnostics.kt"
 
     private fun mainSources(): List<File> {
         val candidates = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
@@ -35,6 +41,8 @@ class SourceSecretsTest {
     fun mainSourcesDoNotLogOrPrintSecrets() {
         val hits = mutableListOf<String>()
         for (file in mainSources()) {
+            // The single sanitized discovery diagnostics sink is checked below.
+            if (file.name == allowedDiagnosticsFile) continue
             file.readLines().forEachIndexed { index, line ->
                 val trimmed = line.trim()
                 if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return@forEachIndexed
@@ -48,6 +56,25 @@ class SourceSecretsTest {
                 hits.joinToString("\n"),
             hits.isEmpty(),
         )
+    }
+
+    @Test
+    fun discoveryDiagnosticsIsTheOnlySanitizedLoggingSink() {
+        val diagnostics = mainSources().firstOrNull { it.name == allowedDiagnosticsFile }
+        assertNotNull("explicit discovery diagnostics logger must exist", diagnostics)
+        val source = diagnostics!!.readText()
+        assertTrue("diagnostics must log only its formatted sanitized line", source.contains("Log.i(TAG, line)"))
+        assertTrue("diagnostics events must be fixed tokens", source.contains("enum class DiscoveryEvent"))
+        val recordSignature = Regex("""fun record\(([^)]*)\)""").find(source)?.groupValues?.get(1) ?: ""
+        assertTrue("record() signature must be found", recordSignature.isNotEmpty())
+        assertFalse(
+            "record() must not accept free-form strings: $recordSignature",
+            recordSignature.contains("String"),
+        )
+        assertFalse("no other Android logging level is allowed", Regex("""Log\.[vdwe]\(""").containsMatchIn(source))
+        assertFalse(source.contains("println("))
+        assertFalse(source.contains("printStackTrace("))
+        assertFalse(source.contains("System.out"))
     }
 
     @Test

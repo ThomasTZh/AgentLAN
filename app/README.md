@@ -7,19 +7,30 @@ kotlinx.serialization, with no local language model.
 ## What it does
 
 - Flat list of named LAN connections; add by Wi-Fi discovery (mDNS), typed LAN
-  address and six-digit PIN, or a pairing QR (scan or gallery image). The app
-  fetches `/agentlan/v1/info` to detect DSH or Pi and gates every optional
-  action on the host's capabilities.
+  address and six-digit PIN, or a pairing QR (scan or gallery image). On
+  Android 13+ the first connect-screen use shows the nearby-device rationale
+  before the `NEARBY_WIFI_DEVICES` system dialog (`neverForLocation`; no
+  location); deny/permanent-deny banners, Settings status/actions and
+  auto-discovery follow the v1.1 permission flow, while manual entry and QR
+  never need the permission. The app fetches `/agentlan/v1/info` to detect DSH
+  or Pi and gates every optional action on the host's capabilities.
 - Chat list with search, capability-gated Rename / Pin / Archive / Delete,
   offline cache and per-chat drafts.
-- Native chat: Markdown assistant prose, collapsible thinking, tool cards,
-  system notices/errors, Copy / Edit / Retry where advertised, code-block copy
-  and Android text selection on long press. Pi delivery ticks appear only when
-  the host advertises `deliveryTicks`.
+- Native chat: right-aligned user bubble in the neutral `primaryContainer`,
+  unlabelled Success Markdown assistant prose, one collapsible no-box
+  `Work details` group per assistant turn (thinking and tool rows only inside
+  an expanded group), system notices/errors, symbol-only message actions
+  (Copy message/response, Copy code, Copy thought process/tool output, Copy
+  notice/error, Edit message / Retry response only where advertised, composer
+  Stop response) with settled/expanded visibility gating, and Android text
+  selection on long press. Pi delivery ticks appear only when the host
+  advertises `deliveryTicks`.
 - Composer with gallery/camera/file attachments (only when `images` / `files`
-  are advertised), percent upload progress and retry/remove, model and thinking
-  pickers, Stop replacing Send while a run is active, and Send disabled while
-  offline or while uploads are pending/failed.
+  are advertised), percent upload progress and retry/remove, model and
+  per-model thinking pickers (the Thinking sheet lists only the selected
+  model's levels; no-level models hide the chip; invalid levels resolve to the
+  model default/first), the Stop symbol replacing Send while a run is active,
+  and Send disabled while offline or while uploads are pending/failed.
 - Blocking approval and question sheets (confirm, choice, text, editor,
   question batches), first accepted answer wins, offline waiting banner.
 - One foreground service (`AlertService`, `connectedDevice`) watches every
@@ -29,22 +40,36 @@ kotlinx.serialization, with no local language model.
   event kind and a single-line preview capped at 120 characters, and never
   contain PINs, cookies, tokens or full transcripts. The service only sends
   `alerts.watch`; nothing is auto-sent. Tapping a notification opens the exact
-  chat and orders the pending interaction sheet first.
-- Settings: theme (System/Light/Dark), notification explanation and shortcuts,
-  per-connection alert switches (default on; a saved PIN is required),
-  alert-service summary and battery-optimization shortcut.
-- Theme: dark uses a pure black `#000000` page with mint `#c8e3ce` text and
-  accent; light uses the `#c8e3ce` page with near-black `#0e1f14` text and deep
-  green `#0b5d3b` actions. Every Material 3 colour role is defined explicitly,
-  so no baseline palette colour leaks through cards, sheets, dialogs or fields;
-  text tokens meet WCAG AA and primary text reaches AAA. Full specification:
-  [docs/theme.md](../docs/theme.md).
-- Launcher icon: an original, locally generated monochrome lazy-robot glyph,
-  wired as an adaptive icon: the dark-surface default (mint `#57c896` glyph on
-  `#0b1a14`) with a white-alpha monochrome layer for Android 13+ themed icons.
-  A light-surface alternative (`#082a1c` on `#e8eee9`) is kept in
-  `assets/icon/monochrome/light/` but not wired; Android does not switch app
-  icons with the system theme. See
+  chat and orders the pending interaction sheet first. The ongoing
+  "AgentLAN alerts" notification has a `Stop AgentLAN` action; Recents swipe
+  and both Stop entries (Settings > Background and the notification) fully stop
+  the service, watchers and all AgentLAN notifications, while Back/Home keep
+  them running; reopening restarts alerts and keeps saved data.
+- Settings (order): Appearance (theme), Chat display (`Work details`:
+  Compact/Standard/Detailed/Verbose, default Detailed; `When to Collapse Work
+  Details`: On completion/On next message, default On completion), Notifications
+  (explanation and shortcuts), Nearby devices (permission status and actions),
+  Alerts (per-connection switches, default on; a saved PIN is required), the
+  Background section (status, supporting texts, `Stop AgentLAN`), the alert
+  service summary and the battery-optimization shortcut. Both chat-display
+  settings are device-local JSON and are never sent to the host.
+- Theme: the exact v1.1 dual-mode palette: light page `#FFFFFF` with near-white
+  surfaces (`#F8F9FA`, `#F1F3F4`), Body `#202124`, Accent `#1967D2`, Success
+  `#188038`, Subtle `#3C4043`, neutral bubble `#E8EAED`; dark page `#000000`
+  with `#121214`/`#1E1F22` surfaces, Body `#E8EAED`, Accent `#8AB4F8`, Success
+  `#81C995`, Subtle `#BDC1C6`, neutral bubble `#2A2B2E`; Muted `#80868B` and
+  the five exact code token colours. Every Material 3 colour role is defined
+  explicitly, so no baseline palette colour leaks through cards, sheets,
+  dialogs or fields; Body reaches AAA, the other text tokens meet AA except
+  the documented light Muted line-number/comment value. Full specification:
+  [docs/v1.1-interaction-spec.md](../docs/v1.1-interaction-spec.md) (v1.0
+  record: [docs/theme.md](../docs/theme.md)).
+- Launcher icon (unchanged from v1.0): an original, locally generated
+  monochrome lazy-robot glyph, wired as an adaptive icon: the dark-surface
+  default (mint `#57c896` glyph on `#0b1a14`) with a white-alpha monochrome
+  layer for Android 13+ themed icons. A light-surface alternative (`#082a1c` on
+  `#e8eee9`) is kept in `assets/icon/monochrome/light/` but not wired; Android
+  does not switch app icons with the system theme. See
   [assets/icon/README.md](../assets/icon/README.md).
 
 The complete user-facing description is in the root [README](../README.md) and
@@ -62,10 +87,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Outputs: `app/build/outputs/apk/debug/app-debug.apk` and
 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`. The app
-version is 1.0 (`versionCode` 2). `:app:assembleRelease` builds the signed
+version is 1.1 (`versionCode` 3). `:app:assembleRelease` builds the signed
 release variant when the four `AGENTLAN_RELEASE_*` signing variables are set
 (see [docs/install.md](../docs/install.md#release-build)); without them the
-release APK is unsigned. The published v1.0 asset is `AgentLAN-v1.0.apk`.
+release APK is unsigned. The published v1.1 asset is `AgentLAN-v1.1.apk`
+(32,282,326 bytes; SHA-256
+`fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`); the v1.0
+asset is `AgentLAN-v1.0.apk` on the v1.0 release.
 Requirements: JDK 17, Android SDK platform 37 (`compileSdk = 37`), build-tools
 36.0.0; Gradle 9.6.0 is fetched by the included wrapper. The launcher host and
 Android version details are in [docs/install.md](../docs/install.md); test

@@ -78,4 +78,129 @@ class SettingsStoreTest {
         assertEquals(listOf("settings.json"), temp.root.list()!!.toList())
         assertEquals(1, SettingsCodec.decode(raw)!!.version)
     }
+
+    @Test
+    fun nearbyPermissionFlagsDefaultFalseAndPersistAlongsideTheTheme() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        val initial = store.ensureLoaded()
+        assertFalse(initial.nearbyPermissionPromptSeen)
+        assertFalse(initial.nearbyPermissionRequested)
+        // Defaults are not written to the file.
+        assertFalse(file.exists())
+
+        store.setNearbyPermissionPromptSeen(true)
+        val promptSeen = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertTrue(promptSeen.nearbyPermissionPromptSeen)
+        assertFalse(promptSeen.nearbyPermissionRequested)
+
+        store.setNearbyPermissionRequested(true)
+        val both = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertTrue(both.nearbyPermissionPromptSeen)
+        assertTrue(both.nearbyPermissionRequested)
+
+        store.setThemeMode(ThemeMode.DARK)
+        val reloaded = SettingsStore(file).apply { ensureLoaded() }
+        assertEquals(ThemeMode.DARK, reloaded.state.value.themeMode)
+        assertTrue(reloaded.state.value.nearbyPermissionPromptSeen)
+        assertTrue(reloaded.state.value.nearbyPermissionRequested)
+
+        val raw = file.readText()
+        assertTrue(raw.contains("\"nearbyPermissionPromptSeen\":true"))
+        assertTrue(raw.contains("\"nearbyPermissionRequested\":true"))
+        assertEquals(1, SettingsCodec.decode(raw)!!.version)
+    }
+
+    @Test
+    fun workDetailsDefaultsAreDetailedAndOnCompletion() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        val initial = store.ensureLoaded()
+        assertEquals(WorkDetailsMode.DETAILED, initial.workDetails)
+        assertEquals(CollapseTiming.ON_COMPLETION, initial.collapseTiming)
+        // Defaults are not written to the file.
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun workDetailsAndCollapseTimingPersistAlongsideThemeAndNearbyFlags() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        store.setThemeMode(ThemeMode.DARK)
+        store.setNearbyPermissionPromptSeen(true)
+
+        store.setWorkDetails(WorkDetailsMode.VERBOSE)
+        assertTrue(file.readText().contains("\"workDetails\":\"verbose\""))
+        store.setCollapseTiming(CollapseTiming.ON_NEXT_MESSAGE)
+        val raw = file.readText()
+        assertTrue(raw.contains("\"collapseTiming\":\"next-input\""))
+        assertTrue(raw.contains("\"themeMode\":\"dark\""))
+        assertTrue(raw.contains("\"nearbyPermissionPromptSeen\":true"))
+
+        val reloaded = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertEquals(ThemeMode.DARK, reloaded.themeMode)
+        assertEquals(WorkDetailsMode.VERBOSE, reloaded.workDetails)
+        assertEquals(CollapseTiming.ON_NEXT_MESSAGE, reloaded.collapseTiming)
+        assertTrue(reloaded.nearbyPermissionPromptSeen)
+    }
+
+    @Test
+    fun allWorkDetailsModesAndCollapseTimingsRoundTrip() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        for (mode in WorkDetailsMode.entries) {
+            store.setWorkDetails(mode)
+            assertEquals(mode, SettingsStore(file).apply { ensureLoaded() }.state.value.workDetails)
+            val raw = file.readText()
+            when (mode) {
+                WorkDetailsMode.DETAILED -> {
+                    // Default omitted from the JSON but decodes back to DETAILED.
+                    assertFalse(raw.contains("\"workDetails\""))
+                    assertEquals(WorkDetailsMode.DETAILED, SettingsCodec.decode(raw)!!.workDetails)
+                }
+                else -> assertTrue("${mode.wire} should be stored", raw.contains("\"workDetails\":\"${mode.wire}\""))
+            }
+        }
+        for (timing in CollapseTiming.entries) {
+            store.setCollapseTiming(timing)
+            assertEquals(timing, SettingsStore(file).apply { ensureLoaded() }.state.value.collapseTiming)
+            val raw = file.readText()
+            when (timing) {
+                CollapseTiming.ON_COMPLETION -> {
+                    assertFalse(raw.contains("\"collapseTiming\""))
+                    assertEquals(CollapseTiming.ON_COMPLETION, SettingsCodec.decode(raw)!!.collapseTiming)
+                }
+                else -> assertTrue("${timing.wire} should be stored", raw.contains("\"collapseTiming\":\"${timing.wire}\""))
+            }
+        }
+    }
+
+    @Test
+    fun unknownOrMissingWorkDetailsFieldsFallBackWithoutLosingOtherSettings() {
+        val unknown = SettingsCodec.decode(
+            """{"version":1,"themeMode":"dark","nearbyPermissionPromptSeen":true,"workDetails":"bogus","collapseTiming":"later"}""",
+        )!!
+        assertEquals(ThemeMode.DARK, unknown.themeMode)
+        assertTrue(unknown.nearbyPermissionPromptSeen)
+        assertEquals(WorkDetailsMode.DETAILED, unknown.workDetails)
+        assertEquals(CollapseTiming.ON_COMPLETION, unknown.collapseTiming)
+
+        val nulls = SettingsCodec.decode(
+            """{"version":1,"themeMode":"light","workDetails":null,"collapseTiming":null,"nearbyPermissionRequested":true}""",
+        )!!
+        assertEquals(ThemeMode.LIGHT, nulls.themeMode)
+        assertTrue(nulls.nearbyPermissionRequested)
+        assertEquals(WorkDetailsMode.DETAILED, nulls.workDetails)
+        assertEquals(CollapseTiming.ON_COMPLETION, nulls.collapseTiming)
+
+        val old = SettingsCodec.decode("""{"version":1,"themeMode":"dark"}""")!!
+        assertEquals(ThemeMode.DARK, old.themeMode)
+        assertEquals(WorkDetailsMode.DETAILED, old.workDetails)
+        assertEquals(CollapseTiming.ON_COMPLETION, old.collapseTiming)
+
+        val wrongType = SettingsCodec.decode("""{"themeMode":"dark","workDetails":7,"collapseTiming":false}""")!!
+        assertEquals(ThemeMode.DARK, wrongType.themeMode)
+        assertEquals(WorkDetailsMode.DETAILED, wrongType.workDetails)
+        assertEquals(CollapseTiming.ON_COMPLETION, wrongType.collapseTiming)
+    }
 }

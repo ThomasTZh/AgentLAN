@@ -10,6 +10,7 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import dev.agentlan.mobile.AgentLanApp
 import dev.agentlan.mobile.R
+import dev.agentlan.mobile.TaskCloser
 import dev.agentlan.mobile.alerts.AlertHub
 import dev.agentlan.mobile.alerts.AlertOp
 import dev.agentlan.mobile.alerts.AlertSettings
@@ -24,7 +25,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The single AgentLAN foreground service. It watches every saved connection
@@ -35,6 +35,14 @@ import java.util.concurrent.ConcurrentHashMap
  * It never sends chat commands: nothing is auto-sent from a notification;
  * answering happens in the chat's approval sheet after the notification opens
  * the exact chat. When no eligible connection remains it stops itself.
+ *
+ * Swiping AgentLAN away from Recents ([onTaskRemoved]) and the explicit Stop
+ * AgentLAN action ([ACTION_STOP], from the notification action or the settings
+ * screen) both run the complete stop in [BackgroundShutdown]: alert watchers
+ * stop first, pending alerts and the foreground notification are withdrawn,
+ * the in-app chat connection ends, the service stops itself and (for the
+ * explicit action) the activity task closes. Nothing restarts until the app is
+ * opened again, which restores the saved settings.
  */
 class AlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -43,18 +51,39 @@ class AlertService : Service() {
     private var hub: AlertHub? = null
     private var runnerJob: Job? = null
     private var foregroundStarted = false
-    private val postedOwners = ConcurrentHashMap<Int, String>()
     private var eligibleIds: Set<String> = emptySet()
+
+    /** True once a complete stop (or destruction) has begun; late alert ops are ignored. */
+    @Volatile
+    private var stopping = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         AlertNotifications.ensureChannels(this)
-        startForegroundCompat(AlertNotifications.foregroundNotification(this, getString(R.string.alert_service_connecting)))
+        // Foreground promotion happens in onStartCommand so a stop-only intent
+        // that starts this service never flashes the ongoing notification.
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopEverything(StopTrigger.STOP_ACTION)
+            return START_NOT_STICKY
+        }
+        // A user stop is in effect until the app is opened again: never restart
+        // foreground alerts or watchers from a stale start command. Promote and
+        // immediately end the service so a startForegroundService() obligation
+        // is still satisfied if one ever arrives while stopped.
+        if ((application as AgentLanApp).graph.backgroundStopped) {
+            startForegroundCompat(AlertNotifications.foregroundNotification(this, getString(R.string.alert_service_connecting)))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            AlertNotifications.cancelForeground(this)
+            foregroundStarted = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        AlertNotifications.allowForeground()
         startForegroundCompat(AlertNotifications.foregroundNotification(this, getString(R.string.alert_service_connecting)))
         if (intent?.action == ACTION_RESYNC) {
             hub?.restart()
@@ -63,7 +92,22 @@ class AlertService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!TaskCloser.shouldStopOnTaskRemoved()) {
+            // Back from the root screen is ordinary leaving: the alert service,
+            // its watchers, the ongoing notification and the in-app connection
+            // keep running, exactly as when the user presses Home.
+            super.onTaskRemoved(rootIntent)
+            return
+        }
+        // The task card was removed (Recents swipe): stop every background part
+        // and stay stopped until AgentLAN is opened again.
+        stopEverything(StopTrigger.RECENTS_SWIPE)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        stopping = true
         runnerJob = null
         val graph = (application as AgentLanApp).graph
         val stillEligible = AlertSettings.shouldRunService(graph.connectionStore.state.value.connections)
@@ -71,10 +115,56 @@ class AlertService : Service() {
         hub = null
         scope.cancel()
         if (!stillEligible) {
-            cancelAllNotifications()
+            AlertNotifications.cancelAllPending(this)
             eligibleIds = emptySet()
         }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        AlertNotifications.cancelForeground(this)
+        foregroundStarted = false
         super.onDestroy()
+    }
+
+    /**
+     * Runs the complete background stop once. Both the Recents swipe and the
+     * explicit Stop AgentLAN action execute the same [BackgroundShutdown]
+     * sequence; only the explicit action additionally closes the activity task.
+     */
+    private fun stopEverything(trigger: StopTrigger) {
+        if (stopping) return
+        stopping = true
+        val graph = (application as AgentLanApp).graph
+        BackgroundShutdown(object : BackgroundStopHooks {
+            override fun stopAlertWatchers() {
+                runnerJob?.cancel()
+                runnerJob = null
+                hub?.stop()
+                hub = null
+                scope.cancel()
+                eligibleIds = emptySet()
+            }
+
+            override fun cancelPendingAlerts() {
+                AlertNotifications.cancelAllPending(this@AlertService)
+            }
+
+            override fun removeForegroundNotification() {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                AlertNotifications.cancelForeground(this@AlertService)
+                foregroundStarted = false
+            }
+
+            override fun stopActiveConnection() {
+                graph.stopLocalRuntime()
+            }
+
+            override fun closeTask() {
+                TaskCloser.finishTask(this@AlertService)
+            }
+
+            override fun stopService() {
+                stopSelf()
+            }
+        }).stop(trigger)
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -108,8 +198,9 @@ class AlertService : Service() {
                     // Withdraw notifications of connections whose alerts were turned off or that were removed.
                     cancelNotificationsFor(removedIds)
                     if (eligible.isEmpty()) {
-                        cancelAllNotifications()
+                        AlertNotifications.cancelAllPending(this@AlertService)
                         stopForeground(STOP_FOREGROUND_REMOVE)
+                        AlertNotifications.cancelForeground(this@AlertService)
                         foregroundStarted = false
                         stopSelf()
                         return@collectLatest
@@ -121,12 +212,12 @@ class AlertService : Service() {
                         onOps = { op -> applyOp(op) },
                     )
                     hub = newHub
+                    newHub.start()
                     val statusJob = launch {
                         newHub.status.collect { status ->
                             AlertNotifications.updateForeground(this@AlertService, status.summary)
                         }
                     }
-                    newHub.start()
                     try {
                         awaitCancellation()
                     } finally {
@@ -139,32 +230,24 @@ class AlertService : Service() {
     }
 
     private fun applyOp(op: AlertOp) {
+        // A late event from a watcher that was stopped mid-flight must not
+        // re-post a notification after the complete stop withdrew them.
+        if (stopping) return
         when (op) {
             is AlertOp.Post -> {
-                postedOwners[op.notification.notificationId] = op.notification.connectionId
-                AlertNotifications.post(this, op.notification)
+                val posted = AlertNotifications.post(this, op.notification)
+                // If the stop began while the post was in flight, withdraw it
+                // again so no pending alert survives the complete stop.
+                if (posted && stopping) AlertNotifications.cancel(this, op.notification.notificationId)
             }
 
-            is AlertOp.Cancel -> {
-                postedOwners.remove(op.notificationId)
-                AlertNotifications.cancel(this, op.notificationId)
-            }
+            is AlertOp.Cancel -> AlertNotifications.cancel(this, op.notificationId)
         }
     }
 
     private fun cancelNotificationsFor(connectionIds: Set<String>) {
         if (connectionIds.isEmpty()) return
-        val ids = postedOwners.entries.filter { it.value in connectionIds }.map { it.key }
-        for (id in ids) {
-            postedOwners.remove(id)
-            AlertNotifications.cancel(this, id)
-        }
-    }
-
-    private fun cancelAllNotifications() {
-        val ids = postedOwners.keys.toList()
-        postedOwners.clear()
-        for (id in ids) AlertNotifications.cancel(this, id)
+        AlertNotifications.cancelForConnections(this, connectionIds)
     }
 
     private fun signature(connections: List<SavedConnection>): String = connections.joinToString("|") {
@@ -174,6 +257,9 @@ class AlertService : Service() {
     companion object {
         const val ACTION_START = "dev.agentlan.mobile.action.ALERT_START"
         const val ACTION_RESYNC = "dev.agentlan.mobile.action.ALERT_RESYNC"
+
+        /** Explicit Stop AgentLAN: runs the same complete stop as the Recents swipe. */
+        const val ACTION_STOP = "dev.agentlan.mobile.action.ALERT_STOP"
     }
 }
 
@@ -190,5 +276,19 @@ object AlertServiceController {
     fun stop(context: Context) {
         val app = context.applicationContext
         runCatching { app.stopService(Intent(app, AlertService::class.java)) }
+    }
+
+    /**
+     * Delivers the explicit Stop AgentLAN command to [AlertService]. Starting
+     * the service with the stop action (instead of calling stopService) lets
+     * the service run the complete stop synchronously, including withdrawing
+     * pending alerts and closing the task, and also handles the case where the
+     * service was not running. Returns false when the command could not be
+     * delivered so the caller can stop the same work directly.
+     */
+    fun requestStop(context: Context): Boolean {
+        val app = context.applicationContext
+        val intent = Intent(app, AlertService::class.java).apply { action = AlertService.ACTION_STOP }
+        return runCatching { app.startService(intent) != null }.getOrDefault(false)
     }
 }

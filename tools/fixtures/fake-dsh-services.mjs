@@ -37,14 +37,18 @@ const MODEL_CATALOG = Object.freeze({
           id: 'deepseek-flash',
           name: 'DeepSeek Flash',
           reasoning: {
-            efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+            efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
             defaultEffort: 'low',
           },
         },
         {
           id: 'deepseek-pro',
           name: 'DeepSeek Pro',
-          reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' },
+          reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+        },
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
         },
       ],
     },

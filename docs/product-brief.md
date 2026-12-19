@@ -1,11 +1,15 @@
 # AgentLAN Product Brief (settled v1)
 
 Status: **settled**. This brief records the product decisions that AgentLAN v1
-implements. The wire mechanics are defined by
-[`docs/host-protocol.md`](host-protocol.md); this brief describes what the
-product is and how it must behave for the user. If a detail here and the
-protocol document ever disagree on transport or message mechanics, the protocol
-document governs; on user-visible behavior this brief governs.
+implements, followed by the settled **v1.1 additions** in section 18. The wire
+mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
+describes what the product is and how it must behave for the user. If a detail
+here and the protocol document ever disagree on transport or message mechanics,
+the protocol document governs; on user-visible behavior this brief governs. For
+the v1.1 colour palette, chat presentation, nearby-device permission flow,
+background shutdown and per-model thinking, the
+[v1.1 interaction specification](v1.1-interaction-spec.md) is the detailed
+source of truth and supersedes sections 7, 8, 11 and 13 where they differ.
 
 ---
 
@@ -104,6 +108,17 @@ Pi.
      private LAN address, fetches `/info`, detects the harness, then logs in.
   3. **QR scan** where a host offers it (DSH loopback pairing page, Pi desktop
      page); the QR carries the pairing URI from the protocol document.
+- **Nearby-device permission (v1.1):** on Android 13+ the first time the
+  connect screen is active, an in-app rationale explains the
+  `NEARBY_WIFI_DEVICES` permission (`neverForLocation`; no location is used,
+  requested or tracked) before the system dialog. `Not now` launches no request
+  and keeps manual entry and QR available; a denial shows an inline banner with
+  `Allow nearby devices`; a permanent denial shows `Open settings`; Settings has
+  a Nearby devices section with the status and actions. Android 10-12 needs no
+  nearby permission and auto-starts discovery. Discovery auto-starts while the
+  connect screen is active and the permission is granted, cancels when the
+  screen leaves, and never blocks manual address/PIN or QR pairing. A discovered
+  host prefills the manual PIN sheet with host and port.
 - The app auto-detects DSH/Pi from `/info`; the user never picks a harness
   type manually.
 - Connection management: edit name/address/port/PIN, remove a connection, and
@@ -149,8 +164,21 @@ Pi.
 The chat is a native, minimal chat UI rendering the normalized transcript from
 the protocol:
 
-- User messages as bubbles; assistant prose as Markdown; collapsible thinking
-  blocks; tool cards with streamed output; notices and errors as system items.
+- **User messages** keep the existing right-aligned bubble (Body text on the
+  neutral `primaryContainer`); **assistant prose** is unlabelled Markdown in
+  Success (headings, lists, quotes, code blocks with syntax colours and line
+  numbers, inline code, bold, italic and links); **work details** follow DSH:
+  all thinking/tool items of one assistant turn are grouped under exactly one
+  collapsible `Work details` group with a status-only header (`Running`,
+  `Completed`, `Failed`, `Stopped`) and no boxes, and member rows appear only
+  inside an expanded group. Notices and errors are system items.
+- **Two chat-display settings** (device-local JSON, global across chats,
+  defaults Detailed + On completion): `Work details` (Compact, Standard,
+  Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
+  next message). Detailed/Standard/Compact control briefs and tool
+  Arguments/Output; Verbose starts all groups and rows expanded and its header
+  does not toggle. The group is the primary auto-collapse unit; collapsing it
+  hides and resets its member rows.
 - Streaming items update live as `assistant`, `thinking` and `tool` events
   arrive. History is the host's shared desktop history; opening a chat loads
   the transcript snapshot and subscribes to live events. Multiple devices
@@ -161,11 +189,19 @@ the protocol:
 
 ### Message actions
 
-- A compact **action row sits under each message**: copy is always available;
-  **edit** and **retry** appear only when the host advertises `editMessage` /
-  `retryMessage` (and the message is of the matching kind: edit a user message,
-  retry an assistant message).
-- Fenced **code blocks** have their own copy action.
+- A compact **action row sits under each message** and is **symbol-only**: no
+  visible text labels, exact accessibility descriptions. `Copy message` is
+  under each user bubble and `Copy response` under each settled assistant
+  message; **edit** and **retry** (`Edit message` / `Retry response`) appear
+  only when the host advertises `editMessage` / `retryMessage` (and the message
+  is of the matching kind: edit a user message, retry an assistant message).
+  `Copy thought process` and `Copy tool output` appear only on an expanded
+  settled member row; `Copy notice` / `Copy error` appear on system items.
+  Actions never appear on a collapsed `Work details` group, a collapsed member
+  row or streaming content.
+- Fenced **code blocks** have their own symbol-only `Copy code` action in the
+  block header; the composer Stop symbol (`Stop response`) replaces Send while
+  a run is active.
 - **Long-press** uses Android's native text selection on selected text; there
   is no custom long-press context menu replacing text selection.
 
@@ -179,7 +215,12 @@ the protocol:
 - A compact **model and thinking picker** sits near the composer, powered by the
   catalog from `hello`; it is shown only when the host advertises
   `modelPicker` / `thinkingPicker`, and the selection is stored on the session
-  with `session.setModel` / `session.setThinking`.
+  with `session.setModel` / `session.setThinking`. From v1.1 the thinking
+  picker lists only the levels valid for the selected model (the additive
+  per-model `thinking` / `defaultThinking` fields, with the top-level catalog
+  as the legacy fallback), resolves an invalid level to the model default or
+  first level, hides the chip for a model with no levels, and never displays or
+  sends an invalid level.
 - **Send** sends the prompt. While the assistant is working, **Stop** replaces
   Send; the user stops before sending anything else. There is no message
   queueing or steering. Send returns once the run is stopped or finished.
@@ -221,7 +262,13 @@ the protocol:
 - The picker shows folder names and paths, allows going up/down, and cannot
   leave the allowed roots.
 - Model and thinking choices come from the connection's catalog and are set on
-  the session; the picker sits compactly near the composer in the chat.
+  the session; the picker sits compactly near the composer in the chat. From
+  v1.1, each model entry in `hello` may carry its own ordered `thinking` levels
+  (an explicit empty list means no levels) and an optional `defaultThinking`;
+  hosts validate and normalize the pair on `session.setThinking`,
+  `session.setModel` and `sessions.create`. The app filters the picker to the
+  selected model's levels and falls back safely on older hosts or rejected
+  changes.
 
 ---
 
@@ -282,6 +329,15 @@ the protocol:
   explanation, and a battery-optimization shortcut is offered when needed.
 - Nothing is auto-sent from a notification. Answering an interaction happens in
   the sheet, not as a chat prompt.
+- **Full background stop (v1.1):** removing AgentLAN from Android's Recents
+  screen, or the explicit `Stop AgentLAN` action in Settings > Background or on
+  the ongoing notification, stops the alert service and every watcher, withdraws
+  all AgentLAN notifications, closes the in-app connection and marks background
+  alerts stopped until AgentLAN is opened again. Back from the root and Home do
+  **not** stop alerts. Reopening restores the chat list and restarts alerts for
+  eligible connections; saved connections, PINs, drafts, cache and settings
+  survive. Settings shows `Background alerts are running for N connections.`
+  with the Stop button, or `Background alerts are off.` without it.
 
 ---
 
@@ -304,21 +360,33 @@ the protocol:
   Light, Dark) in settings. All Material 3 colour roles are defined explicitly
   in both modes, so no baseline palette colour appears in cards, sheets,
   dialogs, menus or text fields.
-- **Dark theme:** pure black `#000000` page with mint `#c8e3ce` primary text
-  and accent (15.33:1); secondary text `#b7d4c1`; green-tinted surfaces
-  `#0b100d` and `#141c17`; filled actions use near-black `#00210f` on mint.
-- **Light theme:** page background `#c8e3ce` with near-black `#0e1f14` text
-  and a deep green `#0b5d3b` accent; cards `#f2f9f3` and chips/code `#dcede0`.
-- Text tokens meet WCAG AA in both modes, and primary text reaches AAA; the
-  full token table and contrast matrix are in [theme.md](theme.md).
+- **v1.1 exact dual-mode palette** (the detailed token tables, role mapping and
+  contrast matrix are in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
+  section 2): **Light** uses page `#FFFFFF` with near-white surfaces `#F8F9FA`
+  and `#F1F3F4`, Body `#202124`, Accent `#1967D2`, Success `#188038`, Error
+  `#C5221F`, Subtle `#3C4043`, Muted `#80868B` and a neutral user bubble
+  `#E8EAED`; **Dark** uses a pure black `#000000` page with neutral surfaces
+  `#121214` and `#1E1F22`, Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`,
+  Error `#F28B82`, Subtle `#BDC1C6`, Muted `#80868B` and a neutral user bubble
+  `#2A2B2E`. Assistant prose uses Success; the user bubble is Body on the
+  neutral `primaryContainer` (13.36:1 light / 11.75:1 dark); fenced code uses
+  `codeBackground` with the exact keyword/string/function/variable/punctuation
+  colours. Body reaches AAA in both modes; all other text tokens meet AA except
+  the user-fixed light Muted `#80868B` (3.68:1 on white, used only for code
+  line numbers/comments), and `outline` is a non-text boundary.
+- **v1.0 record:** the v1.0 green theme used the `#c8e3ce` page in light mode
+  with `#0e1f14` text and deep green `#0b5d3b` actions, and a pure black dark
+  page with mint `#c8e3ce` text; its token record is kept in
+  [theme.md](theme.md) and is superseded by the v1.1 palette above.
 - Neutral **AgentLAN** identity: name, icon and assets contain no DSH or Pi
   branding, no whale-girl icon and no copied app identity. The launcher icon is
   an original, locally generated monochrome lazy-robot glyph, packaged as an
   adaptive icon whose default is the dark-surface variant (mint `#57c896` on
   `#0b1a14`) with a themed monochrome layer; the light-surface alternative is
   kept in `assets/icon/` but is not wired because Android does not switch app
-  icons with the system theme. The chat surface is minimal and content-first,
-  with accessible contrast and touch targets.
+  icons with the system theme. The icon and its assets are unchanged in v1.1.
+  The chat surface is minimal and content-first, with accessible contrast and
+  touch targets.
 
 ---
 
@@ -393,16 +461,83 @@ the protocol:
 | Rename / delete | Rename on both DSH and Pi; Delete only where the host advertises it (Pi yes in v1; hidden for DSH, whose helper offers archive, not permanent delete). Each connection offers the chat actions its host advertises through capabilities. |
 | Pin / archive | Only where supported: DSH yes, Pi no |
 | New chat | Always asks for a workspace; can browse computer folders |
-| Model / thinking | Compact picker near the composer, from host catalog, capability-gated |
+| Model / thinking | Compact picker near the composer, from host catalog, capability-gated; v1.1: per-model thinking levels with fallback and a hidden chip for no-level models |
 | Attachments | Images (gallery/camera) and files on both; Pi general files go into the chosen workspace |
 | While working | Stop replaces Send; no queue/steer; no voice |
-| Message actions | Copy under every message; edit/retry only where supported; code-block copy; long-press = Android text selection |
+| Message actions | v1.1: symbol-only with accessibility labels; Copy message/response, Copy code, Copy thought/tool/notice/error, Edit message/Retry response only where supported, composer Stop response; no actions on collapsed groups, collapsed member rows or streaming content; code-block copy; long-press = Android text selection |
+| Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled Success assistant Markdown; one collapsible no-box `Work details` group per assistant turn; two chat-display settings (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion) |
+| Nearby devices (v1.1) | Android 13+: in-app rationale then system NEARBY_WIFI_DEVICES dialog (`neverForLocation`), deny/permanent-deny banners, Settings status/actions, auto-discovery on connect, discovered host prefills the manual PIN sheet; manual and QR never need the permission |
+| Background stop (v1.1) | Recents swipe or explicit `Stop AgentLAN` (Settings > Background and ongoing notification) fully stops the service, watchers and all AgentLAN notifications; Back/Home do not; reopening restores alerts; persisted data survives |
 | Pi ticks | Sent at engine/prefill start; Read at prefill end and thinking/tool/answering start; neither while the model loads into memory |
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
-| Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready |
+| Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; dark pure black `#000000` + mint `#c8e3ce`; light `#c8e3ce` + deep green `#0b5d3b`; all Material 3 roles defined; text at WCAG AA, primary at AAA |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
 | Deliverables | Android app, shared host package, DSH host, Pi host + launcher, verification fixtures, docs, adding-harness guide, third-party attribution, clean publication tree |
+
+---
+
+## 18. v1.1 additions (settled)
+
+v1.1 changes the user-visible behaviour below. The exact values, copy, states
+and acceptance checks are in the
+[v1.1 interaction specification](v1.1-interaction-spec.md); this section records
+the settled product decisions.
+
+- **Exact dual-mode palette.** Light mode moves to a white page `#FFFFFF` with
+  neutral near-white surfaces (`#F8F9FA`, `#F1F3F4`); dark mode keeps the pure
+  black `#000000` page with neutral surfaces (`#121214`, `#1E1F22`). Body
+  `#202124`/`#E8EAED`, Accent `#1967D2`/`#8AB4F8`, Success `#188038`/`#81C995`,
+  Error `#C5221F`/`#F28B82`, Subtle `#3C4043`/`#BDC1C6`, Muted `#80868B` in
+  both modes, and the five exact code token colours replace the v1.0 green
+  tokens. Assistant prose uses Success; the user bubble stays right-aligned on
+  the neutral `primaryContainer` with Body text. The monochrome launcher icon
+  is unchanged.
+- **DSH-style chat and Work details.** User messages keep the right-aligned
+  bubble; assistant prose is unlabelled Success Markdown. All thinking/tool
+  items of one assistant turn are grouped under exactly one collapsible
+  `Work details` group with a status-only header, no boxes, and member rows that
+  exist only inside an expanded group. `Work details` defaults to **Detailed**
+  and `When to Collapse Work Details` defaults to **On completion**; both are
+  device-local settings under Settings > Chat display. The group is the primary
+  auto-collapse unit; On next message collapses the previous group when the
+  next prompt is sent; Verbose does not auto-collapse and its header does not
+  toggle.
+- **Symbol-only chat actions.** Copy, code copy, thought/tool copy, notice/error
+  copy, edit, retry and the composer stop are symbol-only buttons with exact
+  accessibility labels and no visible text, shown only when their content is
+  fully shown/settled and never on a collapsed group or row or streaming
+  content.
+- **First-run nearby-device permission and auto-discovery.** Android 13+ shows a
+  rationale before the `NEARBY_WIFI_DEVICES` system request
+  (`neverForLocation`; no location access), handles deny and permanent deny with
+  inline banners and Settings recovery, auto-starts discovery while the connect
+  screen is active, and keeps manual address/PIN and QR pairing fully available
+  in every permission state. Tapping a discovered host prefills the manual PIN
+  sheet. Android 10-12 needs no nearby permission. Hosts advertise on the
+  private LAN interfaces and exclude overlay/CGNAT routes.
+- **Full background shutdown.** Removing AgentLAN from Recents, or the explicit
+  `Stop AgentLAN` action (Settings > Background and the ongoing notification),
+  stops the alert service, watchers/reconnects and all AgentLAN notifications
+  and keeps background work stopped until the app is opened again. Back from
+  the root and Home do not stop alerts. Reopening restores the chat list and
+  alerts; saved connections, PINs, drafts, cache and settings are untouched.
+- **Model-specific thinking levels.** `hello.models[]` gains optional
+  `thinking` (ordered `{id,label}` list; `[]` means none) and
+  `defaultThinking`; the top-level catalog remains for older clients. Hosts
+  validate `session.setThinking` and normalize `session.setModel` /
+  `sessions.create` to a valid pair. The app lists only the current model's
+  levels, falls back keep/default/first/none, hides the Thinking chip for a
+  model with no levels and never displays or sends an invalid level.
+- **Version and release.** The app is version 1.1 (`versionCode` 3); the public
+  release adds `AgentLAN-v1.1.apk` with a SHA-256 checksum on the existing
+  repository, signed with the same release key as v1.0 so it installs as an
+  update. The v1.0 release, artifacts and history are preserved.
+- **Verification limitation recorded for v1.1.** The daily phone was
+  unavailable; all device checks ran on the ASUS Android 15 testing phone with
+  fake DSH/Pi hosts and no local models. Items not covered live are listed in
+  the root README and [testing.md](testing.md) section 5.1; automated tests
+  cover them.

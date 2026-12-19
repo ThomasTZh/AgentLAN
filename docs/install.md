@@ -2,7 +2,9 @@
 
 This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
-the Android app, how to pair a phone, and how to stop and uninstall each part.
+the Android app, how to pair a phone (including the v1.1 first-run
+nearby-device permission), and how to stop and uninstall each part. The app
+version described here is **1.1** (`versionCode` 3).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -10,16 +12,16 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1:
+What was used to develop and verify v1 and v1.1:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments | Testing phone (Android 15 / API 35) when device verification is recorded |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
-| Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it) | Private LAN |
+| Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
 
 The examples use a bash-compatible shell. The hosts use POSIX file modes for
 PIN and upload files (`0600`/`0700`), so Linux, macOS and other POSIX-like
@@ -358,7 +360,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.0`, versionCode 2,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.1`, versionCode 3,
 minSdk 29, targetSdk 36).
 
 ### Install and uninstall
@@ -385,9 +387,11 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.0** (`versionCode` 2). A tagged release publishes a
-signed APK as a GitHub Release asset named `AgentLAN-v1.0.apk` with an
-`AgentLAN-v1.0.apk.sha256` checksum file. Build it from source with:
+The app version is **1.1** (`versionCode` 3). The v1.1 GitHub Release publishes
+a signed APK named `AgentLAN-v1.1.apk` with an `AgentLAN-v1.1.apk.sha256`
+checksum file; the v1.0 release and its `AgentLAN-v1.0.apk` asset remain
+available and unchanged. Both releases are signed with the same release key, so
+v1.1 installs as an update over v1.0. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -413,14 +417,43 @@ zipalign -c -v 4 app/build/outputs/apk/release/app-release.apk
 ```
 
 The debug APK is the artifact exercised by the automated suites; the release
-APK is built from the same source and signed with the release key. The app
-icon is the monochrome lazy-robot adaptive icon: the dark-surface variant
-(mint `#57c896` glyph on `#0b1a14`) is wired into the app, with the
-white-alpha themed-icon layer for Android 13+. The light-surface alternative
-(`#082a1c` on `#e8eee9`) is kept in `assets/icon/monochrome/light/` and is not
-wired, because Android does not switch app icons with the system theme. The
-theme tokens are in [theme.md](theme.md) and the launcher icon provenance is in
+APK is built from the same source and signed with the release key. The v1.1
+release disables the Play-only SDK dependency metadata block
+(`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
+clean builds of the same source produce the same release APK (32,282,326 bytes;
+SHA-256 `fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`).
+The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
+the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
+app, with the white-alpha themed-icon layer for Android 13+. The light-surface
+alternative (`#082a1c` on `#e8eee9`) is kept in
+`assets/icon/monochrome/light/` and is not wired, because Android does not
+switch app icons with the system theme. The v1.1 theme palette is specified in
+[v1.1-interaction-spec.md](v1.1-interaction-spec.md) section 2 (v1.0 is
+[theme.md](theme.md)) and the launcher icon provenance is in
 [assets/icon/README.md](../assets/icon/README.md).
+
+### v1.1 app behaviour
+
+- **Palette:** light page `#FFFFFF` with neutral near-white surfaces; dark page
+  `#000000`; exact Body/Accent/Success/Error/Subtle/Muted and code tokens; the
+  user bubble is neutral `primaryContainer`; assistant prose is unlabelled
+  Success Markdown. Full values: [v1.1-interaction-spec.md](v1.1-interaction-spec.md).
+- **Chat display:** Settings > Chat display has `Work details` (Compact,
+  Standard, Detailed, Verbose; default Detailed) and `When to Collapse Work
+  Details` (On completion, On next message; default On completion). Each
+  assistant turn's thinking/tool items are one collapsible, box-less
+  `Work details` group; member rows appear only inside an expanded group.
+  Chat actions are symbol-only with accessibility labels and appear only on
+  fully shown, settled content.
+- **Model-specific thinking:** the composer Thinking chip lists only the
+  levels valid for the selected model; a model with no levels hides the chip;
+  an invalid session level resolves to the model's default or first valid
+  level. Legacy hosts without per-model fields use the top-level catalog.
+- **Background stop:** swiping AgentLAN from Recents, or `Stop AgentLAN` in
+  Settings > Background or the ongoing notification, fully stops background
+  alerts and withdraws all AgentLAN notifications; Back and Home do not stop
+  them. Reopening restarts alerts. Saved connections, PINs, drafts, cache and
+  settings are kept.
 
 ### First run and pairing
 
@@ -428,24 +461,74 @@ theme tokens are in [theme.md](theme.md) and the launcher icon provenance is in
    screen opens; otherwise the chat list of the last-used connection opens.
 2. Start the host (DSH or Pi) on the computer and note the address and
    six-digit PIN from its console or loopback pairing page.
-3. On the same Wi-Fi, add the connection:
-   - **Wi-Fi discovery:** choose the discovered host; the app fetches
-     `/agentlan/v1/info` to detect `dsh` or `pi` and the display name.
+3. On Android 13+, the first time the connect screen is active, the app shows
+   the in-app **Allow nearby devices** rationale before the system permission
+   dialog. The permission is `NEARBY_WIFI_DEVICES` with `neverForLocation`; no
+   location permission is requested and AgentLAN does not track location.
+   - `Allow` launches the system dialog. If granted, discovery starts and
+     results appear under **Found on this network**.
+   - `Not now` closes the rationale without launching a request; manual entry
+     and QR stay active. Tapping `Find hosts on Wi-Fi` launches the system
+     dialog directly.
+   - A denial shows the inline banner "Nearby devices permission is off. Allow
+     it to find hosts automatically." with `Allow nearby devices`. A permanent
+     denial shows "Nearby devices permission is off. Turn it on in Android
+     settings to find hosts automatically." with `Open settings`.
+   - Settings > **Nearby devices** shows `Nearby devices permission is
+     allowed.` / `Nearby devices permission is off.` (or the no-permission
+     message on Android 10-12) with the same actions. Returning to the connect
+     screen after a grant auto-starts discovery; a revoked permission shows the
+     banner and stops auto-discovery.
+   - Android 10-12 needs no nearby permission and auto-starts discovery while
+     the connect screen is active.
+4. On the same Wi-Fi, add the connection:
+   - **Wi-Fi discovery:** with the permission granted (or not needed), tap a
+     host under **Found on this network**; the app fetches `/agentlan/v1/info`
+     to detect `dsh` or `pi` and the display name and prefills the manual PIN
+     sheet with that host and port. Results are deduplicated by endpoint and
+     update as services resolve or are lost.
    - **Address and PIN:** type the LAN address and port (`3083` for DSH, `7691`
      for Pi) and the PIN. The app rejects public and overlay addresses before
      any request. Pi users enter port 7691 explicitly if it is not the default
-     shown by the host.
+     shown by the host. This path needs no nearby permission and no multicast.
    - **Pairing QR:** scan the Pi desktop page's inline QR, or a QR made from
      the `agentlan://pair?...` URI that both pairing pages show (the DSH
      pairing page shows the URI and QR fields without drawing a QR bitmap). The
      app validates the URI and applies its LAN address policy before creating
      the connection.
-4. The PIN is sealed in Android Keystore-backed storage. The session cookie is
+5. The PIN is sealed in Android Keystore-backed storage. The session cookie is
    kept in memory and re-obtained from the sealed PIN after a host restart or
    expiry.
+6. In a chat, the composer's Model and Thinking chips appear only when the host
+   advertises `modelPicker` / `thinkingPicker`; the Thinking sheet lists only
+   the selected model's levels. `Settings` > `Chat display` sets `Work details`
+   and `When to Collapse Work Details`. `Settings` > `Background` and the
+   ongoing `AgentLAN alerts` notification both have `Stop AgentLAN`.
 
 A newly added harness id that the app does not know is identified and shown as
 "not supported yet"; the v1 app knows `dsh` and `pi`.
+
+If Wi-Fi discovery finds nothing while the typed address and PIN work, run the
+host-side diagnostic on the computer and compare it with the phone's network:
+
+```sh
+node hosts/shared/scripts/mdns-diag.mjs --probe
+```
+
+It lists the interfaces and addresses the hosts advertise, the mDNS interface
+each socket binds to, the OS multicast route for `224.0.0.251` (a VPN or
+overlay route there is a common cause), and the `_agentlan._tcp.local` services
+that answer on each selected interface. Hosts now bind their advertiser to the
+physical LAN interfaces and exclude overlay/CGNAT routes, so a VPN default
+route no longer hides them. Discovery also needs the Wi-Fi access point to
+forward multicast between the phone and the computer; typed address entries and
+QR pairing do not. After updating host code, restart the host process so the
+new mDNS binding and per-model thinking catalog are loaded: reload or restart
+`dsh web` for the DSH helper, or run `hosts/pi/scripts/stop.sh` and `serve.sh`
+for the Pi host. On the phone, discovery results are logged in redacted form by
+the app's `AgentLANDiscovery` tag; `adb logcat -s AgentLANDiscovery` helps
+compare the scan with the host diagnostic. The daily phone was unavailable for
+v1.1; device checks ran on the ASUS Android 15 testing phone.
 
 ## 7. Uninstall summary
 
@@ -463,7 +546,7 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5).
+  [docs/testing.md](testing.md) section 5 for the v1.1 record).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -474,3 +557,13 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   `app/build.gradle.kts`; the Android verification record notes the build and
   test results and APK path. No step in this guide requires a local language
   model; real Pi runs need a Pi model configured by you.
+- The v1.1 first-run permission flow, discovery, work-details settings,
+  background stop and per-model thinking were verified on the ASUS Android 15
+  testing phone with fake DSH/Pi hosts; the daily phone was unavailable. See
+  the root [README](../README.md) and [testing.md](testing.md) section 5.1 for
+  the recorded limitations, and [verification/README.md](verification/README.md)
+  for the screenshots and measured values.
+- `app/build.gradle.kts` and `gradle.properties` are the source for the version
+  (1.1/3), the release signing variables and `android.includeDependencyInfoInApks=false`.
+  The release APK named in section 6 is the v1.1 artifact; the v1.0 record is
+  in the v1.0 release.

@@ -1,9 +1,14 @@
 package dev.agentlan.mobile.discovery
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-
+import android.net.wifi.WifiManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import dev.agentlan.mobile.net.LocalNetworkPolicy
 import dev.agentlan.mobile.proto.Protocol
 import kotlinx.coroutines.channels.awaitClose
@@ -81,28 +86,51 @@ object DiscoveryParser {
         hostAddress: String?,
         port: Int,
         attributes: Map<String, ByteArray>,
+    ): CandidateResult = candidate(serviceName, listOf(hostAddress), port, attributes)
+
+    /**
+     * Builds a candidate from every address NSD resolved for one service. The
+     * protocol version and port are validated once; the first address accepted
+     * by the LAN policy wins. IPv4 literals are tried first because the v1
+     * hosts advertise A records only, but a phone may receive a link-local
+     * IPv6 address alongside them.
+     */
+    fun candidate(
+        serviceName: String,
+        hostAddresses: List<String?>,
+        port: Int,
+        attributes: Map<String, ByteArray>,
     ): CandidateResult {
         val txt = parseTxt(attributes)
         if (txt.version != null && txt.version != Protocol.VERSION.toString()) {
             return CandidateResult(error = "That host uses AgentLAN protocol ${txt.version}, which this app does not support.")
         }
-        val hostResult = LocalNetworkPolicy.normalizeHost(hostAddress.orEmpty())
-        val host = hostResult.host ?: return CandidateResult(
-            error = hostResult.error ?: "That discovered host is not on the local network.",
-        )
         if (port !in 1..65535) {
             return CandidateResult(error = "That discovered host has an invalid port.")
         }
         val fallbackName = instanceName(serviceName)
-        return CandidateResult(
-            host = DiscoveredHost(
-                host = host,
-                port = port,
-                serviceName = serviceName,
-                displayName = txt.name?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackName,
-                harnessHint = txt.harness,
-            ),
-        )
+        val ordered = hostAddresses.sortedBy { address -> if (address.orEmpty().contains('.')) 0 else 1 }
+        var firstError: String? = null
+        for (address in ordered) {
+            val hostResult = LocalNetworkPolicy.normalizeHost(address.orEmpty())
+            val host = hostResult.host
+            if (host == null) {
+                if (firstError == null) {
+                    firstError = hostResult.error ?: "That discovered host is not on the local network."
+                }
+                continue
+            }
+            return CandidateResult(
+                host = DiscoveredHost(
+                    host = host,
+                    port = port,
+                    serviceName = serviceName,
+                    displayName = txt.name?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackName,
+                    harnessHint = txt.harness,
+                ),
+            )
+        }
+        return CandidateResult(error = firstError ?: "That discovered host is not on the local network.")
     }
 }
 
@@ -111,9 +139,17 @@ object DiscoveryParser {
  * only yields a host and port (plus TXT hints); the connect flow fetches
  * `/info` to confirm harness and display name before saving a connection.
  *
- * The returned flow emits an updated, deduplicated list whenever a service is
- * resolved or lost, and finishes after [timeoutMs] or when its collector stops.
- * Resolutions are serialized because NsdManager rejects concurrent resolves.
+ * Reliability rules shared with the JVM tests live in [DiscoveryParser] and
+ * [DiscoveryTracker]: one resolution in flight at a time, bounded retries for
+ * transient NSD failures, deduplicated results keyed by endpoint, results
+ * replaced when a service's address changes and all results withdrawn when a
+ * service is lost. This Android layer binds discovery to the Wi-Fi network on
+ * API 33+, holds a multicast lock for the lifetime of the scan, uses the
+ * Executor-based NSD callbacks on API 33+ and always stops discovery and
+ * releases the lock when the collector leaves or the timeout expires.
+ *
+ * The returned flow emits an updated list whenever a service resolves or is
+ * lost, and finishes after [timeoutMs] or when its collector is cancelled.
  */
 class MdnsDiscovery(context: Context) {
     private val appContext = context.applicationContext
@@ -121,125 +157,313 @@ class MdnsDiscovery(context: Context) {
     fun discover(timeoutMs: Long = 6_000L): Flow<List<DiscoveredHost>> = callbackFlow {
         val provider = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
         if (provider == null) {
+            DiscoveryDiagnostics.record(DiscoveryEvent.PROVIDER_UNAVAILABLE)
             close(IllegalStateException("Wi-Fi discovery is not available on this device."))
             return@callbackFlow
         }
-        val found = LinkedHashMap<String, DiscoveredHost>()
-        val pending = ArrayDeque<NsdServiceInfo>()
-        val attempts = HashMap<String, Int>()
-        var resolving = false
-        var oldStyle = false
+        val tracker = DiscoveryTracker()
+        val lock = Any()
+        var closed = false
+        var resolvingService: DiscoveryTracker.Service? = null
+        val serviceInfos = HashMap<String, NsdServiceInfo>()
+        val executor = ContextCompat.getMainExecutor(appContext)
+        val multicastLock = acquireMulticastLock()
+        DiscoveryDiagnostics.record(
+            if (multicastLock != null) DiscoveryEvent.MULTICAST_LOCK_ACQUIRED else DiscoveryEvent.MULTICAST_LOCK_UNAVAILABLE,
+        )
 
-        fun emitList() {
-            trySend(found.values.sortedWith(compareBy({ it.displayName.lowercase() }, { it.host })))
+        fun emitResults() {
+            if (synchronized(lock) { closed }) return
+            trySend(tracker.results())
+        }
+
+        @Suppress("DEPRECATION")
+        fun hostAddresses(info: NsdServiceInfo): List<String?> {
+            val addresses = if (Build.VERSION.SDK_INT >= 34) {
+                runCatching { info.hostAddresses }.getOrNull().orEmpty()
+            } else {
+                listOfNotNull(runCatching { info.host }.getOrNull())
+            }
+            return addresses.mapNotNull { address -> runCatching { address.hostAddress }.getOrNull() }
+        }
+
+        @Suppress("DEPRECATION")
+        fun resolveOnProvider(info: NsdServiceInfo, listener: NsdManager.ResolveListener) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                provider.resolveService(info, executor, listener)
+            } else {
+                provider.resolveService(info, listener)
+            }
         }
 
         lateinit var pump: () -> Unit
 
+        var networkBound = false
+        var activeListener: NsdManager.DiscoveryListener? = null
+
         val resolveListener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                resolving = false
-                oldStyle = false
-                val key = serviceInfo.serviceName ?: "?"
-                val tries = (attempts[key] ?: 0) + 1
-                attempts[key] = tries
-                if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && tries < 4) {
-                    pending.addLast(serviceInfo)
-                    // Retry shortly after the other resolve finishes.
+                val service = synchronized(lock) {
+                    val current = resolvingService
+                    resolvingService = null
+                    current
+                }
+                if (service == null) {
+                    DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_IGNORED)
+                    return
+                }
+                val retryable = errorCode == NsdManager.FAILURE_INTERNAL_ERROR ||
+                    errorCode == NsdManager.FAILURE_ALREADY_ACTIVE
+                when (tracker.onResolveFailed(service, retryable)) {
+                    DiscoveryTracker.ResolutionResult.RETRY ->
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_RETRY, code = errorCode)
+
+                    DiscoveryTracker.ResolutionResult.DROPPED ->
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_DROPPED, code = errorCode)
+
+                    DiscoveryTracker.ResolutionResult.IGNORED ->
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_IGNORED, code = errorCode)
+
+                    DiscoveryTracker.ResolutionResult.ACCEPTED -> Unit
                 }
                 pump()
             }
 
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                resolving = false
-                oldStyle = false
-                val address = runCatching { serviceInfo.host?.hostAddress }.getOrNull()
-                val parsed = DiscoveryParser.candidate(
-                    serviceName = serviceInfo.serviceName ?: "AgentLAN host",
-                    hostAddress = address,
-                    port = serviceInfo.port,
-                    attributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty(),
-                )
-                val host = parsed.host
-                if (host != null) {
-                    found[host.endpointKey] = host
-                    emitList()
+                val service = synchronized(lock) {
+                    val current = resolvingService
+                    resolvingService = null
+                    current
+                }
+                if (service == null) {
+                    DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_IGNORED)
+                    return
+                }
+                val addresses = hostAddresses(serviceInfo)
+                // Android 13+ onServiceFound carries only name/type (port 0,
+                // empty attributes); the resolved service info is authoritative
+                // for the endpoint port and TXT attributes.
+                val resolvedName = runCatching { serviceInfo.serviceName }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: service.serviceName
+                val resolvedPort = runCatching { serviceInfo.port }.getOrDefault(0)
+                val resolvedAttributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty()
+                when (
+                    tracker.onResolved(
+                        service = service,
+                        addresses = addresses,
+                        resolvedName = resolvedName,
+                        resolvedPort = resolvedPort,
+                        resolvedAttributes = resolvedAttributes,
+                    )
+                ) {
+                    DiscoveryTracker.ResolutionResult.ACCEPTED -> {
+                        DiscoveryDiagnostics.record(
+                            DiscoveryEvent.RESOLVE_ACCEPTED,
+                            count = tracker.results().size,
+                        )
+                        emitResults()
+                    }
+
+                    DiscoveryTracker.ResolutionResult.RETRY ->
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_RETRY, count = addresses.size)
+
+                    DiscoveryTracker.ResolutionResult.DROPPED -> {
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESULT_REJECTED, count = addresses.size)
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_DROPPED, count = addresses.size)
+                    }
+
+                    DiscoveryTracker.ResolutionResult.IGNORED ->
+                        DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_IGNORED)
                 }
                 pump()
             }
         }
 
-        val discoveryListener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {
-                oldStyle = false
-            }
+        fun makeDiscoveryListener(fallbackAllowed: Boolean): NsdManager.DiscoveryListener =
+            object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {
+                    DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_STARTED)
+                }
 
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                val type = runCatching { serviceInfo.serviceType }.getOrNull().orEmpty().lowercase()
-                if (type.isNotEmpty() && !type.startsWith("_agentlan._tcp")) return
-                pending.addLast(serviceInfo)
-                pump()
-            }
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (synchronized(lock) { closed }) return
+                    val type = runCatching { serviceInfo.serviceType }.getOrNull().orEmpty().lowercase()
+                    if (type.isNotEmpty() && !type.startsWith("_agentlan._tcp")) {
+                        DiscoveryDiagnostics.record(DiscoveryEvent.SERVICE_IGNORED)
+                        return
+                    }
+                    val name = runCatching { serviceInfo.serviceName }.getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "AgentLAN host"
+                    val port = runCatching { serviceInfo.port }.getOrDefault(0)
+                    val attributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty()
+                    synchronized(lock) { serviceInfos[name] = serviceInfo }
+                    tracker.onServiceFound(
+                        DiscoveryTracker.Service(
+                            serviceName = name,
+                            port = port,
+                            attributes = attributes,
+                        ),
+                    )
+                    DiscoveryDiagnostics.record(DiscoveryEvent.SERVICE_FOUND)
+                    pump()
+                }
 
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                val name = serviceInfo.serviceName ?: return
-                val removed = found.entries.filter { it.value.serviceName == name }.map { it.key }
-                if (removed.isNotEmpty()) {
-                    removed.forEach { found.remove(it) }
-                    emitList()
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    if (synchronized(lock) { closed }) return
+                    val name = runCatching { serviceInfo.serviceName }.getOrNull() ?: return
+                    synchronized(lock) { serviceInfos.remove(name) }
+                    val changed = tracker.onServiceLost(name)
+                    DiscoveryDiagnostics.record(DiscoveryEvent.SERVICE_LOST)
+                    if (changed) emitResults()
+                }
+
+                override fun onDiscoveryStopped(serviceName: String) {
+                    DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_STOPPED)
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    // The Wi-Fi-network-bound NSD call can fail on some devices;
+                    // retry once with the legacy (default-network) discovery
+                    // before surfacing the mapped failure.
+                    val tryFallback = synchronized(lock) {
+                        if (fallbackAllowed && networkBound && !closed) {
+                            networkBound = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (tryFallback) {
+                        DiscoveryDiagnostics.record(DiscoveryEvent.NETWORK_DISCOVERY_FAILED, code = errorCode)
+                        runCatching { provider.stopServiceDiscovery(this) }
+                        val fallback = makeDiscoveryListener(fallbackAllowed = false)
+                        synchronized(lock) { activeListener = fallback }
+                        val started = runCatching {
+                            provider.discoverServices(
+                                DiscoveryParser.SERVICE_TYPE,
+                                NsdManager.PROTOCOL_DNS_SD,
+                                fallback,
+                            )
+                        }.isSuccess
+                        if (started) return
+                    }
+                    synchronized(lock) { closed = true }
+                    DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_START_FAILED, code = errorCode)
+                    close(IllegalStateException(DiscoveryErrors.startFailure(errorCode)))
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_STOP_FAILED, code = errorCode)
                 }
             }
 
-            override fun onDiscoveryStopped(serviceName: String) = Unit
+        val discoveryListener = makeDiscoveryListener(fallbackAllowed = true)
+        synchronized(lock) { activeListener = discoveryListener }
 
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                close(IllegalStateException(discoveryError(errorCode)))
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-        }
-
-        @Suppress("DEPRECATION")
         pump = pump@{
-            if (resolving || pending.isEmpty()) {
-                emitList()
-                return@pump
-            }
-            val next = pending.removeFirst()
-            resolving = true
-            oldStyle = true
-            try {
-                provider.resolveService(next, resolveListener)
-            } catch (_: Exception) {
-                resolving = false
-                oldStyle = false
-                // Drop the item; a later discovery event will offer it again.
-                pump()
+            while (true) {
+                val step = synchronized(lock) {
+                    if (closed) return@pump
+                    val next = tracker.pump()
+                    if (next is DiscoveryTracker.Step.Resolve) resolvingService = next.service
+                    next
+                }
+                if (step !is DiscoveryTracker.Step.Resolve) return@pump
+                val service = step.service
+                val info = synchronized(lock) {
+                    serviceInfos[service.serviceName] ?: NsdServiceInfo().apply {
+                        serviceName = service.serviceName
+                        serviceType = DiscoveryParser.SERVICE_TYPE
+                        port = service.port
+                    }
+                }
+                DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_STARTED, count = step.attempt)
+                val started = runCatching { resolveOnProvider(info, resolveListener) }.isSuccess
+                if (started) return@pump
+                synchronized(lock) { resolvingService = null }
+                tracker.onResolveFailed(service, retryable = false)
+                DiscoveryDiagnostics.record(DiscoveryEvent.RESOLVE_FAILED, count = step.attempt)
+                // A resolve that cannot even be started is dropped; try the next service.
             }
         }
 
-        try {
-            provider.discoverServices(DiscoveryParser.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-        } catch (_: Exception) {
-            close(IllegalStateException("Wi-Fi discovery could not start."))
-            return@callbackFlow
+        val network = if (Build.VERSION.SDK_INT >= 33) preferredWifiNetwork() else null
+        var networkStarted = false
+        if (Build.VERSION.SDK_INT >= 33 && network != null) {
+            DiscoveryDiagnostics.record(DiscoveryEvent.WIFI_NETWORK_SELECTED)
+            networkStarted = runCatching {
+                provider.discoverServices(
+                    DiscoveryParser.SERVICE_TYPE,
+                    NsdManager.PROTOCOL_DNS_SD,
+                    network,
+                    executor,
+                    discoveryListener,
+                )
+            }.isSuccess
+            if (networkStarted) {
+                synchronized(lock) { networkBound = true }
+            } else {
+                DiscoveryDiagnostics.record(DiscoveryEvent.NETWORK_DISCOVERY_FAILED)
+            }
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            DiscoveryDiagnostics.record(DiscoveryEvent.WIFI_NETWORK_MISSING)
+        }
+        if (!networkStarted) {
+            val started = runCatching {
+                provider.discoverServices(DiscoveryParser.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+            }.isSuccess
+            if (!started) {
+                synchronized(lock) { closed = true }
+                DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_START_FAILED)
+                releaseMulticastLock(multicastLock)
+                close(IllegalStateException("Wi-Fi discovery could not start."))
+                return@callbackFlow
+            }
         }
 
         val timer = launch {
             delay(timeoutMs)
+            DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_TIMEOUT)
             close()
         }
 
         awaitClose {
+            synchronized(lock) { closed = true }
+            tracker.clear()
             timer.cancel()
-            runCatching { provider.stopServiceDiscovery(discoveryListener) }
+            synchronized(lock) { activeListener }?.let { listener ->
+                runCatching { provider.stopServiceDiscovery(listener) }
+            }
+            releaseMulticastLock(multicastLock)
+            DiscoveryDiagnostics.record(DiscoveryEvent.DISCOVERY_STOPPED)
         }
     }
 
-    private fun discoveryError(code: Int): String = when (code) {
-        NsdManager.FAILURE_INTERNAL_ERROR -> "Wi-Fi discovery failed. Check that Wi-Fi is on and try again."
-        NsdManager.FAILURE_ALREADY_ACTIVE -> "Wi-Fi discovery is already running."
-        NsdManager.FAILURE_MAX_LIMIT -> "Too many discovery requests are open. Try again in a moment."
-        else -> "Wi-Fi discovery could not start (code $code)."
+    /** The Wi-Fi network discovery runs on; the active one when it is Wi-Fi, else the first Wi-Fi network. */
+    private fun preferredWifiNetwork(): Network? = runCatching {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return@runCatching null
+        fun isWifi(network: Network): Boolean =
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+        val active = manager.activeNetwork
+        if (active != null && isWifi(active)) return@runCatching active
+        manager.allNetworks.firstOrNull { isWifi(it) }
+    }.getOrNull()
+
+    /** Held only for the lifetime of one scan so multicast mDNS answers are not filtered. */
+    private fun acquireMulticastLock(): WifiManager.MulticastLock? = runCatching {
+        val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return@runCatching null
+        wifi.createMulticastLock("agentlan-discovery").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }.getOrNull()
+
+    private fun releaseMulticastLock(lock: WifiManager.MulticastLock?) {
+        if (lock == null) return
+        runCatching { if (lock.isHeld) lock.release() }
     }
 }

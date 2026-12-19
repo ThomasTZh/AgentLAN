@@ -12,9 +12,29 @@ import dev.agentlan.mobile.ui.AppRoot
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TaskCloser.attach(this)
         if (savedInstanceState == null) routeDeepLink(intent)
         enableEdgeToEdge()
         setContent { AgentLanRoot() }
+    }
+
+    /**
+     * Back from the root screen (and any other user-initiated finish) is
+     * ordinary leaving, not a stop: child BackHandlers (chat, sheets, settings,
+     * workspace picker) consume their own Back events first, and only the
+     * dispatcher fallback reaches [finish]. Mark that finish so
+     * [dev.agentlan.mobile.service.AlertService.onTaskRemoved] keeps the alert
+     * service and watchers running; a Recents swipe finishes the task without
+     * this mark and is a complete stop.
+     */
+    override fun finish() {
+        TaskCloser.markBackFinish()
+        super.finish()
+    }
+
+    override fun onDestroy() {
+        TaskCloser.detach(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

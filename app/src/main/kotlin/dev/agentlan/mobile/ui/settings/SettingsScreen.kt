@@ -22,16 +22,24 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.AppGraph
 import dev.agentlan.mobile.alerts.AlertSettings
+import dev.agentlan.mobile.ui.connect.NearbyPermission
+import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
 import kotlinx.coroutines.launch
 
 /**
- * Settings container: theme override, notification permission flow (clear
- * explanation dialog before the system prompt, shortcut to system settings),
- * per-connection alert toggles and the battery-optimization shortcut.
+ * Settings container: theme override, the Chat display section (Work details
+ * and When to Collapse Work Details, persisted device-locally), notification
+ * permission flow (clear explanation dialog before the system prompt, shortcut
+ * to system settings), Nearby devices permission status/request/settings path,
+ * per-connection alert toggles, the Background section with the Stop AgentLAN
+ * action and the battery-optimization shortcut.
  *
  * Toggling alerts updates the connection store; the alert service follows the
  * saved connections automatically. Granting notification permission triggers
- * an alert resync so pending interactions are posted immediately.
+ * an alert resync so pending interactions are posted immediately. Stop
+ * AgentLAN runs the complete background stop through [AppGraph.stopAgentLan]
+ * and closes the app task. Section order is stable: Appearance, Chat display,
+ * Notifications, Nearby devices, Alerts, Background, Battery.
  */
 @Composable
 fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
@@ -54,6 +62,15 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     val notificationsAllowed = remember(refresh) { NotificationPermission.isAllowed(context) }
     val notificationsRequestable = NotificationPermission.runtimePermissionNeeded()
     val batteryIgnored = remember(refresh) { BatteryOptimization.isIgnoring(context) }
+    val nearbyGranted = remember(refresh) { NearbyPermission.isGranted(context) }
+    val nearbyRationale = remember(refresh) { NearbyPermission.shouldShowRationale(context) }
+    val nearbyView = NearbyPermissionRules.view(
+        sdkInt = Build.VERSION.SDK_INT,
+        granted = nearbyGranted,
+        shouldShowRationale = nearbyRationale,
+        promptSeen = settings.nearbyPermissionPromptSeen,
+        requested = settings.nearbyPermissionRequested,
+    )
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refresh += 1
@@ -61,24 +78,39 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             graph.syncAlertService(graph.connectionStore.state.value.connections, resync = true)
         }
     }
+    val nearbyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        refresh += 1
+    }
 
     val connections = connectionsFile.connections
     val state = SettingsUiState(
         themeMode = settings.themeMode,
+        workDetailsMode = settings.workDetails,
+        collapseTiming = settings.collapseTiming,
         connections = connections,
         alertsSummary = AlertSettings.summary(connections),
         notificationsAllowed = notificationsAllowed,
         notificationsRequestable = notificationsRequestable,
         batteryOptimizationIgnored = batteryIgnored,
         showBatteryShortcut = AlertSettings.needsBatteryHint(connections, batteryIgnored),
+        backgroundAlertsRunning = AlertSettings.shouldRunService(connections),
+        nearbyPermissionStatus = nearbyView.status,
     )
     val actions = SettingsActions(
         onBack = onBack,
         onThemeChange = { mode -> scope.launch { graph.settingsStore.setThemeMode(mode) } },
+        onWorkDetailsChange = { mode -> scope.launch { graph.settingsStore.setWorkDetails(mode) } },
+        onCollapseTimingChange = { timing -> scope.launch { graph.settingsStore.setCollapseTiming(timing) } },
         onToggleAlerts = { id, enabled -> scope.launch { graph.connectionStore.setAlertsEnabled(id, enabled) } },
         onRequestNotifications = { showExplanation = true },
         onOpenNotificationSettings = { BatteryOptimization.openNotificationSettings(context) },
         onOpenBatterySettings = { BatteryOptimization.openSettings(context) },
+        onStopAgentLan = { graph.stopAgentLan() },
+        onAllowNearby = {
+            val started = runCatching { nearbyLauncher.launch(NearbyPermission.PERMISSION) }.isSuccess
+            if (started) scope.launch { graph.settingsStore.setNearbyPermissionRequested(true) }
+        },
+        onOpenNearbySettings = { NearbyPermission.openAppSettings(context) },
     )
 
     BackHandler(onBack = onBack)

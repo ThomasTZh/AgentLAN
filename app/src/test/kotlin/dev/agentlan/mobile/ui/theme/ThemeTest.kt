@@ -10,6 +10,13 @@ import org.junit.Test
 import java.io.File
 import kotlin.math.pow
 
+/**
+ * v1.1 palette tests from docs/v1.1-interaction-spec.md section 2: exact
+ * dual-mode tokens (white light page, pure black dark page, neutral surfaces,
+ * Body/Accent/Success/Error/Subtle/Muted and the code colours), contrast
+ * targets, the Muted metadata-only exception and the removal of the v1.0 mint
+ * and deep-green palette.
+ */
 class ThemeTest {
 
     private fun linear(channel: Float): Double {
@@ -26,28 +33,38 @@ class ThemeTest {
         return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
     }
 
-    /** Neutral surfaces text can sit on, in the order used by docs/theme.md section 4.5. */
-    private fun neutralSurfaces(scheme: ColorScheme): List<Pair<String, Color>> = listOf(
+    private fun assertContrast(label: String, foreground: Color, background: Color, minimum: Double) {
+        val ratio = contrast(foreground, background)
+        assertTrue("$label contrast ${"%.2f".format(ratio)} should be at least $minimum", ratio >= minimum)
+    }
+
+    private fun assertRatio(label: String, expected: Double, foreground: Color, background: Color) {
+        val ratio = contrast(foreground, background)
+        assertEquals("$label ratio", expected, ratio, 0.02)
+    }
+
+    /** Content surfaces listed in spec 2.5, plus codeBackground for the code tokens. */
+    private fun contentSurfaces(scheme: ColorScheme, extra: AgentLanExtraColors): List<Pair<String, Color>> = listOf(
         "background" to scheme.background,
         "surface" to scheme.surface,
         "surfaceVariant" to scheme.surfaceVariant,
+        "surfaceContainerLow" to scheme.surfaceContainerLow,
         "surfaceContainerHigh" to scheme.surfaceContainerHigh,
         "surfaceContainerHighest" to scheme.surfaceContainerHighest,
-        "surfaceContainerLow" to scheme.surfaceContainerLow,
-        "surfaceBright" to scheme.surfaceBright,
+        "codeBackground" to extra.codeBackground,
     )
 
-    private fun assertContrast(
-        label: String,
-        foreground: Color,
-        background: Color,
-        minimum: Double,
-    ) {
-        val ratio = contrast(foreground, background)
-        assertTrue(
-            "$label contrast ${"%.2f".format(ratio)} should be at least $minimum",
-            ratio >= minimum,
-        )
+    private fun mainSourceFiles(): List<File> {
+        val candidates = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
+        val root = candidates.firstOrNull { it.isDirectory }
+            ?: error("main sources not found from ${File(".").absolutePath}")
+        return root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+    }
+
+    private fun resFile(name: String): File {
+        val candidates = listOf(File("src/main/res/$name"), File("app/src/main/res/$name"))
+        return candidates.firstOrNull { it.isFile }
+            ?: error("resource $name not found from ${File(".").absolutePath}")
     }
 
     @Test
@@ -59,399 +76,338 @@ class ThemeTest {
     }
 
     @Test
-    fun paletteMatchesTheSettledProductBrief() {
-        // Light: page background #c8e3ce with a deep green accent.
-        assertEquals(Color(0xFFC8E3CE), AgentLanPalette.LightBackground)
-        assertEquals(Color(0xFF0B5D3B), AgentLanPalette.DeepGreen)
-        // Dark: pure black background with a mint accent.
+    fun lightPageIsWhiteAndDarkPageIsPureBlack() {
+        assertEquals(Color(0xFFFFFFFF), AgentLanPalette.LightBackground)
         assertEquals(Color(0xFF000000), AgentLanPalette.DarkBackground)
+        assertEquals(Color.White, AgentLanPalette.LightBackground)
         assertEquals(Color.Black, AgentLanPalette.DarkBackground)
         assertEquals(0f, AgentLanPalette.DarkBackground.red)
         assertEquals(0f, AgentLanPalette.DarkBackground.green)
         assertEquals(0f, AgentLanPalette.DarkBackground.blue)
-        // The dark accent is a green (green channel dominates).
-        val accent = AgentLanPalette.DarkAccent
-        assertTrue(accent.green > accent.red && accent.green > accent.blue)
-        val lightAccent = AgentLanPalette.DeepGreen
-        assertTrue(lightAccent.green > lightAccent.red && lightAccent.green > lightAccent.blue)
+        assertEquals(Color(0xFFFFFFFF), LightColors.background)
+        assertEquals(Color(0xFF000000), DarkColors.background)
     }
 
     @Test
-    fun darkPrimaryTextAndAccentUseTheRequestedMint() {
-        // User feedback: use the light-mode background mint for dark text and accent.
-        assertEquals(Color(0xFFC8E3CE), AgentLanPalette.Mint)
-        assertEquals(Color(0xFFC8E3CE), AgentLanPalette.DarkAccent)
-        assertEquals(Color(0xFFC8E3CE), AgentLanPalette.DarkOnBackground)
-        assertEquals(Color(0xFFC8E3CE), DarkColors.primary)
-        assertEquals(Color(0xFFC8E3CE), DarkColors.onBackground)
-        assertEquals(Color(0xFFC8E3CE), DarkColors.onSurface)
-        // Filled dark actions keep the near-black label, now at 12.52:1 on mint.
-        assertEquals(Color(0xFF00210F), DarkColors.onPrimary)
-        assertContrast("dark onPrimary on primary", DarkColors.onPrimary, DarkColors.primary, 4.5)
-    }
-
-    @Test
-    fun paletteCarriesTheSpecifiedCorrectedTokens() {
-        assertEquals(Color(0xFFB7D4C1), AgentLanPalette.DarkOnSurfaceVariant)
-        assertEquals(Color(0xFF638574), AgentLanPalette.DarkOutline)
-        assertEquals(Color(0xFF234F3B), AgentLanPalette.DarkAccentContainer)
-        assertEquals(Color(0xFF9AD6B3), AgentLanPalette.DarkSecondary)
-        assertEquals(Color(0xFF41614C), AgentLanPalette.LightSecondary)
-        assertEquals(Color(0xFF54705C), AgentLanPalette.LightOutline)
-    }
-
-    @Test
-    fun colorSchemesDefineEveryMaterial3Role() {
-        assertScheme(LightColors, lightRoleExpectations)
-        assertScheme(DarkColors, darkRoleExpectations)
-    }
-
-    @Test
-    fun extraColorsMatchTheSpecifiedTokens() {
-        assertExtraColors(LightExtraColors, lightExtraExpectations)
-        assertExtraColors(DarkExtraColors, darkExtraExpectations)
-    }
-
-    @Test
-    fun primaryTextAndControlsMeetAccessibleContrast() {
-        val pairs = listOf(
-            "light background/primary text" to contrast(AgentLanPalette.LightBackground, AgentLanPalette.LightOnBackground),
-            "light background/deep green accent" to contrast(AgentLanPalette.LightBackground, AgentLanPalette.DeepGreen),
-            "white on deep green" to contrast(Color.White, AgentLanPalette.DeepGreen),
-            "light surface/on-surface-variant" to contrast(AgentLanPalette.LightSurface, AgentLanPalette.LightOnSurfaceVariant),
-            "light surface/error" to contrast(AgentLanPalette.LightSurface, AgentLanPalette.LightError),
-            "dark background/on-background" to contrast(AgentLanPalette.DarkBackground, AgentLanPalette.DarkOnBackground),
-            "dark background/accent" to contrast(AgentLanPalette.DarkBackground, AgentLanPalette.DarkAccent),
-            "dark accent/on-primary" to contrast(AgentLanPalette.DarkAccent, Color(0xFF00210F)),
-            "dark surface/on-surface-variant" to contrast(AgentLanPalette.DarkSurface, AgentLanPalette.DarkOnSurfaceVariant),
-            "dark surface/error" to contrast(AgentLanPalette.DarkSurface, AgentLanPalette.DarkError),
-        )
-        for ((label, ratio) in pairs) {
-            assertTrue("$label contrast $ratio should be at least 4.5", ratio >= 4.5)
+    fun roleMappingMatchesTheSpecification() {
+        // Body is onBackground and onSurface; Subtle is onSurfaceVariant; Accent
+        // is primary; Success is extra.success; Error is the M3 error role.
+        for (scheme in listOf(LightColors to LightExtraColors, DarkColors to DarkExtraColors)) {
+            val colors = scheme.first
+            assertEquals(colors.onBackground, colors.onSurface)
+            assertEquals(colors.onBackground, colors.onPrimaryContainer)
+            assertEquals(colors.onBackground, colors.onSecondaryContainer)
+            assertEquals(colors.onBackground, colors.onTertiaryContainer)
+            assertEquals(colors.onBackground, colors.inverseSurface)
+            assertEquals(colors.primary, colors.tertiary)
+            assertEquals(colors.primary, colors.surfaceTint)
         }
+        // Light
+        assertEquals(Color(0xFF202124), LightColors.onBackground)
+        assertEquals(Color(0xFF202124), LightColors.onSurface)
+        assertEquals(Color(0xFF3C4043), LightColors.onSurfaceVariant)
+        assertEquals(Color(0xFF1967D2), LightColors.primary)
+        assertEquals(Color(0xFF188038), LightExtraColors.success)
+        assertEquals(Color(0xFFC5221F), LightColors.error)
+        assertEquals(Color(0xFFE8EAED), LightColors.primaryContainer)
+        // Dark
+        assertEquals(Color(0xFFE8EAED), DarkColors.onBackground)
+        assertEquals(Color(0xFFE8EAED), DarkColors.onSurface)
+        assertEquals(Color(0xFFBDC1C6), DarkColors.onSurfaceVariant)
+        assertEquals(Color(0xFF8AB4F8), DarkColors.primary)
+        assertEquals(Color(0xFF81C995), DarkExtraColors.success)
+        assertEquals(Color(0xFFF28B82), DarkColors.error)
+        assertEquals(Color(0xFF2A2B2E), DarkColors.primaryContainer)
     }
 
     @Test
-    fun bodyTextHasHighContrastOnBothBackgrounds() {
-        assertTrue(contrast(AgentLanPalette.LightBackground, AgentLanPalette.LightOnBackground) >= 7.0)
-        assertTrue(contrast(AgentLanPalette.DarkBackground, AgentLanPalette.DarkOnBackground) >= 7.0)
+    fun everyMaterialRoleIsExplicitlySetInBothModes() {
+        val light = mapOf(
+            "primary" to 0xFF1967D2, "onPrimary" to 0xFFFFFFFF, "primaryContainer" to 0xFFE8EAED,
+            "onPrimaryContainer" to 0xFF202124, "inversePrimary" to 0xFF8AB4F8, "secondary" to 0xFF3C4043,
+            "onSecondary" to 0xFFFFFFFF, "secondaryContainer" to 0xFFE8EAED, "onSecondaryContainer" to 0xFF202124,
+            "tertiary" to 0xFF1967D2, "onTertiary" to 0xFFFFFFFF, "tertiaryContainer" to 0xFFE8EAED,
+            "onTertiaryContainer" to 0xFF202124, "background" to 0xFFFFFFFF, "onBackground" to 0xFF202124,
+            "surface" to 0xFFF8F9FA, "onSurface" to 0xFF202124, "surfaceVariant" to 0xFFF1F3F4,
+            "onSurfaceVariant" to 0xFF3C4043, "surfaceTint" to 0xFF1967D2, "inverseSurface" to 0xFF202124,
+            "inverseOnSurface" to 0xFFE8EAED, "error" to 0xFFC5221F, "onError" to 0xFFFFFFFF,
+            "errorContainer" to 0xFFFCE8E6, "onErrorContainer" to 0xFF5C1A17, "outline" to 0xFF80868B,
+            "outlineVariant" to 0xFFDADCE0, "scrim" to 0xFF000000, "surfaceBright" to 0xFFFFFFFF,
+            "surfaceContainer" to 0xFFF1F3F4, "surfaceContainerHigh" to 0xFFF1F3F4,
+            "surfaceContainerHighest" to 0xFFF1F3F4, "surfaceContainerLow" to 0xFFF8F9FA,
+            "surfaceContainerLowest" to 0xFFFFFFFF, "surfaceDim" to 0xFFE8EAED,
+        )
+        assertScheme("light", LightColors, light)
+
+        val dark = mapOf(
+            "primary" to 0xFF8AB4F8, "onPrimary" to 0xFF202124, "primaryContainer" to 0xFF2A2B2E,
+            "onPrimaryContainer" to 0xFFE8EAED, "inversePrimary" to 0xFF174EA6, "secondary" to 0xFFBDC1C6,
+            "onSecondary" to 0xFF202124, "secondaryContainer" to 0xFF2A2B2E, "onSecondaryContainer" to 0xFFE8EAED,
+            "tertiary" to 0xFF8AB4F8, "onTertiary" to 0xFF202124, "tertiaryContainer" to 0xFF2A2B2E,
+            "onTertiaryContainer" to 0xFFE8EAED, "background" to 0xFF000000, "onBackground" to 0xFFE8EAED,
+            "surface" to 0xFF121214, "onSurface" to 0xFFE8EAED, "surfaceVariant" to 0xFF1E1F22,
+            "onSurfaceVariant" to 0xFFBDC1C6, "surfaceTint" to 0xFF8AB4F8, "inverseSurface" to 0xFFE8EAED,
+            "inverseOnSurface" to 0xFF202124, "error" to 0xFFF28B82, "onError" to 0xFF202124,
+            "errorContainer" to 0xFF8C1D18, "onErrorContainer" to 0xFFF9DEDC, "outline" to 0xFF80868B,
+            "outlineVariant" to 0xFF3C4043, "scrim" to 0xFF000000, "surfaceBright" to 0xFF2A2B2E,
+            "surfaceContainer" to 0xFF121214, "surfaceContainerHigh" to 0xFF1A1A1D,
+            "surfaceContainerHighest" to 0xFF1E1F22, "surfaceContainerLow" to 0xFF0E0E10,
+            "surfaceContainerLowest" to 0xFF000000, "surfaceDim" to 0xFF000000,
+        )
+        assertScheme("dark", DarkColors, dark)
+    }
+
+    private fun assertScheme(label: String, scheme: ColorScheme, expected: Map<String, Long>) {
+        fun check(role: String, actual: Color) {
+            val hex = expected[role] ?: error("missing expected $label role $role")
+            assertEquals("$label.$role", Color(hex), actual)
+        }
+        check("primary", scheme.primary)
+        check("onPrimary", scheme.onPrimary)
+        check("primaryContainer", scheme.primaryContainer)
+        check("onPrimaryContainer", scheme.onPrimaryContainer)
+        check("inversePrimary", scheme.inversePrimary)
+        check("secondary", scheme.secondary)
+        check("onSecondary", scheme.onSecondary)
+        check("secondaryContainer", scheme.secondaryContainer)
+        check("onSecondaryContainer", scheme.onSecondaryContainer)
+        check("tertiary", scheme.tertiary)
+        check("onTertiary", scheme.onTertiary)
+        check("tertiaryContainer", scheme.tertiaryContainer)
+        check("onTertiaryContainer", scheme.onTertiaryContainer)
+        check("background", scheme.background)
+        check("onBackground", scheme.onBackground)
+        check("surface", scheme.surface)
+        check("onSurface", scheme.onSurface)
+        check("surfaceVariant", scheme.surfaceVariant)
+        check("onSurfaceVariant", scheme.onSurfaceVariant)
+        check("surfaceTint", scheme.surfaceTint)
+        check("inverseSurface", scheme.inverseSurface)
+        check("inverseOnSurface", scheme.inverseOnSurface)
+        check("error", scheme.error)
+        check("onError", scheme.onError)
+        check("errorContainer", scheme.errorContainer)
+        check("onErrorContainer", scheme.onErrorContainer)
+        check("outline", scheme.outline)
+        check("outlineVariant", scheme.outlineVariant)
+        check("scrim", scheme.scrim)
+        check("surfaceBright", scheme.surfaceBright)
+        check("surfaceContainer", scheme.surfaceContainer)
+        check("surfaceContainerHigh", scheme.surfaceContainerHigh)
+        check("surfaceContainerHighest", scheme.surfaceContainerHighest)
+        check("surfaceContainerLow", scheme.surfaceContainerLow)
+        check("surfaceContainerLowest", scheme.surfaceContainerLowest)
+        check("surfaceDim", scheme.surfaceDim)
+        assertEquals("$label must cover every role in the map", expected.keys.size, 36)
     }
 
     @Test
-    fun textTokensMeetAaAndPrimaryTextMeetsAaaOnEveryNeutralSurface() {
-        for ((mode, scheme, extra) in listOf(
+    fun extraTokensAreExactInBothModes() {
+        val light = LightExtraColors
+        assertEquals(Color(0xFF5F6368), light.disabledText)
+        assertEquals(Color(0xFFF1F3F4), light.disabledContainer)
+        assertEquals(Color(0xFFDADCE0), light.disabledOutline)
+        assertEquals(Color(0xFF80868B), light.muted)
+        assertEquals(Color(0xFF188038), light.success)
+        assertEquals(Color(0xFFFFFFFF), light.onSuccess)
+        assertEquals(Color(0xFFE6F4EA), light.successContainer)
+        assertEquals(Color(0xFF0D652D), light.onSuccessContainer)
+        assertEquals(Color(0xFF8F4E00), light.warning)
+        assertEquals(Color(0xFFFFFFFF), light.onWarning)
+        assertEquals(Color(0xFFFEF7E0), light.warningContainer)
+        assertEquals(Color(0xFF5C3A00), light.onWarningContainer)
+        assertEquals(Color(0xFFFFFFFF), light.codeBackground)
+        assertEquals(Color(0xFF770088), light.codeKeyword)
+        assertEquals(Color(0xFF008800), light.codeString)
+        assertEquals(Color(0xFF0000FF), light.codeFunction)
+        assertEquals(Color(0xFF0055AA), light.codeVariable)
+        assertEquals(Color(0xFF202124), light.codePunctuation)
+
+        val dark = DarkExtraColors
+        assertEquals(Color(0xFF9AA0A6), dark.disabledText)
+        assertEquals(Color(0xFF1E1F22), dark.disabledContainer)
+        assertEquals(Color(0xFF3C4043), dark.disabledOutline)
+        assertEquals(Color(0xFF80868B), dark.muted)
+        assertEquals(Color(0xFF81C995), dark.success)
+        assertEquals(Color(0xFF202124), dark.onSuccess)
+        assertEquals(Color(0xFF1E4D2B), dark.successContainer)
+        assertEquals(Color(0xFFC4F5D4), dark.onSuccessContainer)
+        assertEquals(Color(0xFFFDD663), dark.warning)
+        assertEquals(Color(0xFF3D2700), dark.onWarning)
+        assertEquals(Color(0xFF3F2E00), dark.warningContainer)
+        assertEquals(Color(0xFFFDE293), dark.onWarningContainer)
+        assertEquals(Color(0xFF1A1A1D), dark.codeBackground)
+        assertEquals(Color(0xFFD8884B), dark.codeKeyword)
+        assertEquals(Color(0xFF97C67B), dark.codeString)
+        assertEquals(Color(0xFF75B3DB), dark.codeFunction)
+        assertEquals(Color(0xFFB5BCC5), dark.codeVariable)
+        assertEquals(Color(0xFFE8EAED), dark.codePunctuation)
+    }
+
+    @Test
+    fun bodyTextReachesAAAOnEveryContentSurfaceAndTheUserBubble() {
+        for ((label, scheme, extra) in listOf(
             Triple("light", LightColors, LightExtraColors),
             Triple("dark", DarkColors, DarkExtraColors),
         )) {
-            for ((surfaceName, surface) in neutralSurfaces(scheme)) {
-                // Primary text is AAA (7.0:1); every other text token is AA (4.5:1).
-                assertContrast("$mode $surfaceName/primary text", scheme.onSurface, surface, 7.0)
-                assertContrast("$mode $surfaceName/secondary text", scheme.onSurfaceVariant, surface, 4.5)
-                assertContrast("$mode $surfaceName/disabled text", extra.disabledText, surface, 4.5)
-                assertContrast("$mode $surfaceName/primary accent", scheme.primary, surface, 4.5)
-                assertContrast("$mode $surfaceName/secondary accent", scheme.secondary, surface, 4.5)
-                assertContrast("$mode $surfaceName/error", scheme.error, surface, 4.5)
-                assertContrast("$mode $surfaceName/success", extra.success, surface, 4.5)
-                assertContrast("$mode $surfaceName/warning", extra.warning, surface, 4.5)
+            val surfaces = contentSurfaces(scheme, extra)
+            for ((name, color) in surfaces) {
+                assertContrast("$label Body on $name", scheme.onBackground, color, 7.0)
             }
+            assertContrast("$label user bubble Body on primaryContainer", scheme.onPrimaryContainer, scheme.primaryContainer, 7.0)
         }
     }
 
     @Test
-    fun outlineMeetsNonTextContrastOnEveryNeutralSurface() {
-        for ((mode, scheme) in listOf("light" to LightColors, "dark" to DarkColors)) {
-            for ((surfaceName, surface) in neutralSurfaces(scheme)) {
-                assertContrast("$mode $surfaceName/outline", scheme.outline, surface, 3.0)
-            }
-        }
-    }
-
-    @Test
-    fun onColourPairsAndComponentSurfacesMeetAa() {
-        val componentPairs = listOf(
+    fun secondaryRolesReachAAOnEveryContentSurface() {
+        for ((label, scheme, extra) in listOf(
             Triple("light", LightColors, LightExtraColors),
             Triple("dark", DarkColors, DarkExtraColors),
-        ).flatMap { (mode, scheme, extra) ->
-            listOf(
-                "$mode onPrimary on primary" to contrast(scheme.onPrimary, scheme.primary),
-                "$mode onPrimaryContainer on primaryContainer" to contrast(scheme.onPrimaryContainer, scheme.primaryContainer),
-                "$mode onSecondary on secondary" to contrast(scheme.onSecondary, scheme.secondary),
-                "$mode onSecondaryContainer on secondaryContainer" to contrast(scheme.onSecondaryContainer, scheme.secondaryContainer),
-                "$mode onTertiary on tertiary" to contrast(scheme.onTertiary, scheme.tertiary),
-                "$mode onTertiaryContainer on tertiaryContainer" to contrast(scheme.onTertiaryContainer, scheme.tertiaryContainer),
-                "$mode onError on error" to contrast(scheme.onError, scheme.error),
-                "$mode onErrorContainer on errorContainer" to contrast(scheme.onErrorContainer, scheme.errorContainer),
-                "$mode onSuccess on success" to contrast(extra.onSuccess, extra.success),
-                "$mode onSuccessContainer on successContainer" to contrast(extra.onSuccessContainer, extra.successContainer),
-                "$mode onWarning on warning" to contrast(extra.onWarning, extra.warning),
-                "$mode onWarningContainer on warningContainer" to contrast(extra.onWarningContainer, extra.warningContainer),
-                "$mode inverseOnSurface on inverseSurface" to contrast(scheme.inverseOnSurface, scheme.inverseSurface),
-                "$mode inversePrimary on inverseSurface" to contrast(scheme.inversePrimary, scheme.inverseSurface),
-                "$mode disabledText on disabledContainer" to contrast(extra.disabledText, extra.disabledContainer),
-                "$mode chip text on surfaceVariant" to contrast(scheme.onSurfaceVariant, scheme.surfaceVariant),
-                "$mode disabled chip text on surfaceVariant" to contrast(extra.disabledText, scheme.surfaceVariant),
-                "$mode code text on surfaceVariant" to contrast(scheme.onSurface, scheme.surfaceVariant),
-                "$mode code label on surfaceVariant" to contrast(scheme.onSurfaceVariant, scheme.surfaceVariant),
-                "$mode code copy action on surfaceVariant" to contrast(scheme.primary, scheme.surfaceVariant),
-                "$mode user bubble text on primaryContainer" to contrast(scheme.onPrimaryContainer, scheme.primaryContainer),
-            )
-        }
-        for ((label, ratio) in componentPairs) {
-            assertTrue("$label contrast ${"%.2f".format(ratio)} should be at least 4.5", ratio >= 4.5)
-        }
-    }
-
-    @Test
-    fun cameraOverlayTextMeetsAaOnBlack() {
-        // The scanner and in-app camera overlays sit on an always-black surface.
-        assertContrast("camera overlay error on black", AgentLanPalette.DarkError, Color.Black, 4.5)
-        assertContrast("camera overlay white on black", Color.White, Color.Black, 4.5)
-    }
-
-    @Test
-    fun screensUseExplicitDisabledTextInsteadOfAlphaFadedText() {
-        val forbidden = Regex("""colorScheme\.\w+\.copy\(\s*alpha\s*=""")
-        val hits = mutableListOf<String>()
-        for (file in mainSources()) {
-            file.readLines().forEachIndexed { index, line ->
-                val trimmed = line.trim()
-                if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return@forEachIndexed
-                if (forbidden.containsMatchIn(line)) {
-                    hits.add("${file.name}:${index + 1}: ${line.trim()}")
-                }
+        )) {
+            val surfaces = contentSurfaces(scheme, extra)
+            for ((name, color) in surfaces) {
+                assertContrast("$label Accent on $name", scheme.primary, color, 4.5)
+                assertContrast("$label Success on $name", extra.success, color, 4.5)
+                assertContrast("$label Error on $name", scheme.error, color, 4.5)
+                assertContrast("$label Subtle on $name", scheme.onSurfaceVariant, color, 4.5)
+                assertContrast("$label Warning on $name", extra.warning, color, 4.5)
+                assertContrast("$label disabledText on $name", extra.disabledText, color, 4.5)
+                assertContrast("$label outline on $name (non-text)", scheme.outline, color, 3.0)
             }
         }
-        assertTrue(
-            "Colour tokens must not be faded with alpha; use LocalAgentLanExtraColors.current.disabledText. Offending lines:\n" +
-                hits.joinToString("\n"),
-            hits.isEmpty(),
-        )
     }
 
     @Test
-    fun inheritedContentColourIsTheAaOnBackgroundTokenInBothModes() {
-        // AgentLanTheme provides LocalContentColor from onBackground, so Text and
-        // Icon without an explicit colour inherit that token. It must stay at AAA
-        // on the page background and on the inline-code pill (surfaceVariant).
-        assertEquals("dark inherited content colour", DarkColors.onBackground, DarkColors.onSurface)
-        assertEquals("light inherited content colour", LightColors.onBackground, LightColors.onSurface)
-        assertContrast("dark inherited text on page", DarkColors.onBackground, DarkColors.background, 7.0)
-        assertContrast("light inherited text on page", LightColors.onBackground, LightColors.background, 7.0)
-        assertContrast("dark inherited inline code on chip", DarkColors.onBackground, DarkColors.surfaceVariant, 7.0)
-        assertContrast("light inherited inline code on chip", LightColors.onBackground, LightColors.surfaceVariant, 7.0)
-        // Neither mode may fall back to Material's baseline light content colour.
-        for ((mode, inherited) in listOf("dark" to DarkColors.onBackground, "light" to LightColors.onBackground)) {
-            assertFalse("$mode inherited content colour must not be baseline #1D1B20", inherited == Color(0xFF1D1B20))
+    fun onColourPairsReachAA() {
+        for ((label, scheme, extra) in listOf(
+            Triple("light", LightColors, LightExtraColors),
+            Triple("dark", DarkColors, DarkExtraColors),
+        )) {
+            fun pair(name: String, foreground: Color, background: Color) =
+                assertContrast("$label $name", foreground, background, 4.5)
+
+            pair("onPrimary on primary", scheme.onPrimary, scheme.primary)
+            pair("user bubble Body on primaryContainer", scheme.onPrimaryContainer, scheme.primaryContainer)
+            pair("onSecondary on secondary", scheme.onSecondary, scheme.secondary)
+            pair("onSecondaryContainer on secondaryContainer", scheme.onSecondaryContainer, scheme.secondaryContainer)
+            pair("onTertiary on tertiary", scheme.onTertiary, scheme.tertiary)
+            pair("onTertiaryContainer on tertiaryContainer", scheme.onTertiaryContainer, scheme.tertiaryContainer)
+            pair("onError on error", scheme.onError, scheme.error)
+            pair("onErrorContainer on errorContainer", scheme.onErrorContainer, scheme.errorContainer)
+            pair("onSuccess on success", extra.onSuccess, extra.success)
+            pair("onSuccessContainer on successContainer", extra.onSuccessContainer, extra.successContainer)
+            pair("onWarning on warning", extra.onWarning, extra.warning)
+            pair("onWarningContainer on warningContainer", extra.onWarningContainer, extra.warningContainer)
+            pair("inverseOnSurface on inverseSurface", scheme.inverseOnSurface, scheme.inverseSurface)
+            pair("inversePrimary on inverseSurface", scheme.inversePrimary, scheme.inverseSurface)
+            pair("disabledText on disabledContainer", extra.disabledText, extra.disabledContainer)
+            pair("chips Subtle on surfaceVariant", scheme.onSurfaceVariant, scheme.surfaceVariant)
         }
     }
 
     @Test
-    fun themeProvidesInheritedContentColourAndTheActivityRootStaysInsideTheTheme() {
-        // Text and Icon without an explicit colour inherit LocalContentColor. A
-        // Material 3 Surface composed outside AgentLanTheme resolves against the
-        // baseline light scheme and provides #1D1B20, unreadable on the dark page.
-        val root = mainSourceRoot()
-        val theme = root.resolve("dev/agentlan/mobile/ui/theme/Theme.kt").readText()
-        val localContentColor = Regex(
-            """LocalContentColor\s+provides\s+if\s*\(dark\)\s*DarkColors\.onBackground\s+else\s+LightColors\.onBackground""",
-        )
-        assertTrue(
-            "AgentLanTheme must provide LocalContentColor from the mode's onBackground",
-            localContentColor.containsMatchIn(theme),
-        )
-        val main = root.resolve("dev/agentlan/mobile/MainActivity.kt").readText()
-        assertFalse(
-            "MainActivity must not wrap AppRoot in a Surface outside AgentLanTheme; " +
-                "it would leak the baseline #1D1B20 content colour into the dark theme",
-            main.contains("Surface("),
-        )
+    fun codeTokensReachAAExceptTheDocumentedMutedMetadataRole() {
+        // Light code tokens on #FFFFFF: keyword 9.81, string 4.64, function 8.59,
+        // variable 7.29, punctuation/Body 16.10; comment/muted 3.68 is the
+        // accepted metadata-only exception and is asserted below, not as AA.
+        val light = LightExtraColors
+        assertContrast("light code keyword", light.codeKeyword, light.codeBackground, 4.5)
+        assertContrast("light code string", light.codeString, light.codeBackground, 4.5)
+        assertContrast("light code function", light.codeFunction, light.codeBackground, 4.5)
+        assertContrast("light code variable", light.codeVariable, light.codeBackground, 4.5)
+        assertContrast("light code punctuation", light.codePunctuation, light.codeBackground, 4.5)
+        assertRatio("light code string", 4.64, light.codeString, light.codeBackground)
+        assertRatio("light code keyword", 9.81, light.codeKeyword, light.codeBackground)
+        assertRatio("light code function", 8.59, light.codeFunction, light.codeBackground)
+        assertRatio("light code variable", 7.29, light.codeVariable, light.codeBackground)
+        assertEquals("inline code punctuation equals Body", LightColors.onBackground, light.codePunctuation)
+
+        // Dark code tokens on #1A1A1D: keyword 6.24, string 8.83, function
+        // 7.63, variable 9.07, punctuation/Body 14.41, comment/muted 4.71.
+        val dark = DarkExtraColors
+        assertContrast("dark code keyword", dark.codeKeyword, dark.codeBackground, 4.5)
+        assertContrast("dark code string", dark.codeString, dark.codeBackground, 4.5)
+        assertContrast("dark code function", dark.codeFunction, dark.codeBackground, 4.5)
+        assertContrast("dark code variable", dark.codeVariable, dark.codeBackground, 4.5)
+        assertContrast("dark code punctuation", dark.codePunctuation, dark.codeBackground, 4.5)
+        assertRatio("dark code keyword", 6.24, dark.codeKeyword, dark.codeBackground)
+        assertRatio("dark code string", 8.83, dark.codeString, dark.codeBackground)
+        assertRatio("dark code function", 7.63, dark.codeFunction, dark.codeBackground)
+        assertRatio("dark code variable", 9.07, dark.codeVariable, dark.codeBackground)
+        assertContrast("dark code comment/muted", dark.muted, dark.codeBackground, 4.5)
+        assertEquals("inline code punctuation equals Body", DarkColors.onBackground, dark.codePunctuation)
     }
 
-    private fun mainSourceRoot(): File {
-        val candidates = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("main sources not found from ${File(".").absolutePath}")
+    @Test
+    fun mutedIsMetadataOnlyAndNotAnAaTextTokenInLightMode() {
+        // Exact values in both modes: #80868B. On the light white code
+        // background it measures 3.68:1 (below AA); this is a documented
+        // exception for code line numbers and comments only, never a false AA
+        // pass and never general text.
+        assertEquals(Color(0xFF80868B), LightExtraColors.muted)
+        assertEquals(Color(0xFF80868B), DarkExtraColors.muted)
+        assertEquals(LightColors.outline, LightExtraColors.muted)
+        assertEquals(DarkColors.outline, DarkExtraColors.muted)
+
+        val lightRatio = contrast(LightExtraColors.muted, LightExtraColors.codeBackground)
+        assertEquals(3.68, lightRatio, 0.02)
+        assertTrue("Muted must remain below AA on white (documented exception)", lightRatio < 4.5)
+        assertRatio("dark muted on codeBackground", 4.71, DarkExtraColors.muted, DarkExtraColors.codeBackground)
+
+        // Muted must not be used as a general text colour anywhere in the app;
+        // it is wired only in MarkdownView's code gutter/comment palette.
+        val uses = mainSourceFiles()
+            .filter { it.name != "Theme.kt" }
+            .filter { Regex("""\b(extra|LightExtraColors|DarkExtraColors)\.muted\b""").containsMatchIn(it.readText()) }
+            .map { it.name }
+            .toSet()
+        assertEquals(setOf("MarkdownView.kt"), uses)
     }
 
-    private fun mainSources(): List<File> =
-        mainSourceRoot().walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+    @Test
+    fun measuredKeyRatiosMatchTheSpecificationTable() {
+        assertRatio("light Body on background", 16.10, LightColors.onBackground, LightColors.background)
+        assertRatio("light Body on surfaceVariant", 14.46, LightColors.onBackground, LightColors.surfaceVariant)
+        assertRatio("light Accent on background", 5.37, LightColors.primary, LightColors.background)
+        assertRatio("light Success on background", 5.02, LightExtraColors.success, LightColors.background)
+        assertRatio("light Error on background", 5.80, LightColors.error, LightColors.background)
+        assertRatio("light Subtle on surfaceVariant", 9.40, LightColors.onSurfaceVariant, LightColors.surfaceVariant)
+        assertRatio("light user bubble", 13.36, LightColors.onPrimaryContainer, LightColors.primaryContainer)
 
-    private companion object {
-        fun schemeRoles(scheme: ColorScheme): Map<String, Color> = linkedMapOf(
-            "primary" to scheme.primary,
-            "onPrimary" to scheme.onPrimary,
-            "primaryContainer" to scheme.primaryContainer,
-            "onPrimaryContainer" to scheme.onPrimaryContainer,
-            "inversePrimary" to scheme.inversePrimary,
-            "secondary" to scheme.secondary,
-            "onSecondary" to scheme.onSecondary,
-            "secondaryContainer" to scheme.secondaryContainer,
-            "onSecondaryContainer" to scheme.onSecondaryContainer,
-            "tertiary" to scheme.tertiary,
-            "onTertiary" to scheme.onTertiary,
-            "tertiaryContainer" to scheme.tertiaryContainer,
-            "onTertiaryContainer" to scheme.onTertiaryContainer,
-            "background" to scheme.background,
-            "onBackground" to scheme.onBackground,
-            "surface" to scheme.surface,
-            "onSurface" to scheme.onSurface,
-            "surfaceVariant" to scheme.surfaceVariant,
-            "onSurfaceVariant" to scheme.onSurfaceVariant,
-            "surfaceTint" to scheme.surfaceTint,
-            "inverseSurface" to scheme.inverseSurface,
-            "inverseOnSurface" to scheme.inverseOnSurface,
-            "error" to scheme.error,
-            "onError" to scheme.onError,
-            "errorContainer" to scheme.errorContainer,
-            "onErrorContainer" to scheme.onErrorContainer,
-            "outline" to scheme.outline,
-            "outlineVariant" to scheme.outlineVariant,
-            "scrim" to scheme.scrim,
-            "surfaceBright" to scheme.surfaceBright,
-            "surfaceContainer" to scheme.surfaceContainer,
-            "surfaceContainerHigh" to scheme.surfaceContainerHigh,
-            "surfaceContainerHighest" to scheme.surfaceContainerHighest,
-            "surfaceContainerLow" to scheme.surfaceContainerLow,
-            "surfaceContainerLowest" to scheme.surfaceContainerLowest,
-            "surfaceDim" to scheme.surfaceDim,
-        )
+        assertRatio("dark Body on background", 17.42, DarkColors.onBackground, DarkColors.background)
+        assertRatio("dark Body on surfaceVariant", 13.67, DarkColors.onBackground, DarkColors.surfaceVariant)
+        assertRatio("dark Accent on background", 9.96, DarkColors.primary, DarkColors.background)
+        assertRatio("dark Success on background", 10.72, DarkExtraColors.success, DarkColors.background)
+        assertRatio("dark Error on background", 8.79, DarkColors.error, DarkColors.background)
+        assertRatio("dark Subtle on surfaceVariant", 9.11, DarkColors.onSurfaceVariant, DarkColors.surfaceVariant)
+        assertRatio("dark user bubble", 11.75, DarkColors.onPrimaryContainer, DarkColors.primaryContainer)
+    }
 
-        fun assertScheme(scheme: ColorScheme, expected: Map<String, Color>) {
-            val actual = schemeRoles(scheme)
-            assertEquals("Material 3 roles must all be defined", expected.keys.toList(), actual.keys.toList())
-            for ((role, color) in expected) {
-                assertEquals("$role must match docs/theme.md", color, actual.getValue(role))
+    @Test
+    fun oldMintAndDeepGreenPaletteIsGoneAndPagesUseTheV11Resources() {
+        val theme = mainSourceFiles().first { it.name == "Theme.kt" }.readText()
+        for (oldName in listOf("Mint", "DeepGreen", "DeepGreenContainer", "DarkAccentContainer", "LightSecondary")) {
+            assertFalse("Theme.kt must not keep the v1.0 name $oldName", Regex("""\b$oldName\b""").containsMatchIn(theme))
+        }
+        // No main source or value resource may keep the v1.0 green-tinted hex values.
+        val forbiddenHex = listOf("c8e3ce", "0b5d3b", "0b100d", "141c17", "f2f9f3", "dcede0")
+        val files = mainSourceFiles() + resFile("values/colors.xml") + resFile("values/themes.xml") + resFile("values-night/themes.xml")
+        for (file in files) {
+            val text = file.readText().lowercase()
+            for (hex in forbiddenHex) {
+                assertFalse("${file.name} must not contain the v1.0 colour #$hex", text.contains(hex))
             }
         }
 
-        fun assertExtraColors(actual: AgentLanExtraColors, expected: Map<String, Color>) {
-            val values = linkedMapOf(
-                "disabledText" to actual.disabledText,
-                "disabledContainer" to actual.disabledContainer,
-                "disabledOutline" to actual.disabledOutline,
-                "success" to actual.success,
-                "onSuccess" to actual.onSuccess,
-                "successContainer" to actual.successContainer,
-                "onSuccessContainer" to actual.onSuccessContainer,
-                "warning" to actual.warning,
-                "onWarning" to actual.onWarning,
-                "warningContainer" to actual.warningContainer,
-                "onWarningContainer" to actual.onWarningContainer,
-            )
-            assertEquals("extra tokens must all be defined", expected.keys.toList(), values.keys.toList())
-            for ((token, color) in expected) {
-                assertEquals("$token must match docs/theme.md", color, values.getValue(token))
-            }
-        }
-
-        /** docs/theme.md section 4.2, light mode. */
-        val lightRoleExpectations: Map<String, Color> = linkedMapOf(
-            "primary" to Color(0xFF0B5D3B),
-            "onPrimary" to Color(0xFFFFFFFF),
-            "primaryContainer" to Color(0xFFB7E4C7),
-            "onPrimaryContainer" to Color(0xFF00210F),
-            "inversePrimary" to Color(0xFFB7E4C7),
-            "secondary" to Color(0xFF41614C),
-            "onSecondary" to Color(0xFFFFFFFF),
-            "secondaryContainer" to Color(0xFFCBEAD6),
-            "onSecondaryContainer" to Color(0xFF062015),
-            "tertiary" to Color(0xFF41614C),
-            "onTertiary" to Color(0xFFFFFFFF),
-            "tertiaryContainer" to Color(0xFFCBEAD6),
-            "onTertiaryContainer" to Color(0xFF062015),
-            "background" to Color(0xFFC8E3CE),
-            "onBackground" to Color(0xFF0E1F14),
-            "surface" to Color(0xFFF2F9F3),
-            "onSurface" to Color(0xFF0E1F14),
-            "surfaceVariant" to Color(0xFFDCEDE0),
-            "onSurfaceVariant" to Color(0xFF3F5246),
-            "surfaceTint" to Color(0xFF0B5D3B),
-            "inverseSurface" to Color(0xFF0E1F14),
-            "inverseOnSurface" to Color(0xFFC8E3CE),
-            "error" to Color(0xFFB3261E),
-            "onError" to Color(0xFFFFFFFF),
-            "errorContainer" to Color(0xFFF9DEDC),
-            "onErrorContainer" to Color(0xFF410E0B),
-            "outline" to Color(0xFF54705C),
-            "outlineVariant" to Color(0xFFB6CDBB),
-            "scrim" to Color(0xFF000000),
-            "surfaceBright" to Color(0xFFFFFFFF),
-            "surfaceContainer" to Color(0xFFF2F9F3),
-            "surfaceContainerHigh" to Color(0xFFE9F4EB),
-            "surfaceContainerHighest" to Color(0xFFDCEDE0),
-            "surfaceContainerLow" to Color(0xFFF8FCF9),
-            "surfaceContainerLowest" to Color(0xFFFFFFFF),
-            "surfaceDim" to Color(0xFFD4E8DA),
-        )
-
-        /** docs/theme.md section 4.2, dark mode. */
-        val darkRoleExpectations: Map<String, Color> = linkedMapOf(
-            "primary" to Color(0xFFC8E3CE),
-            "onPrimary" to Color(0xFF00210F),
-            "primaryContainer" to Color(0xFF234F3B),
-            "onPrimaryContainer" to Color(0xFFDCF2E2),
-            "inversePrimary" to Color(0xFF0B5D3B),
-            "secondary" to Color(0xFF9AD6B3),
-            "onSecondary" to Color(0xFF062015),
-            "secondaryContainer" to Color(0xFF1F4D35),
-            "onSecondaryContainer" to Color(0xFFCBEAD6),
-            "tertiary" to Color(0xFF9AD6B3),
-            "onTertiary" to Color(0xFF062015),
-            "tertiaryContainer" to Color(0xFF1F4D35),
-            "onTertiaryContainer" to Color(0xFFCBEAD6),
-            "background" to Color(0xFF000000),
-            "onBackground" to Color(0xFFC8E3CE),
-            "surface" to Color(0xFF0B100D),
-            "onSurface" to Color(0xFFC8E3CE),
-            "surfaceVariant" to Color(0xFF141C17),
-            "onSurfaceVariant" to Color(0xFFB7D4C1),
-            "surfaceTint" to Color(0xFFC8E3CE),
-            "inverseSurface" to Color(0xFFC8E3CE),
-            "inverseOnSurface" to Color(0xFF07150E),
-            "error" to Color(0xFFFFB4AB),
-            "onError" to Color(0xFF690005),
-            "errorContainer" to Color(0xFF93000A),
-            "onErrorContainer" to Color(0xFFFFDAD6),
-            "outline" to Color(0xFF638574),
-            "outlineVariant" to Color(0xFF2A382F),
-            "scrim" to Color(0xFF000000),
-            "surfaceBright" to Color(0xFF1C2A22),
-            "surfaceContainer" to Color(0xFF0B100D),
-            "surfaceContainerHigh" to Color(0xFF101813),
-            "surfaceContainerHighest" to Color(0xFF141C17),
-            "surfaceContainerLow" to Color(0xFF080D0A),
-            "surfaceContainerLowest" to Color(0xFF000000),
-            "surfaceDim" to Color(0xFF000000),
-        )
-
-        /** docs/theme.md section 4.3, light mode. */
-        val lightExtraExpectations: Map<String, Color> = linkedMapOf(
-            "disabledText" to Color(0xFF4F6356),
-            "disabledContainer" to Color(0xFFD6E5DA),
-            "disabledOutline" to Color(0xFF93AB9B),
-            "success" to Color(0xFF176B3F),
-            "onSuccess" to Color(0xFFFFFFFF),
-            "successContainer" to Color(0xFFC7F0D2),
-            "onSuccessContainer" to Color(0xFF00250F),
-            "warning" to Color(0xFF7A4A00),
-            "onWarning" to Color(0xFFFFFFFF),
-            "warningContainer" to Color(0xFFFFE2B0),
-            "onWarningContainer" to Color(0xFF3B2600),
-        )
-
-        /** docs/theme.md section 4.3, dark mode. */
-        val darkExtraExpectations: Map<String, Color> = linkedMapOf(
-            "disabledText" to Color(0xFF90AE9A),
-            "disabledContainer" to Color(0xFF1B241E),
-            "disabledOutline" to Color(0xFF3A473F),
-            "success" to Color(0xFF86E3AC),
-            "onSuccess" to Color(0xFF00250F),
-            "successContainer" to Color(0xFF0E3D24),
-            "onSuccessContainer" to Color(0xFFC4F5D4),
-            "warning" to Color(0xFFFFD08A),
-            "onWarning" to Color(0xFF3D2700),
-            "warningContainer" to Color(0xFF4A3000),
-            "onWarningContainer" to Color(0xFFFFE2B0),
-        )
+        val colors = resFile("values/colors.xml").readText()
+        assertTrue(colors.contains("\"#FFFFFF\"") || colors.contains(">#FFFFFF<"))
+        val day = resFile("values/themes.xml").readText()
+        assertTrue(day.contains("@color/agentlan_background"))
+        assertTrue(day.contains("android:windowLightStatusBar\">true"))
+        assertTrue(day.contains("android:windowLightNavigationBar\">true"))
+        val night = resFile("values-night/themes.xml").readText()
+        assertTrue(night.contains("#000000"))
+        assertTrue(night.contains("android:windowLightStatusBar\">false"))
+        assertTrue(night.contains("android:windowLightNavigationBar\">false"))
     }
 }

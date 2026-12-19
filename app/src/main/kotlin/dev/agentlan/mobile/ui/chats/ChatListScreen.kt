@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -51,9 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.alerts.ChatDeepLink
 import dev.agentlan.mobile.data.ConnectionsFile
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.ThemeMode
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.session.ConnectionPhase
@@ -87,6 +90,8 @@ fun ChatListScreen(
     connections: ConnectionsFile,
     cache: OfflineCache,
     themeMode: ThemeMode,
+    workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+    collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
     onSwitchConnection: (String) -> Unit,
     onEditConnection: (SavedConnection) -> Unit,
     onRemoveConnection: (SavedConnection) -> Unit,
@@ -178,6 +183,8 @@ fun ChatListScreen(
             onUpdatePin = { onEditConnection(connection) },
             onReconnect = onReconnect,
             focusInteractionId = focusInteractionId,
+            workDetailsMode = workDetailsMode,
+            collapseTiming = collapseTiming,
         )
         return
     }
@@ -322,6 +329,9 @@ fun ChatListScreen(
                                 showConnections = false
                                 if (saved.id != connection.id) onSwitchConnection(saved.id)
                             },
+                            colors = RadioButtonDefaults.colors(
+                                unselectedColor = MaterialTheme.colorScheme.outline,
+                            ),
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -368,7 +378,7 @@ fun ChatListScreen(
                 Text(
                     "Theme",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ThemeMode.entries.forEach { mode ->

@@ -17,9 +17,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,6 +33,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.AppGraph
 import dev.agentlan.mobile.alerts.ChatDeepLink
@@ -80,6 +85,16 @@ fun AppRoot(graph: AppGraph) {
     var editBusy by remember { mutableStateOf(false) }
     var settingsReturn by rememberSaveable { mutableStateOf(AppRoute.Chats.name) }
     var chatTarget by remember { mutableStateOf<ChatDeepLink?>(null) }
+    var foregroundTick by remember { mutableIntStateOf(0) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) foregroundTick += 1
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         graph.connectionStore.ensureLoaded()
@@ -90,8 +105,19 @@ fun AppRoot(graph: AppGraph) {
     }
 
     val activeConnection = connectionsFile.active()
+    // Opening AgentLAN (cold start or returning to the foreground) clears a
+    // previous Stop AgentLAN and restores the saved connection and alerts.
+    LaunchedEffect(booted, foregroundTick) {
+        if (booted && foregroundTick > 0) {
+            graph.restoreBackgroundWork(
+                active = connectionsFile.active(),
+                connections = connectionsFile.connections,
+            )
+        }
+    }
     LaunchedEffect(
         booted,
+        foregroundTick,
         activeConnection?.id,
         activeConnection?.baseUrl,
         activeConnection?.name,
@@ -108,7 +134,7 @@ fun AppRoot(graph: AppGraph) {
     val alertSignature = connectionsFile.connections.joinToString("|") {
         "${it.id}:${it.alertsEnabled}:${it.pinSaved}:${it.baseUrl}"
     }
-    LaunchedEffect(booted, alertSignature) {
+    LaunchedEffect(booted, foregroundTick, alertSignature) {
         if (booted) graph.syncAlertService(connectionsFile.connections)
     }
     // Notification deep link: select the connection and open the exact chat (with its pending request ready).
@@ -233,6 +259,15 @@ fun AppRoot(graph: AppGraph) {
                     },
                     onRemove = { connection -> removeConnection(connection) },
                     onOpenSettings = { openSettings() },
+                    nearbyPromptSeen = settings.nearbyPermissionPromptSeen,
+                    nearbyRequested = settings.nearbyPermissionRequested,
+                    onMarkNearbyPromptSeen = {
+                        scope.launch { graph.settingsStore.setNearbyPermissionPromptSeen(true) }
+                    },
+                    onMarkNearbyRequested = {
+                        scope.launch { graph.settingsStore.setNearbyPermissionRequested(true) }
+                    },
+                    modalOpen = showManual || editId != null || busyLabel != null,
                 )
 
                 AppRoute.Chats -> {
@@ -245,6 +280,8 @@ fun AppRoot(graph: AppGraph) {
                                 connections = connectionsFile,
                                 cache = graph.cache,
                                 themeMode = settings.themeMode,
+                                workDetailsMode = settings.workDetails,
+                                collapseTiming = settings.collapseTiming,
                                 onSwitchConnection = { id ->
                                     scope.launch { graph.connectionStore.select(id) }
                                 },

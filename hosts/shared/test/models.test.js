@@ -4,11 +4,14 @@ import {
   HostError,
   createHello,
   isAlertEvent,
+  modelThinkingIds,
   normalizeAttachment,
   normalizeInteraction,
+  normalizeModelOption,
   normalizeSessionSummary,
   normalizeTranscriptItem,
   normalizeWorkspace,
+  resolveModelThinking,
   validateInteractionAnswer,
   validatePublishableEvent,
   workspaceFromPath,
@@ -20,7 +23,16 @@ test('createHello builds the protocol hello message', () => {
     name: 'Desk DSH',
     version: '1.0.0',
     capabilities: { pin: true },
-    models: [{ id: 'm1', label: 'Model 1', supportsVision: true, ignored: 'x' }],
+    models: [
+      { id: 'm1', label: 'Model 1', supportsVision: true, ignored: 'x' },
+      {
+        id: 'm2',
+        label: 'Model 2',
+        supportsThinking: true,
+        thinking: [{ id: 'low', label: 'Low' }],
+        defaultThinking: 'low',
+      },
+    ],
     thinking: [{ id: 'low', label: 'Low' }],
     defaultModel: 'm1',
     defaultThinking: 'low',
@@ -34,13 +46,63 @@ test('createHello builds the protocol hello message', () => {
   assert.equal(hello.serverTime, 1234);
   assert.equal(hello.capabilities.pin, true);
   assert.equal(hello.capabilities.archive, false);
-  assert.equal(hello.models.length, 1);
+  assert.equal(hello.models.length, 2);
   assert.deepEqual(hello.models[0], { id: 'm1', label: 'Model 1', supportsVision: true });
+  assert.deepEqual(hello.models[1], {
+    id: 'm2',
+    label: 'Model 2',
+    supportsThinking: true,
+    thinking: [{ id: 'low', label: 'Low' }],
+    defaultThinking: 'low',
+  });
   assert.deepEqual(hello.thinking, [{ id: 'low', label: 'Low' }]);
   assert.equal(hello.defaultModel, 'm1');
   assert.equal(hello.defaultThinking, 'low');
   assert.throws(() => createHello({ harness: '', name: 'x', version: '1', capabilities: {} }), TypeError);
   assert.throws(() => createHello({ harness: 'dsh', name: 'x', version: '1', capabilities: {}, models: [{ id: 'm' }] }), TypeError);
+});
+
+test('per-model thinking fields are normalized, preserved and resolved', () => {
+  const model = normalizeModelOption({
+    id: 'm1',
+    label: 'Model 1',
+    supportsThinking: true,
+    thinking: [
+      { id: 'low', label: 'Low' },
+      { id: 'high', label: 'High' },
+      { id: 'low', label: 'Duplicate' },
+    ],
+    defaultThinking: 'high',
+  });
+  assert.deepEqual(model.thinking, [
+    { id: 'low', label: 'Low' },
+    { id: 'high', label: 'High' },
+  ]);
+  assert.equal(model.defaultThinking, 'high');
+  assert.deepEqual(modelThinkingIds(model), ['low', 'high']);
+  assert.equal(resolveModelThinking(model, 'low'), 'low');
+  assert.equal(resolveModelThinking(model, 'medium'), 'high');
+  assert.equal(resolveModelThinking({ ...model, defaultThinking: undefined }, 'medium'), 'low');
+  assert.equal(resolveModelThinking({ id: 'm2', label: 'No levels', thinking: [] }, 'high'), undefined);
+  assert.equal(resolveModelThinking({ id: 'm3', label: 'Legacy' }, 'high'), undefined);
+
+  // Invalid defaultThinking is ignored; an explicit empty list is preserved.
+  const ignored = normalizeModelOption({
+    id: 'm4',
+    label: 'M4',
+    supportsThinking: true,
+    thinking: [{ id: 'low', label: 'Low' }],
+    defaultThinking: 'high',
+  });
+  assert.equal(ignored.defaultThinking, undefined);
+  assert.deepEqual(modelThinkingIds(ignored), ['low']);
+  const noLevels = normalizeModelOption({ id: 'm5', label: 'M5', supportsThinking: false, thinking: [] });
+  assert.deepEqual(noLevels.thinking, []);
+  assert.equal(noLevels.supportsThinking, false);
+  const legacy = normalizeModelOption({ id: 'm6', label: 'M6' });
+  assert.ok(!('thinking' in legacy));
+  assert.throws(() => normalizeModelOption({ id: 'm7', label: 'M7', thinking: 'low' }), TypeError);
+  assert.throws(() => normalizeModelOption({ id: 'm8', label: 'M8', thinking: [{ id: 'low' }] }), TypeError);
 });
 
 test('session summaries are normalized with defaults', () => {

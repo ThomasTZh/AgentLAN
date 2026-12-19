@@ -10,6 +10,7 @@
  */
 
 import dgram from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { MDNS_SERVICE_NAME, PROTOCOL_VERSION } from './protocol.js';
 import { isIPv4, isPrivateIPv4 } from './network.js';
@@ -76,8 +77,14 @@ export function decodeDnsName(buffer, offset) {
   return { name: labels.join('.'), offset: endOffset };
 }
 
-/** Build a DNS query message (used by tests and diagnostic clients). */
-export function encodeDnsQuery({ name, type = TYPE.PTR, id = 0 } = {}) {
+/**
+ * Build a DNS query message (used by tests and diagnostic clients).
+ *
+ * `unicastResponse: true` sets the QU bit (the top bit of QCLASS), which asks
+ * responders to answer the querier directly. Android's NsdManager sends its
+ * first discovery query with QU set, then retries with QM (multicast).
+ */
+export function encodeDnsQuery({ name, type = TYPE.PTR, id = 0, unicastResponse = false } = {}) {
   const header = Buffer.alloc(12);
   header.writeUInt16BE(id, 0);
   header.writeUInt16BE(0, 2); // standard query
@@ -85,7 +92,11 @@ export function encodeDnsQuery({ name, type = TYPE.PTR, id = 0 } = {}) {
   header.writeUInt16BE(0, 6);
   header.writeUInt16BE(0, 8);
   header.writeUInt16BE(0, 10);
-  const question = Buffer.concat([encodeDnsName(name), uint16(type), uint16(CLASS_IN)]);
+  const question = Buffer.concat([
+    encodeDnsName(name),
+    uint16(type),
+    uint16(unicastResponse ? CLASS_IN | 0x8000 : CLASS_IN),
+  ]);
   return Buffer.concat([header, question]);
 }
 
@@ -106,7 +117,12 @@ export function parseDnsMessage(buffer) {
       const type = buffer.readUInt16BE(offset);
       const klass = buffer.readUInt16BE(offset + 2);
       offset += 4;
-      questions.push({ name: decoded.name, type, class: klass & 0x7fff });
+      questions.push({
+        name: decoded.name,
+        type,
+        class: klass & 0x7fff,
+        unicastResponse: (klass & 0x8000) !== 0,
+      });
     }
     return { id, flags, isResponse: (flags & 0x8000) !== 0, questions, answerCount };
   } catch {
@@ -134,18 +150,158 @@ function sanitizeHostLabel(hostLabel) {
   return cleaned.length > 0 ? cleaned : 'agentlan';
 }
 
-/** Detect private IPv4 LAN addresses on this machine. */
-export function detectLanAddresses() {
-  const addresses = [];
-  const interfaces = os.networkInterfaces();
-  for (const entries of Object.values(interfaces)) {
+/**
+ * Interface names that are not the phone's LAN: loopback, container bridges,
+ * tunnels and overlays (Tailscale `utun`/`tailscale`, WireGuard, OpenVPN,
+ * ZeroTier and similar). A host that also has a physical LAN interface must
+ * not auto-detect addresses on these.
+ */
+const VIRTUAL_INTERFACE_PATTERN =
+  /^(?:lo|docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|utun|wg|tailscale|zt|ppp|nordlynx|mullvad|proton|surfshark|warp)/i;
+
+function ipv4InterfaceEntry(entry) {
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    (entry.family === 'IPv4' || entry.family === 4) &&
+    typeof entry.address === 'string' &&
+    isIPv4(entry.address)
+  );
+}
+
+function isIpv4LinkLocal(address) {
+  return typeof address === 'string' && address.startsWith('169.254.');
+}
+
+/**
+ * Default-route interface names from the main IPv4 routing table (Linux
+ * /proc/net/route), lowest metric first. Tailscale-style policy tables are not
+ * shown here, which is what lets us pick the LAN interface rather than the
+ * overlay. Returns an empty array when the file is unavailable.
+ */
+export function detectDefaultRouteInterfaces() {
+  try {
+    const rows = readFileSync('/proc/net/route', 'utf8').trim().split('\n').slice(1);
+    const routes = [];
+    for (const row of rows) {
+      const columns = row.trim().split(/\s+/);
+      if (columns.length < 8) continue;
+      const [name, destination, , flagsText, , , metricText] = columns;
+      if (destination !== '00000000') continue;
+      const flags = Number.parseInt(flagsText, 16);
+      if (!Number.isFinite(flags) || (flags & 0x1) === 0) continue; // RTF_UP
+      routes.push({ name, metric: Number.parseInt(metricText, 10) || 0 });
+    }
+    routes.sort((left, right) => left.metric - right.metric);
+    return [...new Set(routes.map((route) => route.name))];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Detect private IPv4 LAN addresses on this machine, primary first.
+ *
+ * Auto-detection prefers the physical interface holding the main IPv4 default
+ * route (normally the Wi-Fi/Ethernet LAN shared with the phone) and skips
+ * loopback, VPN/overlay and container-bridge interfaces when a physical
+ * interface has an address. CGNAT overlay addresses (100.64.0.0/10) are
+ * rejected by `isPrivateIPv4` regardless. Virtual interfaces are used only as
+ * a fallback when no physical interface has a private IPv4 address (for
+ * example inside a container). Parameters exist so tests can inject fixtures.
+ *
+ * @param {{
+ *   networkInterfaces?: ReturnType<typeof os.networkInterfaces>,
+ *   defaultRouteInterfaces?: string[],
+ * }} [options]
+ * @returns {string[]}
+ */
+export function detectLanAddresses({
+  networkInterfaces = os.networkInterfaces(),
+  defaultRouteInterfaces = detectDefaultRouteInterfaces(),
+} = {}) {
+  const routeRank = new Map();
+  for (const name of Array.isArray(defaultRouteInterfaces) ? defaultRouteInterfaces : []) {
+    if (typeof name === 'string' && !routeRank.has(name)) routeRank.set(name, routeRank.size);
+  }
+  const physical = [];
+  const virtual = [];
+  for (const [name, entries] of Object.entries(networkInterfaces ?? {})) {
+    const addresses = [];
+    let hasHardwareAddress = false;
     for (const entry of entries ?? []) {
-      if (entry.family !== 'IPv4' || entry.internal) continue;
+      if (!ipv4InterfaceEntry(entry) || entry.internal) continue;
+      if (typeof entry.mac === 'string' && /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i.test(entry.mac) && entry.mac !== '00:00:00:00:00:00') {
+        hasHardwareAddress = true;
+      }
       if (!isPrivateIPv4(entry.address)) continue;
       if (!addresses.includes(entry.address)) addresses.push(entry.address);
     }
+    if (addresses.length === 0) continue;
+    const rfc1918 = addresses.filter((address) => !isIpv4LinkLocal(address));
+    const candidate = {
+      name,
+      addresses: rfc1918.length > 0 ? rfc1918 : addresses,
+      // Tunnels and overlays have no hardware MAC even when their name is
+      // unusual (custom WireGuard/OpenVPN interface names).
+      virtual: VIRTUAL_INTERFACE_PATTERN.test(name) || !hasHardwareAddress,
+    };
+    (candidate.virtual ? virtual : physical).push(candidate);
+  }
+  const ordered = physical.length > 0 ? physical : virtual;
+  ordered.sort((left, right) => {
+    const leftLinkLocal = left.addresses.every(isIpv4LinkLocal);
+    const rightLinkLocal = right.addresses.every(isIpv4LinkLocal);
+    if (leftLinkLocal !== rightLinkLocal) return leftLinkLocal ? 1 : -1;
+    const leftRoute = routeRank.has(left.name) ? routeRank.get(left.name) : Number.MAX_SAFE_INTEGER;
+    const rightRoute = routeRank.has(right.name) ? routeRank.get(right.name) : Number.MAX_SAFE_INTEGER;
+    return leftRoute - rightRoute;
+  });
+  const addresses = [];
+  for (const candidate of ordered) {
+    for (const address of candidate.addresses) {
+      if (!addresses.includes(address)) addresses.push(address);
+    }
   }
   return addresses;
+}
+
+/**
+ * Group advertised IPv4 addresses by the local interface that owns them.
+ *
+ * Each group becomes one multicast socket joined to `224.0.0.251` on that
+ * interface, with the socket's outgoing multicast interface set to the group's
+ * primary address. This is what keeps mDNS on the LAN when the OS routing
+ * table sends 224.0.0.251 somewhere else, for example a Tailscale `utun`
+ * device that captured the default route. Addresses that are not assigned to
+ * any local interface fall into a fallback group that uses the OS default
+ * multicast route.
+ *
+ * @param {string[]} addresses
+ * @param {ReturnType<typeof os.networkInterfaces>} [networkInterfaces]
+ * @returns {{ interface: string | null, localAddress: string | null, addresses: string[] }[]}
+ */
+export function resolveMdnsInterfaces(addresses, networkInterfaces = os.networkInterfaces()) {
+  const owners = new Map();
+  for (const [name, entries] of Object.entries(networkInterfaces ?? {})) {
+    for (const entry of entries ?? []) {
+      if (ipv4InterfaceEntry(entry) && !owners.has(entry.address)) owners.set(entry.address, name);
+    }
+  }
+  const groups = new Map();
+  for (const address of Array.isArray(addresses) ? addresses : []) {
+    const name = owners.get(address) ?? null;
+    const key = name ?? '';
+    if (!groups.has(key)) groups.set(key, { interface: name, localAddress: null, addresses: [] });
+    const group = groups.get(key);
+    if (!group.addresses.includes(address)) group.addresses.push(address);
+  }
+  if (groups.size === 0) return [{ interface: null, localAddress: null, addresses: [] }];
+  return [...groups.values()].map((group) => ({
+    interface: group.interface,
+    localAddress: group.addresses.find((address) => !isIpv4LinkLocal(address)) ?? group.addresses[0] ?? null,
+    addresses: group.addresses,
+  }));
 }
 
 /**
@@ -170,9 +326,11 @@ export function normalizeMdnsConfig(config) {
   const version = config.version ?? PROTOCOL_VERSION;
   const instanceLabel = sanitizeInstanceLabel(name);
   const hostLabel = sanitizeHostLabel(config.hostLabel ?? os.hostname());
-  const addresses = Array.isArray(config.addresses) ? config.addresses : detectLanAddresses();
-  for (const address of addresses) {
+  const rawAddresses = Array.isArray(config.addresses) ? config.addresses : detectLanAddresses();
+  const addresses = [];
+  for (const address of rawAddresses) {
     if (!isIPv4(address)) throw new TypeError(`mDNS addresses must be IPv4: ${address}`);
+    if (!addresses.includes(address)) addresses.push(address);
   }
   return {
     name,
@@ -182,7 +340,7 @@ export function normalizeMdnsConfig(config) {
     instanceLabel,
     instanceName: `${instanceLabel}.${MDNS_SERVICE_NAME}`,
     targetName: `${hostLabel}.local`,
-    addresses: [...addresses],
+    addresses,
     txt: {
       version: String(version),
       harness: config.harness,
@@ -272,12 +430,13 @@ export function buildAnnouncement(config, { ttl = MDNS_DEFAULT_TTL, goodbye = fa
 
 /**
  * Build the DNS response for a query message, or null when the query is not for
- * the advertised AgentLAN service.
+ * the advertised AgentLAN service. `id` defaults to the query ID; pass 0 for a
+ * multicast response (RFC 6762 requires multicast responses to use ID 0).
  *
  * @param {object} config normalized or raw mDNS config
  * @param {Buffer} queryBuffer
  */
-export function buildResponse(config, queryBuffer, { ttl = MDNS_DEFAULT_TTL } = {}) {
+export function buildResponse(config, queryBuffer, { ttl = MDNS_DEFAULT_TTL, id } = {}) {
   const normalized = config.instanceName ? config : normalizeMdnsConfig(config);
   const message = parseDnsMessage(queryBuffer);
   if (!message || message.isResponse) return null;
@@ -321,80 +480,176 @@ export function buildResponse(config, queryBuffer, { ttl = MDNS_DEFAULT_TTL } = 
   }
 
   if (!matched) return null;
-  return buildMessage({ id: message.id, answers, additionals });
+  return buildMessage({ id: id ?? message.id, answers, additionals });
 }
 
 /**
  * Start the mDNS advertiser.
  *
+ * One UDP socket is created per local interface that owns an advertised
+ * address. Each socket binds wildcard port 5353 (SO_REUSEADDR), joins
+ * 224.0.0.251 on its own interface and sets the outgoing multicast interface
+ * to that interface's address, so announcements and query responses cannot be
+ * steered into a VPN/overlay by the OS multicast route. Announcements from a
+ * socket carry only that interface's A records.
+ *
  * @param {object} config mDNS configuration (name, harness, port, version, hostLabel, addresses)
- * @param {{ createSocket?: () => import('node:dgram').Socket, logger?: { warn: Function, info?: Function } }} [deps]
- * @returns {{ service: string, instanceName: string, targetName: string, port: number, close: () => void }}
+ * @param {{
+ *   createSocket?: (group?: object) => import('node:dgram').Socket,
+ *   logger?: { warn: Function, info?: Function },
+ *   networkInterfaces?: ReturnType<typeof os.networkInterfaces>,
+ * }} [deps]
+ * @returns {{
+ *   service: string,
+ *   instanceName: string,
+ *   targetName: string,
+ *   port: number,
+ *   address: string,
+ *   bindings: { interface: string | null, address: string | null, addresses: string[] }[],
+ *   close: () => void,
+ * }}
  */
-export function startMdnsAdvertiser(config, { createSocket, logger } = {}) {
+export function startMdnsAdvertiser(config, { createSocket, logger, networkInterfaces } = {}) {
   const normalized = config.instanceName ? config : normalizeMdnsConfig(config);
   const makeSocket = createSocket ?? (() => dgram.createSocket({ type: 'udp4', reuseAddr: true }));
-  const socket = makeSocket();
+  const groups = resolveMdnsInterfaces(normalized.addresses, networkInterfaces ?? os.networkInterfaces());
   let closed = false;
   const timers = [];
+  const sockets = [];
+  const warned = new Set();
 
-  const send = (buffer, port = MDNS_PORT, address = MDNS_ADDRESS) => {
+  const warnOnce = (key, message, meta) => {
+    if (warned.has(key)) return;
+    warned.add(key);
+    logger?.warn?.(message, meta);
+  };
+
+  for (const group of groups) {
+    const groupConfig = { ...normalized, addresses: [...group.addresses] };
+    let socket;
     try {
-      socket.send(buffer, 0, buffer.length, port, address, () => {});
+      socket = makeSocket(group);
     } catch (error) {
-      logger?.warn?.('mDNS send failed', { message: error?.message ?? String(error) });
+      logger?.warn?.('mDNS socket creation failed', {
+        message: error?.message ?? String(error),
+        interface: group.interface ?? undefined,
+      });
+      continue;
     }
-  };
+    const state = { socket, group, config: groupConfig, closed: false, announce: null };
+    sockets.push(state);
 
-  const announce = (goodbye = false) => {
-    if (closed && !goodbye) return;
-    send(buildAnnouncement(normalized, { goodbye }));
-  };
-
-  socket.on('message', (message, rinfo) => {
-    if (closed) return;
-    try {
-      const response = buildResponse(normalized, message);
-      if (!response) return;
-      if (rinfo && rinfo.port && rinfo.port !== MDNS_PORT && rinfo.address) {
-        send(response, rinfo.port, rinfo.address);
-      } else {
-        send(response);
+    const send = (buffer, port = MDNS_PORT, address = MDNS_ADDRESS) => {
+      const failureKey = `send:${group.interface ?? 'default'}:${group.localAddress ?? ''}`;
+      try {
+        socket.send(buffer, 0, buffer.length, port, address, (error) => {
+          if (!error) return;
+          warnOnce(failureKey, 'mDNS send failed', {
+            code: error?.code ?? undefined,
+            message: error?.message ?? String(error),
+            interface: group.interface ?? undefined,
+            localAddress: group.localAddress ?? undefined,
+            destination: `${address}:${port}`,
+          });
+        });
+      } catch (error) {
+        warnOnce(failureKey, 'mDNS send failed', {
+          code: error?.code ?? undefined,
+          message: error?.message ?? String(error),
+          interface: group.interface ?? undefined,
+          localAddress: group.localAddress ?? undefined,
+          destination: `${address}:${port}`,
+        });
       }
-    } catch (error) {
-      logger?.warn?.('mDNS query handling failed', { message: error?.message ?? String(error) });
-    }
-  });
+    };
 
-  socket.on('error', (error) => {
-    logger?.warn?.('mDNS socket error', { code: error?.code ?? error?.message ?? String(error) });
-    if (!closed) {
-      closed = true;
+    const announce = (goodbye = false) => {
+      if ((closed && !goodbye) || state.closed) return;
+      send(buildAnnouncement(groupConfig, { goodbye }));
+    };
+    state.announce = announce;
+
+    socket.on('message', (message, rinfo) => {
+      if (closed || state.closed) return;
+      try {
+        const query = parseDnsMessage(message);
+        if (!query || query.isResponse) return;
+        // A QU question asks for a direct unicast reply even when the querier
+        // uses port 5353 (Android's NsdManager does this for its first query).
+        const unicastResponse = query.questions.some((question) => question.unicastResponse);
+        const direct = Boolean(rinfo && rinfo.port && rinfo.address && (rinfo.port !== MDNS_PORT || unicastResponse));
+        const response = buildResponse(groupConfig, message, { id: direct ? query.id : 0 });
+        if (!response) return;
+        if (direct) send(response, rinfo.port, rinfo.address);
+        else send(response);
+      } catch (error) {
+        logger?.warn?.('mDNS query handling failed', { message: error?.message ?? String(error) });
+      }
+    });
+
+    socket.on('error', (error) => {
+      logger?.warn?.('mDNS socket error', {
+        code: error?.code ?? error?.message ?? String(error),
+        interface: group.interface ?? undefined,
+      });
+      if (!state.closed) {
+        state.closed = true;
+        try {
+          socket.close();
+        } catch {
+          // already closed
+        }
+      }
+    });
+
+    const interfaceBound = Boolean(group.interface && group.localAddress);
+    try {
+      socket.bind(MDNS_PORT, () => {
+        if (closed || state.closed) return;
+        if (interfaceBound) {
+          try {
+            socket.setMulticastInterface(group.localAddress);
+          } catch (error) {
+            logger?.warn?.('mDNS interface selection failed', {
+              message: error?.message ?? String(error),
+              interface: group.interface,
+              address: group.localAddress,
+            });
+          }
+        }
+        try {
+          if (interfaceBound) socket.addMembership(MDNS_ADDRESS, group.localAddress);
+          else socket.addMembership(MDNS_ADDRESS);
+        } catch (error) {
+          logger?.warn?.('mDNS membership failed', {
+            message: error?.message ?? String(error),
+            interface: group.interface ?? undefined,
+            address: group.localAddress ?? undefined,
+          });
+        }
+        try {
+          socket.setMulticastTTL(255);
+        } catch {
+          // not fatal
+        }
+        announce();
+        const timer = setTimeout(() => announce(), 1000);
+        timer.unref?.();
+        timers.push(timer);
+      });
+    } catch (error) {
+      state.closed = true;
+      logger?.warn?.('mDNS bind failed', {
+        message: error?.message ?? String(error),
+        interface: group.interface ?? undefined,
+      });
       try {
         socket.close();
       } catch {
         // already closed
       }
     }
-  });
-
-  socket.bind(MDNS_PORT, () => {
-    if (closed) return;
-    try {
-      socket.addMembership(MDNS_ADDRESS);
-    } catch (error) {
-      logger?.warn?.('mDNS membership failed', { message: error?.message ?? String(error) });
-    }
-    try {
-      socket.setMulticastTTL(255);
-    } catch {
-      // not fatal
-    }
-    announce();
-    const timer = setTimeout(() => announce(), 1000);
-    timer.unref?.();
-    timers.push(timer);
-  });
+  }
 
   return {
     service: MDNS_SERVICE_NAME,
@@ -402,20 +657,31 @@ export function startMdnsAdvertiser(config, { createSocket, logger } = {}) {
     targetName: normalized.targetName,
     port: normalized.port,
     address: MDNS_ADDRESS,
+    bindings: groups.map((group) => ({
+      interface: group.interface,
+      address: group.interface ? group.localAddress : null,
+      addresses: [...group.addresses],
+    })),
     close() {
       if (closed) return;
-      announce(true);
       closed = true;
       for (const timer of timers) clearTimeout(timer);
-      try {
-        socket.dropMembership(MDNS_ADDRESS);
-      } catch {
-        // membership may not exist
-      }
-      try {
-        socket.close();
-      } catch {
-        // already closed
+      for (const state of sockets) {
+        if (!state.closed) state.announce?.(true);
+        try {
+          if (state.group.interface && state.group.localAddress) {
+            state.socket.dropMembership(MDNS_ADDRESS, state.group.localAddress);
+          } else {
+            state.socket.dropMembership(MDNS_ADDRESS);
+          }
+        } catch {
+          // membership may not exist
+        }
+        try {
+          state.socket.close();
+        } catch {
+          // already closed
+        }
       }
     },
   };

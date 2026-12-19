@@ -56,10 +56,23 @@ class AlertSettingsTest {
 
     @Test
     fun summaryReflectsTheWatchedConnectionCount() {
-        assertTrue(AlertSettings.summary(emptyList()).contains("off"))
-        assertTrue(AlertSettings.summary(listOf(connection("a"))).contains("on for 1 connection"))
-        assertTrue(AlertSettings.summary(listOf(connection("a"), connection("b"))).contains("on for 2 connections"))
-        assertTrue(AlertSettings.summary(listOf(connection("a", alertsEnabled = false))).contains("off"))
+        assertEquals("Background alerts are off.", AlertSettings.summary(emptyList()))
+        assertEquals(
+            "Background alerts are running for 1 connection.",
+            AlertSettings.summary(listOf(connection("a"))),
+        )
+        assertEquals(
+            "Background alerts are running for 2 connections.",
+            AlertSettings.summary(listOf(connection("a"), connection("b"))),
+        )
+        assertEquals(
+            "Background alerts are off.",
+            AlertSettings.summary(listOf(connection("a", alertsEnabled = false))),
+        )
+        assertEquals(
+            "Background alerts are off.",
+            AlertSettings.summary(listOf(connection("a", pinSaved = false))),
+        )
     }
 
     @Test

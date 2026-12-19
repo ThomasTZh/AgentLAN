@@ -119,7 +119,7 @@ fun ChatListContent(
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .clickable { actions.onOpenConnections() }
@@ -133,6 +133,7 @@ fun ChatListContent(
                             connectionName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -155,10 +156,16 @@ fun ChatListContent(
                 is ChatConnectionUi.Offline -> "Offline · showing saved chats"
                 is ChatConnectionUi.AuthProblem -> "PIN needed"
             }
+            val stateColor = when (state.connection) {
+                is ChatConnectionUi.Online -> extra.success
+                is ChatConnectionUi.Connecting -> MaterialTheme.colorScheme.primary
+                is ChatConnectionUi.Offline -> MaterialTheme.colorScheme.onSurfaceVariant
+                is ChatConnectionUi.AuthProblem -> MaterialTheme.colorScheme.error
+            }
             Text(
                 stateText,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = stateColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -212,7 +219,7 @@ fun ChatListContent(
                         Text(
                             notice,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = { actions.onDismissNotice() }) { Text("Dismiss") }
@@ -233,7 +240,11 @@ fun ChatListContent(
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Column(Modifier.padding(14.dp)) {
-                            Text("The host needs attention", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "The host needs attention",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                             Text(
                                 connection.message,
                                 style = MaterialTheme.typography.bodySmall,
@@ -269,7 +280,11 @@ fun ChatListContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("Offline", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Offline",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                                 Text(
                                     connection.reason,
                                     style = MaterialTheme.typography.bodySmall,
@@ -325,6 +340,8 @@ fun ChatListContent(
                 onClick = { actions.onNewChat() },
                 icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                 text = { Text("New chat") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -416,7 +433,7 @@ private fun SectionHeader(label: String) {
     Text(
         label,
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = MaterialTheme.colorScheme.primary,
         modifier = Modifier
             .padding(start = 8.dp, top = 10.dp, bottom = 4.dp)
             .testTag("section-${label.lowercase()}"),

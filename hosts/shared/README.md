@@ -15,14 +15,15 @@ node --test
 | Module | Exports |
 | --- | --- |
 | `src/protocol.js` | Protocol constants, `PATHS`, `ERROR_CODES`, `CAPABILITY_KEYS`, `COMMAND_NAMES`, `HostError`, capability and parameter validation. |
-| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models; `createHello`; `validateInteractionAnswer`; event validation. |
+| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models (including optional per-model `thinking`/`defaultThinking`); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `validateInteractionAnswer`; event validation. |
 | `src/interactions.js` | `InteractionStore`: pending/settled interaction lifecycle with first-answer-wins semantics, timeouts and cancellation. |
 | `src/auth.js` | PIN file helpers (`loadOrCreatePin`, `defaultPinPath`), `AuthStore` (constant-time PIN check, per-IP lockout, session tokens), cookie helpers, `RateLimiter`. |
 | `src/network.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard` (private-LAN peer guard). |
 | `src/pairing.js` | `formatPairingUri`, `parsePairingUri` for QR pairing codes. |
 | `src/upload.js` | Binary-safe multipart parser, filename sanitizing, `writeUploadFile`, `createUploadId`, `mimeKind`. |
 | `src/workspace.js` | `createWorkspaceBrowser` (allowed roots, symlink-safe folder browse), path helpers. |
-| `src/mdns.js` | Minimal mDNS responder for `_agentlan._tcp` (TXT `version`, `harness`, `name`). |
+| `src/mdns.js` | Minimal mDNS responder for `_agentlan._tcp` (TXT `version`, `harness`, `name`), interface-bound multicast sockets, LAN address detection (`detectLanAddresses`, `detectDefaultRouteInterfaces`, `resolveMdnsInterfaces`). |
+| `scripts/mdns-diag.mjs` | Diagnostic: shows detected LAN interfaces/bindings and the OS multicast route; `--probe` queries `_agentlan._tcp.local` on each selected interface. |
 | `src/websocket.js` | RFC 6455 server codec (`FrameParser`, `WebSocketConnection`, `acceptWebSocket`). |
 | `src/server.js` | `HostServer` / `createHostServer`: HTTP routes, WebSocket sessions, subscriptions, broadcasts. |
 | `src/logger.js` | `createLogger` and `redactSecrets` so PINs and cookies stay out of logs. |
@@ -56,7 +57,15 @@ const host = createHostServer({
     stop: true, interactions: true, alerts: true,
     deliveryTicks: false, liveFollow: true,
   },
-  models: [{ id: 'deepseek-flash', label: 'DeepSeek Flash' }],
+  models: [
+    {
+      id: 'deepseek-flash',
+      label: 'DeepSeek Flash',
+      supportsThinking: true,
+      thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
+      defaultThinking: 'low',
+    },
+  ],
   thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
   defaultModel: 'deepseek-flash',
   defaultThinking: 'low',
@@ -84,6 +93,58 @@ host stop can never hang forever on a lingering transport; this matters for
 hosts embedded in a process that awaits plugin unload (DSH HMR). A
 `WebSocketConnection` also destroys its socket as soon as the peer ends, so a
 half-open upgraded socket is not left behind in the first place.
+
+## Model-specific thinking levels
+
+Protocol 1 optionally adds per-model `thinking` arrays and `defaultThinking` on
+`hello.models[]` (see `docs/host-protocol.md` section 7). `normalizeModelOption`
+preserves and validates them: an explicit `thinking: []` is kept as a
+no-levels model, an unknown `defaultThinking` is ignored, and duplicate level
+ids are removed. `modelThinkingIds(model)` returns the valid ids;
+`resolveModelThinking(model, current)` implements the host fallback order:
+keep the current level when valid, else the model's `defaultThinking`, else the
+first level, else `undefined`. Adapters use the helper so `session.setModel`,
+`sessions.create` and every SessionSummary keep a valid model/thinking pair;
+top-level `thinking` stays the union catalog for old clients.
+
+## mDNS advertisement and LAN interface selection
+
+`startMdnsAdvertiser` advertises `_agentlan._tcp.local` with TXT `version=1`,
+`harness`, `name` and A records for the advertised private IPv4 addresses. It
+creates one UDP socket per local interface that owns an advertised address:
+each socket binds `0.0.0.0:5353` with `SO_REUSEADDR` (sharing the port with
+Avahi and systemd-resolved), joins `224.0.0.251` on that interface, sets the
+outgoing multicast interface to the interface address, and announces only that
+interface's A records. A host with several LAN interfaces therefore advertises
+each address on the interface that can reach it; a VPN/overlay default route
+cannot capture the mDNS traffic.
+
+`detectLanAddresses()` picks the intended LAN address first: the physical
+interface holding the main IPv4 default route (from `/proc/net/route` on
+Linux), skipping virtual interfaces (`utun`, `tailscale`, `wg`, `tun`, `docker`,
+`br-*`, `virbr`, `veth`, and similar) and CGNAT `100.64.0.0/10` overlay
+addresses. Virtual interfaces are used only when no physical interface has a
+private IPv4 address. `resolveMdnsInterfaces(addresses)` maps each advertised
+address back to its interface; addresses that are not assigned locally fall
+back to the OS default multicast route. Pass `mdns: { addresses: [...] }` (DSH
+config or `HostServer` options) to override detection.
+
+Send failures (for example `EPERM` from an overlay device) are reported once
+per interface as `mDNS send failed` log warnings instead of being swallowed; a
+failing socket does not silence the other interfaces. A QU (unicast-response)
+question is answered directly to the querier even when it uses port 5353, as
+Android's `NsdManager` does for its first discovery query.
+
+Useful diagnostics on a real host:
+
+```sh
+node scripts/mdns-diag.mjs           # interfaces, bindings, OS multicast route
+node scripts/mdns-diag.mjs --probe   # query _agentlan._tcp.local on each LAN interface
+```
+
+Tests inject `networkInterfaces` and `defaultRouteInterfaces` fixtures so
+detection and per-interface bindings are covered without depending on the
+machine's real network (`test/mdns.test.js`).
 
 ## Adapter shape
 

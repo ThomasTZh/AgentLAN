@@ -18,66 +18,80 @@ import androidx.core.view.WindowCompat
 import dev.agentlan.mobile.data.ThemeMode
 
 /**
- * AgentLAN colours from docs/theme.md: the dark theme is a pure black page
- * with mint #c8e3ce primary text and accent; the light theme is the #c8e3ce
- * page with deep green actions. Every Material 3 ColorScheme role is set
- * explicitly in both modes so no Material baseline colour leaks through
- * cards, sheets, dialogs, menus, fields, inverse surfaces or scrim. Text
- * tokens stay at accessible contrast and disabled labels use the explicit
+ * AgentLAN v1.1 colours from docs/v1.1-interaction-spec.md section 2: a
+ * neutral dual-mode palette on a white light page (`#FFFFFF`) and a pure black
+ * dark page (`#000000`). Body text is `onBackground`/`onSurface`; Accent is
+ * `primary`; Success (assistant prose, completed and read states) is
+ * [AgentLanExtraColors.success]; Error is the Material `error` role; Subtle is
+ * `onSurfaceVariant`; Muted (`#80868B` in both modes) is metadata-only for code
+ * line numbers and code comments; code keyword/string/function/variable/
+ * punctuation roles live in [AgentLanExtraColors]. The user message bubble is
+ * the neutral `primaryContainer` with Body as `onPrimaryContainer`.
+ *
+ * Every Material 3 ColorScheme role is set explicitly in both modes so no
+ * Material baseline colour leaks through cards, sheets, dialogs, menus, fields,
+ * inverse surfaces or scrim. Disabled labels use the explicit
  * [AgentLanExtraColors] tokens instead of alpha-faded text. [AgentLanTheme]
  * also provides [LocalContentColor] from the mode's onBackground, so text and
- * icons that inherit their colour never fall back to Material's baseline
- * light content colour.
+ * icons that inherit their colour never fall back to Material's baseline light
+ * content colour.
  */
 object AgentLanPalette {
-    // Shared anchors
-    val LightBackground = Color(0xFFC8E3CE)
-    val Mint = Color(0xFFC8E3CE)
-
     // Light scheme
-    val LightSurface = Color(0xFFF2F9F3)
-    val LightSurfaceVariant = Color(0xFFDCEDE0)
-    val LightOnBackground = Color(0xFF0E1F14)
-    val LightOnSurfaceVariant = Color(0xFF3F5246)
-    val LightOutline = Color(0xFF54705C)
-    val DeepGreen = Color(0xFF0B5D3B)
-    val DeepGreenContainer = Color(0xFFB7E4C7)
-    val LightSecondary = Color(0xFF41614C)
-    val LightError = Color(0xFFB3261E)
+    val LightBackground = Color(0xFFFFFFFF)
+    val LightSurface = Color(0xFFF8F9FA)
+    val LightSurfaceVariant = Color(0xFFF1F3F4)
+    val LightOnBackground = Color(0xFF202124)
+    val LightOnSurfaceVariant = Color(0xFF3C4043)
+    val LightOutline = Color(0xFF80868B)
+    val LightAccent = Color(0xFF1967D2)
+    val LightError = Color(0xFFC5221F)
 
     // Light extras
-    val LightDisabledContainer = Color(0xFFD6E5DA)
-    val LightDisabledText = Color(0xFF4F6356)
-    val LightDisabledOutline = Color(0xFF93AB9B)
-    val LightSuccess = Color(0xFF176B3F)
-    val LightSuccessContainer = Color(0xFFC7F0D2)
-    val LightOnSuccessContainer = Color(0xFF00250F)
-    val LightWarning = Color(0xFF7A4A00)
-    val LightWarningContainer = Color(0xFFFFE2B0)
-    val LightOnWarningContainer = Color(0xFF3B2600)
+    val LightDisabledText = Color(0xFF5F6368)
+    val LightDisabledContainer = Color(0xFFF1F3F4)
+    val LightDisabledOutline = Color(0xFFDADCE0)
+    val LightMuted = Color(0xFF80868B)
+    val LightSuccess = Color(0xFF188038)
+    val LightSuccessContainer = Color(0xFFE6F4EA)
+    val LightOnSuccessContainer = Color(0xFF0D652D)
+    val LightWarning = Color(0xFF8F4E00)
+    val LightWarningContainer = Color(0xFFFEF7E0)
+    val LightOnWarningContainer = Color(0xFF5C3A00)
+    val LightCodeBackground = Color(0xFFFFFFFF)
+    val LightCodeKeyword = Color(0xFF770088)
+    val LightCodeString = Color(0xFF008800)
+    val LightCodeFunction = Color(0xFF0000FF)
+    val LightCodeVariable = Color(0xFF0055AA)
+    val LightCodePunctuation = Color(0xFF202124)
 
     // Dark scheme
     val DarkBackground = Color(0xFF000000)
-    val DarkSurface = Color(0xFF0B100D)
-    val DarkSurfaceVariant = Color(0xFF141C17)
-    val DarkOnBackground = Color(0xFFC8E3CE)
-    val DarkOnSurfaceVariant = Color(0xFFB7D4C1)
-    val DarkOutline = Color(0xFF638574)
-    val DarkAccent = Color(0xFFC8E3CE)
-    val DarkAccentContainer = Color(0xFF234F3B)
-    val DarkSecondary = Color(0xFF9AD6B3)
-    val DarkError = Color(0xFFFFB4AB)
+    val DarkSurface = Color(0xFF121214)
+    val DarkSurfaceVariant = Color(0xFF1E1F22)
+    val DarkOnBackground = Color(0xFFE8EAED)
+    val DarkOnSurfaceVariant = Color(0xFFBDC1C6)
+    val DarkOutline = Color(0xFF80868B)
+    val DarkAccent = Color(0xFF8AB4F8)
+    val DarkError = Color(0xFFF28B82)
 
     // Dark extras
-    val DarkDisabledContainer = Color(0xFF1B241E)
-    val DarkDisabledText = Color(0xFF90AE9A)
-    val DarkDisabledOutline = Color(0xFF3A473F)
-    val DarkSuccess = Color(0xFF86E3AC)
-    val DarkSuccessContainer = Color(0xFF0E3D24)
+    val DarkDisabledText = Color(0xFF9AA0A6)
+    val DarkDisabledContainer = Color(0xFF1E1F22)
+    val DarkDisabledOutline = Color(0xFF3C4043)
+    val DarkMuted = Color(0xFF80868B)
+    val DarkSuccess = Color(0xFF81C995)
+    val DarkSuccessContainer = Color(0xFF1E4D2B)
     val DarkOnSuccessContainer = Color(0xFFC4F5D4)
-    val DarkWarning = Color(0xFFFFD08A)
-    val DarkWarningContainer = Color(0xFF4A3000)
-    val DarkOnWarningContainer = Color(0xFFFFE2B0)
+    val DarkWarning = Color(0xFFFDD663)
+    val DarkWarningContainer = Color(0xFF3F2E00)
+    val DarkOnWarningContainer = Color(0xFFFDE293)
+    val DarkCodeBackground = Color(0xFF1A1A1D)
+    val DarkCodeKeyword = Color(0xFFD8884B)
+    val DarkCodeString = Color(0xFF97C67B)
+    val DarkCodeFunction = Color(0xFF75B3DB)
+    val DarkCodeVariable = Color(0xFFB5BCC5)
+    val DarkCodePunctuation = Color(0xFFE8EAED)
 }
 
 /** Resolves the theme override against the current system setting. */
@@ -87,60 +101,60 @@ fun isDarkTheme(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
     ThemeMode.DARK -> true
 }
 
-// Internal so ThemeTest can assert every role explicitly set in docs/theme.md.
+// Internal so ThemeTest can assert every role explicitly set in docs/theme.
 internal val LightColors = lightColorScheme(
-    primary = AgentLanPalette.DeepGreen,
+    primary = AgentLanPalette.LightAccent,
     onPrimary = Color.White,
-    primaryContainer = AgentLanPalette.DeepGreenContainer,
-    onPrimaryContainer = Color(0xFF00210F),
-    inversePrimary = Color(0xFFB7E4C7),
-    secondary = AgentLanPalette.LightSecondary,
+    primaryContainer = Color(0xFFE8EAED),
+    onPrimaryContainer = AgentLanPalette.LightOnBackground,
+    inversePrimary = Color(0xFF8AB4F8),
+    secondary = AgentLanPalette.LightOnSurfaceVariant,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCBEAD6),
-    onSecondaryContainer = Color(0xFF062015),
-    tertiary = AgentLanPalette.LightSecondary,
+    secondaryContainer = Color(0xFFE8EAED),
+    onSecondaryContainer = AgentLanPalette.LightOnBackground,
+    tertiary = AgentLanPalette.LightAccent,
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFCBEAD6),
-    onTertiaryContainer = Color(0xFF062015),
+    tertiaryContainer = Color(0xFFE8EAED),
+    onTertiaryContainer = AgentLanPalette.LightOnBackground,
     background = AgentLanPalette.LightBackground,
     onBackground = AgentLanPalette.LightOnBackground,
     surface = AgentLanPalette.LightSurface,
     onSurface = AgentLanPalette.LightOnBackground,
     surfaceVariant = AgentLanPalette.LightSurfaceVariant,
     onSurfaceVariant = AgentLanPalette.LightOnSurfaceVariant,
-    surfaceTint = AgentLanPalette.DeepGreen,
-    inverseSurface = Color(0xFF0E1F14),
-    inverseOnSurface = Color(0xFFC8E3CE),
+    surfaceTint = AgentLanPalette.LightAccent,
+    inverseSurface = AgentLanPalette.LightOnBackground,
+    inverseOnSurface = Color(0xFFE8EAED),
     error = AgentLanPalette.LightError,
     onError = Color.White,
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B),
+    errorContainer = Color(0xFFFCE8E6),
+    onErrorContainer = Color(0xFF5C1A17),
     outline = AgentLanPalette.LightOutline,
-    outlineVariant = Color(0xFFB6CDBB),
+    outlineVariant = Color(0xFFDADCE0),
     scrim = Color.Black,
     surfaceBright = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFF2F9F3),
-    surfaceContainerHigh = Color(0xFFE9F4EB),
-    surfaceContainerHighest = Color(0xFFDCEDE0),
-    surfaceContainerLow = Color(0xFFF8FCF9),
+    surfaceContainer = Color(0xFFF1F3F4),
+    surfaceContainerHigh = Color(0xFFF1F3F4),
+    surfaceContainerHighest = Color(0xFFF1F3F4),
+    surfaceContainerLow = Color(0xFFF8F9FA),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceDim = Color(0xFFD4E8DA),
+    surfaceDim = Color(0xFFE8EAED),
 )
 
 internal val DarkColors = darkColorScheme(
     primary = AgentLanPalette.DarkAccent,
-    onPrimary = Color(0xFF00210F),
-    primaryContainer = AgentLanPalette.DarkAccentContainer,
-    onPrimaryContainer = Color(0xFFDCF2E2),
-    inversePrimary = Color(0xFF0B5D3B),
-    secondary = AgentLanPalette.DarkSecondary,
-    onSecondary = Color(0xFF062015),
-    secondaryContainer = Color(0xFF1F4D35),
-    onSecondaryContainer = Color(0xFFCBEAD6),
-    tertiary = AgentLanPalette.DarkSecondary,
-    onTertiary = Color(0xFF062015),
-    tertiaryContainer = Color(0xFF1F4D35),
-    onTertiaryContainer = Color(0xFFCBEAD6),
+    onPrimary = Color(0xFF202124),
+    primaryContainer = Color(0xFF2A2B2E),
+    onPrimaryContainer = AgentLanPalette.DarkOnBackground,
+    inversePrimary = Color(0xFF174EA6),
+    secondary = AgentLanPalette.DarkOnSurfaceVariant,
+    onSecondary = Color(0xFF202124),
+    secondaryContainer = Color(0xFF2A2B2E),
+    onSecondaryContainer = AgentLanPalette.DarkOnBackground,
+    tertiary = AgentLanPalette.DarkAccent,
+    onTertiary = Color(0xFF202124),
+    tertiaryContainer = Color(0xFF2A2B2E),
+    onTertiaryContainer = AgentLanPalette.DarkOnBackground,
     background = AgentLanPalette.DarkBackground,
     onBackground = AgentLanPalette.DarkOnBackground,
     surface = AgentLanPalette.DarkSurface,
@@ -148,33 +162,36 @@ internal val DarkColors = darkColorScheme(
     surfaceVariant = AgentLanPalette.DarkSurfaceVariant,
     onSurfaceVariant = AgentLanPalette.DarkOnSurfaceVariant,
     surfaceTint = AgentLanPalette.DarkAccent,
-    inverseSurface = Color(0xFFC8E3CE),
-    inverseOnSurface = Color(0xFF07150E),
+    inverseSurface = AgentLanPalette.DarkOnBackground,
+    inverseOnSurface = Color(0xFF202124),
     error = AgentLanPalette.DarkError,
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
+    onError = Color(0xFF202124),
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFF9DEDC),
     outline = AgentLanPalette.DarkOutline,
-    outlineVariant = Color(0xFF2A382F),
+    outlineVariant = Color(0xFF3C4043),
     scrim = Color.Black,
-    surfaceBright = Color(0xFF1C2A22),
-    surfaceContainer = Color(0xFF0B100D),
-    surfaceContainerHigh = Color(0xFF101813),
-    surfaceContainerHighest = Color(0xFF141C17),
-    surfaceContainerLow = Color(0xFF080D0A),
+    surfaceBright = Color(0xFF2A2B2E),
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF1A1A1D),
+    surfaceContainerHighest = Color(0xFF1E1F22),
+    surfaceContainerLow = Color(0xFF0E0E10),
     surfaceContainerLowest = Color(0xFF000000),
     surfaceDim = Color(0xFF000000),
 )
 
 /**
- * AgentLAN tokens that have no Material 3 ColorScheme slot: success, warning
- * and explicit disabled colours. Screens read these through
- * [LocalAgentLanExtraColors] instead of fading text with alpha.
+ * AgentLAN tokens that have no Material 3 ColorScheme slot: success, warning,
+ * explicit disabled colours, Muted metadata and the code-block colours. Screens
+ * read these through [LocalAgentLanExtraColors] instead of fading text with
+ * alpha or hardcoding hex values.
  */
 data class AgentLanExtraColors(
     val disabledText: Color,
     val disabledContainer: Color,
     val disabledOutline: Color,
+    /** Metadata-only: code line numbers and code comments; 3.68:1 on white, so never general text. */
+    val muted: Color,
     val success: Color,
     val onSuccess: Color,
     val successContainer: Color,
@@ -183,12 +200,19 @@ data class AgentLanExtraColors(
     val onWarning: Color,
     val warningContainer: Color,
     val onWarningContainer: Color,
+    val codeBackground: Color,
+    val codeKeyword: Color,
+    val codeString: Color,
+    val codeFunction: Color,
+    val codeVariable: Color,
+    val codePunctuation: Color,
 )
 
 internal val LightExtraColors = AgentLanExtraColors(
     disabledText = AgentLanPalette.LightDisabledText,
     disabledContainer = AgentLanPalette.LightDisabledContainer,
     disabledOutline = AgentLanPalette.LightDisabledOutline,
+    muted = AgentLanPalette.LightMuted,
     success = AgentLanPalette.LightSuccess,
     onSuccess = Color.White,
     successContainer = AgentLanPalette.LightSuccessContainer,
@@ -197,23 +221,55 @@ internal val LightExtraColors = AgentLanExtraColors(
     onWarning = Color.White,
     warningContainer = AgentLanPalette.LightWarningContainer,
     onWarningContainer = AgentLanPalette.LightOnWarningContainer,
+    codeBackground = AgentLanPalette.LightCodeBackground,
+    codeKeyword = AgentLanPalette.LightCodeKeyword,
+    codeString = AgentLanPalette.LightCodeString,
+    codeFunction = AgentLanPalette.LightCodeFunction,
+    codeVariable = AgentLanPalette.LightCodeVariable,
+    codePunctuation = AgentLanPalette.LightCodePunctuation,
 )
 
 internal val DarkExtraColors = AgentLanExtraColors(
     disabledText = AgentLanPalette.DarkDisabledText,
     disabledContainer = AgentLanPalette.DarkDisabledContainer,
     disabledOutline = AgentLanPalette.DarkDisabledOutline,
+    muted = AgentLanPalette.DarkMuted,
     success = AgentLanPalette.DarkSuccess,
-    onSuccess = Color(0xFF00250F),
+    onSuccess = Color(0xFF202124),
     successContainer = AgentLanPalette.DarkSuccessContainer,
     onSuccessContainer = AgentLanPalette.DarkOnSuccessContainer,
     warning = AgentLanPalette.DarkWarning,
     onWarning = Color(0xFF3D2700),
     warningContainer = AgentLanPalette.DarkWarningContainer,
     onWarningContainer = AgentLanPalette.DarkOnWarningContainer,
+    codeBackground = AgentLanPalette.DarkCodeBackground,
+    codeKeyword = AgentLanPalette.DarkCodeKeyword,
+    codeString = AgentLanPalette.DarkCodeString,
+    codeFunction = AgentLanPalette.DarkCodeFunction,
+    codeVariable = AgentLanPalette.DarkCodeVariable,
+    codePunctuation = AgentLanPalette.DarkCodePunctuation,
 )
 
 val LocalAgentLanExtraColors = staticCompositionLocalOf { LightExtraColors }
+
+/**
+ * Chat text roles resolved from the active theme: the neutral user bubble with
+ * Body text, and the Success colour used for assistant Markdown prose. Both
+ * [dev.agentlan.mobile.ui.chat.ChatContent] and the theme regression tests use
+ * this single resolution point.
+ */
+data class AgentLanChatTextRoles(
+    val userBubble: Color,
+    val userBubbleText: Color,
+    val assistantProse: Color,
+)
+
+@Composable
+fun agentLanChatTextRoles(): AgentLanChatTextRoles = AgentLanChatTextRoles(
+    userBubble = MaterialTheme.colorScheme.primaryContainer,
+    userBubbleText = MaterialTheme.colorScheme.onPrimaryContainer,
+    assistantProse = LocalAgentLanExtraColors.current.success,
+)
 
 @Composable
 fun AgentLanTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {

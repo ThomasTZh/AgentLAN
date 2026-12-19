@@ -1,7 +1,9 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CachedTranscript
+import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.OfflineCache
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.ActiveRun
@@ -84,6 +86,8 @@ class ChatController(
                 thinking = hello?.thinking ?: current.thinking,
                 defaultModel = hello?.defaultModel ?: current.defaultModel,
                 defaultThinking = hello?.defaultThinking ?: current.defaultThinking,
+                // A refreshed catalog can now hold a valid level; reconcile.
+                thinkingSelectionSuppressed = if (hello != null) false else current.thinkingSelectionSuppressed,
             )
         }
     }
@@ -94,6 +98,14 @@ class ChatController(
 
     fun setConnection(connection: ChatConnectionUi) {
         _state.update { it.copy(connection = connection) }
+    }
+
+    /**
+     * Applies the device-local Work details and collapse-timing settings to the
+     * open chat without recreating the controller or restarting the connection.
+     */
+    fun updateDisplaySettings(mode: WorkDetailsMode, timing: CollapseTiming) {
+        _state.update { it.copy(workDetailsMode = mode, collapseTiming = timing) }
     }
 
     /**
@@ -146,6 +158,7 @@ class ChatController(
                         error = null,
                         runError = null,
                         sessionDeleted = false,
+                        thinkingSelectionSuppressed = false,
                     )
                 }
                 loadDraftIfNeeded()
@@ -198,7 +211,13 @@ class ChatController(
         when (event.action) {
             "updated" -> {
                 val summary = event.summary ?: return
-                _state.update { it.copy(session = summary, sessionDeleted = false) }
+                _state.update {
+                    it.copy(
+                        session = summary,
+                        sessionDeleted = false,
+                        thinkingSelectionSuppressed = false,
+                    )
+                }
                 persistSnapshot()
             }
 
@@ -212,6 +231,7 @@ class ChatController(
                         interactionError = null,
                         composer = it.composer.copy(sending = false),
                         notice = "This chat was deleted.",
+                        thinkingSelectionSuppressed = false,
                     )
                 }
                 persistSnapshot()
@@ -235,7 +255,14 @@ class ChatController(
 
     private suspend fun onItemEvent(event: ItemEvent) {
         val raw = event.item ?: return
-        val item = if (raw.id.isBlank()) raw.copy(id = event.itemId) else raw
+        val withId = if (raw.id.isBlank()) raw.copy(id = event.itemId) else raw
+        // Track the run that produced each live item so the terminal run event
+        // can collapse the correct turn's Work details group.
+        val item = if (withId.runId.isNullOrBlank() && !event.runId.isNullOrBlank()) {
+            withId.copy(runId = event.runId)
+        } else {
+            withId
+        }
         _state.update { current ->
             val deliveries = if (item.delivery != null) {
                 current.deliveries + (item.id to mergeDelivery(current.deliveries[item.id], item.delivery)!!)
@@ -269,20 +296,39 @@ class ChatController(
             }
 
             "finished" -> if (matches) {
-                _state.update { it.copy(activeRun = null, stopping = false) }
+                _state.update {
+                    it.copy(
+                        activeRun = null,
+                        stopping = false,
+                        runOutcomes = it.runOutcomes + (event.runId to event.status),
+                    )
+                }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
 
             "stopped" -> if (matches) {
-                _state.update { it.copy(activeRun = null, stopping = false) }
+                _state.update {
+                    it.copy(
+                        activeRun = null,
+                        stopping = false,
+                        runOutcomes = it.runOutcomes + (event.runId to event.status),
+                    )
+                }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
 
             "error" -> if (matches) {
                 val message = event.error?.message?.takeIf { it.isNotBlank() } ?: "The run failed."
-                _state.update { it.copy(activeRun = null, stopping = false, runError = message) }
+                _state.update {
+                    it.copy(
+                        activeRun = null,
+                        stopping = false,
+                        runError = message,
+                        runOutcomes = it.runOutcomes + (event.runId to event.status),
+                    )
+                }
                 persistSnapshot()
                 refreshSessionSummary(event.session)
             }
@@ -297,17 +343,24 @@ class ChatController(
      */
     private suspend fun refreshSessionSummary(provided: SessionSummary?) {
         if (_state.value.sessionDeleted) return
-        val summary = provided?.takeIf { it.id == sessionId } ?: run {
-            when (val result = commands.sessionsList(filter = "all")) {
-                is HostResult.Ok -> result.value.sessions.firstOrNull { it.id == sessionId }
-                is HostResult.Err -> null
-            }
-        } ?: return
+        val summary = provided?.takeIf { it.id == sessionId } ?: fetchSessionSummaryFromList() ?: return
         _state.update { current ->
-            if (current.sessionDeleted) current else current.copy(session = summary)
+            if (current.sessionDeleted) {
+                current
+            } else {
+                // A session summary update is the reconciliation point after a
+                // failed thinking fallback.
+                current.copy(session = summary, thinkingSelectionSuppressed = false)
+            }
         }
         persistSnapshot()
     }
+
+    private suspend fun fetchSessionSummaryFromList(): SessionSummary? =
+        when (val result = commands.sessionsList(filter = "all")) {
+            is HostResult.Ok -> result.value.sessions.firstOrNull { it.id == sessionId }
+            is HostResult.Err -> null
+        }
 
     private suspend fun onDeliveryEvent(event: dev.agentlan.mobile.proto.DeliveryEvent) {
         val existing = _state.value.deliveries[event.itemId]
@@ -560,6 +613,7 @@ class ChatController(
                         ),
                         notice = null,
                         runError = null,
+                        promptSubmitCount = state.promptSubmitCount + 1,
                     )
                 }
                 attachmentBytes.clear()
@@ -658,6 +712,7 @@ class ChatController(
                         activeRun = it.activeRun ?: ActiveRun(result.value.runId, now()),
                         notice = null,
                         runError = null,
+                        promptSubmitCount = it.promptSubmitCount + 1,
                     )
                 }
                 persistSnapshot()
@@ -670,14 +725,34 @@ class ChatController(
 
     // ---- Model and thinking ---------------------------------------------
 
+    /**
+     * Changes the model and reconciles the thinking level for the new model
+     * (spec 6.3): adopt the returned summary; if the resolved level differs
+     * from the summary's level and the model has levels, call
+     * `session.setThinking` once. A model with no levels never receives a
+     * setThinking call and its stale host thinking is ignored by the UI.
+     * If the fallback call fails, the summary stays host-backed, the error is
+     * shown as a non-blocking notice, and the Thinking chip is hidden until
+     * the next session update reconciles.
+     */
     suspend fun setModel(modelId: String): String? {
         val current = _state.value
         if (!current.capabilities.modelPicker) return "Not supported yet: changing the model."
         if (!current.online) return "Connect to the host to change the model."
         if (current.sessionDeleted) return "This chat was deleted."
+        if (current.activeRun != null) return "Stop the current run before changing the model."
+        if (current.composer.sending) return "Wait for the current message to finish sending."
+        val previousSelection = current.currentThinkingId
         return when (val result = commands.sessionSetModel(sessionId, modelId)) {
             is HostResult.Ok -> {
-                _state.update { it.copy(session = result.value) }
+                val summary = result.value
+                _state.update {
+                    it.copy(
+                        session = summary,
+                        thinkingSelectionSuppressed = false,
+                    )
+                }
+                reconcileThinkingAfterModel(summary, modelId, previousSelection)
                 persistSnapshot()
                 null
             }
@@ -686,20 +761,141 @@ class ChatController(
         }
     }
 
+    private suspend fun reconcileThinkingAfterModel(
+        summary: SessionSummary,
+        requestedModelId: String,
+        previousSelection: String?,
+    ) {
+        val state = _state.value
+        if (!state.capabilities.thinkingPicker) return
+        val modelId = summary.model?.takeIf { it.isNotBlank() } ?: requestedModelId
+        val model = state.models.firstOrNull { it.id == modelId }
+        val levels = ThinkingLevels.levelsFor(model, state.thinking)
+        if (levels.isEmpty()) return
+        // The returned summary's thinking is authoritative when non-blank.
+        // When a host omits it, keep the current selection if it is valid for
+        // the new model ("or current selection"); resolve falls back to the
+        // model default/first when it is not.
+        val currentSelection = summary.thinking?.takeIf { it.isNotBlank() } ?: previousSelection
+        val resolution = ThinkingLevels.resolve(
+            model = model,
+            fallbackThinking = state.thinking,
+            topDefaultThinking = state.defaultThinking,
+            currentThinking = currentSelection,
+        )
+        val resolved = resolution.selectedId ?: return
+        if (summary.thinking == resolved) return
+        when (val result = commands.sessionSetThinking(sessionId, resolved)) {
+            is HostResult.Ok -> {
+                _state.update {
+                    it.copy(
+                        session = result.value,
+                        thinkingSelectionSuppressed = false,
+                    )
+                }
+            }
+
+            is HostResult.Err -> {
+                // Show the host error non-blockingly and hide the chip unless the
+                // summary still carries a valid host-backed level. The next
+                // session update reconciles.
+                val hostBackedValid = summary.thinking?.let { id ->
+                    levels.any { it.id == id }
+                } == true
+                _state.update {
+                    it.copy(
+                        notice = result.message,
+                        thinkingSelectionSuppressed = !hostBackedValid,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Changes the thinking level and applies the bad-request recovery from
+     * spec 6.3: refresh the session summary, resolve a valid level for the
+     * current model, and retry the resolved fallback at most once. If no valid
+     * host-backed level can be established, the Thinking chip is hidden until
+     * the next session update. Returns the host error message for the caller
+     * to surface; null on success.
+     */
     suspend fun setThinking(thinkingId: String): String? {
         val current = _state.value
         if (!current.capabilities.thinkingPicker) return "Not supported yet: changing the thinking level."
         if (!current.online) return "Connect to the host to change the thinking level."
         if (current.sessionDeleted) return "This chat was deleted."
+        if (current.activeRun != null) return "Stop the current run before changing the thinking level."
+        if (current.composer.sending) return "Wait for the current message to finish sending."
+        // A no-level model has no valid pair to send; the UI hides the chip/sheet.
+        if (current.thinkingOptions.isEmpty()) return "No thinking levels are available for this model."
+        val previousSelection = current.currentThinkingId
         return when (val result = commands.sessionSetThinking(sessionId, thinkingId)) {
             is HostResult.Ok -> {
-                _state.update { it.copy(session = result.value) }
+                _state.update {
+                    it.copy(
+                        session = result.value,
+                        thinkingSelectionSuppressed = false,
+                    )
+                }
                 persistSnapshot()
                 null
             }
 
-            is HostResult.Err -> result.message
+            is HostResult.Err -> if (result.code == "bad-request") {
+                recoverThinkingAfterRejection(thinkingId, result.message, previousSelection)
+            } else {
+                result.message
+            }
         }
+    }
+
+    private suspend fun recoverThinkingAfterRejection(
+        rejectedId: String,
+        errorMessage: String,
+        previousSelection: String?,
+    ): String {
+        val refreshed = fetchSessionSummaryFromList()
+        if (refreshed != null) {
+            _state.update { it.copy(session = refreshed) }
+        }
+        val state = _state.value
+        val modelId = state.session?.model?.takeIf { it.isNotBlank() } ?: state.currentModelId
+        val model = state.models.firstOrNull { it.id == modelId }
+        val levels = ThinkingLevels.levelsFor(model, state.thinking)
+        val hostBacked = state.session?.thinking?.takeIf { id -> levels.any { it.id == id } }
+        // Prefer the refreshed host-backed level; when the summary omits it,
+        // keep the previous valid selection if it is valid for the current model.
+        val currentSelection = state.session?.thinking?.takeIf { it.isNotBlank() } ?: previousSelection
+        val resolved = ThinkingLevels.resolve(
+            model = model,
+            fallbackThinking = state.thinking,
+            topDefaultThinking = state.defaultThinking,
+            currentThinking = currentSelection,
+        ).selectedId
+
+        // Retry once with a valid resolved fallback only when the host summary
+        // does not already carry a valid host-backed level. Never retry the
+        // rejected id itself.
+        if (hostBacked == null && resolved != null && resolved != rejectedId) {
+            when (val retry = commands.sessionSetThinking(sessionId, resolved)) {
+                is HostResult.Ok -> {
+                    _state.update {
+                        it.copy(
+                            session = retry.value,
+                            thinkingSelectionSuppressed = false,
+                        )
+                    }
+                    persistSnapshot()
+                    return errorMessage
+                }
+
+                is HostResult.Err -> Unit
+            }
+        }
+        _state.update { it.copy(thinkingSelectionSuppressed = hostBacked == null) }
+        persistSnapshot()
+        return errorMessage
     }
 
     // ---- Approvals and questions ----------------------------------------

@@ -67,15 +67,47 @@ function normalizeOptions(raw, name) {
   });
 }
 
-/** Normalize a model entry advertised in hello. */
+/** Normalize a model entry's optional per-model thinking level list. */
+function normalizeModelThinkingList(raw, name = 'model.thinking') {
+  if (!Array.isArray(raw)) throw new TypeError(`${name} must be an array`);
+  const levels = [];
+  const seen = new Set();
+  raw.forEach((option, index) => {
+    if (!isPlainObject(option)) throw new TypeError(`${name}[${index}] must be an object`);
+    const level = {
+      id: requireString(option.id, `${name}[${index}].id`),
+      label: requireString(option.label, `${name}[${index}].label`),
+    };
+    if (seen.has(level.id)) return;
+    seen.add(level.id);
+    levels.push(level);
+  });
+  return levels;
+}
+
+/**
+ * Normalize a model entry advertised in hello.
+ *
+ * `thinking` and `defaultThinking` are optional per-model additions
+ * (protocol 1, additive). An invalid or unknown `defaultThinking` is ignored
+ * rather than rejected, as documented in host-protocol.md.
+ */
 export function normalizeModelOption(raw) {
   if (!isPlainObject(raw)) throw new TypeError('model option must be an object');
+  const thinking = raw.thinking === undefined ? undefined : normalizeModelThinkingList(raw.thinking);
+  const defaultThinkingValue = optionalStringValue(raw.defaultThinking, 'model.defaultThinking');
+  const defaultThinking =
+    defaultThinkingValue && thinking?.some((level) => level.id === defaultThinkingValue)
+      ? defaultThinkingValue
+      : undefined;
   return compact({
     id: requireString(raw.id, 'model.id'),
     label: requireString(raw.label, 'model.label'),
     provider: optionalStringValue(raw.provider, 'model.provider'),
     supportsVision: typeof raw.supportsVision === 'boolean' ? raw.supportsVision : undefined,
     supportsThinking: typeof raw.supportsThinking === 'boolean' ? raw.supportsThinking : undefined,
+    thinking,
+    defaultThinking,
   });
 }
 
@@ -86,6 +118,31 @@ export function normalizeThinkingOption(raw) {
     id: requireString(raw.id, 'thinking.id'),
     label: requireString(raw.label, 'thinking.label'),
   };
+}
+
+/** Valid thinking level ids for a model entry, in display order. */
+export function modelThinkingIds(model) {
+  if (!isPlainObject(model) || !Array.isArray(model.thinking)) return [];
+  const ids = [];
+  for (const level of model.thinking) {
+    const id = typeof level === 'string' ? level : isPlainObject(level) ? level.id : undefined;
+    if (typeof id === 'string' && id.length > 0 && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Resolve the thinking level a model should use.
+ *
+ * Order: keep `currentThinking` when it is valid for the model, otherwise the
+ * model's `defaultThinking` when valid, otherwise the first level in the
+ * model's `thinking` list, otherwise undefined (the model has no levels).
+ */
+export function resolveModelThinking(model, currentThinking) {
+  const ids = modelThinkingIds(model);
+  if (typeof currentThinking === 'string' && ids.includes(currentThinking)) return currentThinking;
+  if (typeof model?.defaultThinking === 'string' && ids.includes(model.defaultThinking)) return model.defaultThinking;
+  return ids[0];
 }
 
 /** Build the hello message sent first on every WebSocket connection. */

@@ -211,9 +211,9 @@ object AlertSettings {
     fun summary(connections: List<SavedConnection>): String {
         val watching = alertConnections(connections).size
         return when (watching) {
-            0 -> "Background alerts are off. Turn on alerts for at least one connection."
-            1 -> "Background alerts are on for 1 connection."
-            else -> "Background alerts are on for $watching connections."
+            0 -> "Background alerts are off."
+            1 -> "Background alerts are running for 1 connection."
+            else -> "Background alerts are running for $watching connections."
         }
     }
 

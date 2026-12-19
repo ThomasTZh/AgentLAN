@@ -46,6 +46,10 @@ const MODEL_CATALOG = Object.freeze({
             ],
           },
         },
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+        },
       ],
     },
   ],

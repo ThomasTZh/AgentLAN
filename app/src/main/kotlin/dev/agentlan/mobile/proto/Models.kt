@@ -70,7 +70,16 @@ data class ModelOption(
     val label: String = "",
     val provider: String? = null,
     val supportsVision: Boolean = false,
-    val supportsThinking: Boolean = false,
+    /**
+     * Legacy thinking flag. Null when the host omitted it; explicit false means
+     * the model has no levels, while true or omitted falls back to the
+     * top-level hello.thinking catalog when no per-model list is present.
+     */
+    val supportsThinking: Boolean? = null,
+    /** Per-model levels in host order; null = absent (legacy fallback), [] = no levels. */
+    val thinking: List<ThinkingOption>? = null,
+    /** Optional default level for this model; ignored when not in [thinking]. */
+    val defaultThinking: String? = null,
 )
 
 @Serializable

@@ -162,8 +162,23 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   for (const model of hello.models) {
     assert.equal(typeof model.id, 'string');
     assert.equal(typeof model.label, 'string');
+    assert.ok(Array.isArray(model.thinking), 'each model carries its per-model thinking list');
+    for (const level of model.thinking) {
+      assert.equal(typeof level.id, 'string');
+      assert.equal(typeof level.label, 'string');
+    }
+    assert.equal(model.supportsThinking, model.thinking.length > 0);
+    if (model.defaultThinking !== undefined) {
+      assert.ok(model.thinking.some((level) => level.id === model.defaultThinking));
+    }
   }
+  assert.ok(hello.models.some((model) => model.thinking.length === 0), 'a model with no levels is represented by []');
   assert.ok(Array.isArray(hello.thinking) && hello.thinking.length >= 2);
+  assert.deepEqual(
+    [...new Set(hello.models.flatMap((model) => model.thinking.map((level) => level.id)))].sort(),
+    hello.thinking.map((level) => level.id).sort(),
+    'top-level thinking stays the union of model levels',
+  );
   assert.equal(typeof hello.defaultModel, 'string');
   assert.ok(hello.models.some((model) => model.id === hello.defaultModel));
   assert.equal(typeof hello.defaultThinking, 'string');
@@ -653,15 +668,46 @@ test('DSH: sessions.search covers titles and message content; sessions.list filt
   assert.deepEqual((await client.request('sessions.list', { filter: 'pinned' })).sessions, []);
   assert.deepEqual((await client.request('sessions.list', { filter: 'archived' })).sessions.map((session) => session.id).sort(), ['s2', 's3']);
 
-  // Model and thinking selection use the hello catalogs.
-  const modelIds = client.hello.models.map((entry) => entry.id);
-  const otherModel = modelIds.find((id) => id !== client.hello.defaultModel) ?? modelIds[0];
+  // Model and thinking selection use per-model hello levels (protocol 1, additive).
+  const defaultModelInfo = client.hello.models.find((entry) => entry.id === client.hello.defaultModel);
+  const otherModelInfo = client.hello.models.find((entry) => entry.id !== client.hello.defaultModel) ?? client.hello.models[0];
+  const otherModel = otherModelInfo.id;
+  assert.ok(defaultModelInfo.thinking.length > 0);
   const setModel = await client.request('session.setModel', { sessionId: 's1', model: otherModel });
   assert.equal(setModel.session.model, otherModel);
+  // The current level is kept when the new model supports it.
+  assert.equal(setModel.session.thinking, 'low');
   assert.equal(env.fixture.calls.selectModel.at(-1).sessionId, 's1');
-  const thinkingId = client.hello.thinking.find((entry) => entry.id !== 'low')?.id ?? client.hello.thinking[0].id;
+  assert.equal(env.fixture.calls.selectModel.at(-1).reasoningEffort, 'low');
+  const thinkingId = otherModelInfo.thinking.find((entry) => entry.id !== 'low')?.id ?? otherModelInfo.thinking[0].id;
   const setThinking = await client.request('session.setThinking', { sessionId: 's1', thinking: thinkingId });
   assert.equal(setThinking.session.thinking, thinkingId);
+  // A union level that this model does not support is rejected.
+  const foreignLevel = client.hello.thinking.find(
+    (level) => !otherModelInfo.thinking.some((entry) => entry.id === level.id),
+  );
+  if (foreignLevel) {
+    assertErrorReply(
+      await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: foreignLevel.id }),
+      'bad-request',
+    );
+  }
+
+  // A model with no levels never gets thinking; switching to it clears the pair.
+  const noLevelModel = client.hello.models.find((model) => model.thinking.length === 0);
+  assert.ok(noLevelModel);
+  const noLevels = await client.request('session.setModel', { sessionId: 's1', model: noLevelModel.id });
+  assert.equal(noLevels.session.model, noLevelModel.id);
+  assert.equal(noLevels.session.thinking, undefined);
+  assertErrorReply(await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: thinkingId }), 'bad-request');
+
+  // From no level, the default model falls back to its default/first level.
+  const back = await client.request('session.setModel', { sessionId: 's1', model: defaultModelInfo.id });
+  assert.equal(back.session.model, defaultModelInfo.id);
+  assert.equal(
+    back.session.thinking,
+    defaultModelInfo.defaultThinking ?? defaultModelInfo.thinking[0].id,
+  );
   assertErrorReply(await client.sendCommand('session.setModel', { sessionId: 's1', model: 'nope' }), 'bad-request');
   assertErrorReply(await client.sendCommand('session.setThinking', { sessionId: 's1', thinking: 'max' }), 'bad-request');
 });
