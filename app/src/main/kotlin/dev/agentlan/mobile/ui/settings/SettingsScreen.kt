@@ -30,13 +30,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Settings container: theme override, the Chat display section (Work details
- * and When to Collapse Work Details, persisted device-locally), notification
- * permission flow (clear explanation dialog before the system prompt, shortcut
- * to system settings), Nearby devices permission status/request/settings path,
- * per-connection alert toggles, the read-only sandbox-permission policy of the
- * active host, the Background section with the Stop AgentLAN action and the
- * battery-optimization shortcut.
+ * Settings container: theme override, whole-app text size (Small, Normal,
+ * Large with a live preview, persisted device-locally and applied immediately
+ * through the theme without restarting the connection), the Chat display
+ * section (Work details and When to Collapse Work Details, persisted
+ * device-locally), notification permission flow (clear explanation dialog
+ * before the system prompt, shortcut to system settings), Nearby devices
+ * permission status/request/settings path, per-connection alert toggles, the
+ * read-only sandbox-permission policy of the active host, the Background
+ * section with the Stop AgentLAN action and the battery-optimization shortcut.
  *
  * Toggling alerts updates the connection store; the alert service follows the
  * saved connections automatically. Granting notification permission triggers
@@ -95,6 +97,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     val connections = connectionsFile.connections
     val state = SettingsUiState(
         themeMode = settings.themeMode,
+        textSize = settings.textSize,
         workDetailsMode = settings.workDetails,
         collapseTiming = settings.collapseTiming,
         connections = connections,
@@ -113,6 +116,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     val actions = SettingsActions(
         onBack = onBack,
         onThemeChange = { mode -> scope.launch { graph.settingsStore.setThemeMode(mode) } },
+        onTextSizeChange = { preset -> scope.launch { graph.settingsStore.setTextSize(preset) } },
         onWorkDetailsChange = { mode -> scope.launch { graph.settingsStore.setWorkDetails(mode) } },
         onCollapseTimingChange = { timing -> scope.launch { graph.settingsStore.setCollapseTiming(timing) } },
         onToggleAlerts = { id, enabled -> scope.launch { graph.connectionStore.setAlertsEnabled(id, enabled) } },

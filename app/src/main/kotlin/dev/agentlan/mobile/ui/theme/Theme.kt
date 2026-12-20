@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -14,7 +15,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.core.view.WindowCompat
+import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 
 /**
@@ -255,6 +259,56 @@ internal val DarkExtraColors = AgentLanExtraColors(
 val LocalAgentLanExtraColors = staticCompositionLocalOf { LightExtraColors }
 
 /**
+ * Active whole-app text-size multiplier (Small = 1.0). Material text scales
+ * through the [Typography] provided by [AgentLanTheme]; text-adjacent symbols
+ * (chat action glyphs) and Markdown layout widths read this value through
+ * [LocalAgentLanTextScale] so they stay matched to the scaled text.
+ */
+val LocalAgentLanTextScale = staticCompositionLocalOf { TextSizePreset.SMALL.scale }
+
+/**
+ * Typography applied by [AgentLanTheme] for the selected whole-app text-size
+ * preset: every Material text style's font size, line height and letter
+ * spacing are multiplied by [TextSizePreset.scale]; Small returns [base]
+ * unchanged. Using MaterialTheme typography rather than only a scaled
+ * LocalDensity makes separate dialog and popup windows inherit the preset too:
+ * those windows use their own view density, but they share the parent
+ * MaterialTheme. The platform font scale still applies on top when sp sizes
+ * convert to pixels, so OS accessibility text scaling is preserved.
+ */
+fun agentLanTypography(base: Typography, textSize: TextSizePreset): Typography {
+    if (textSize == TextSizePreset.SMALL) return base
+    val scale = textSize.scale
+    return base.copy(
+        displayLarge = base.displayLarge.scaledText(scale),
+        displayMedium = base.displayMedium.scaledText(scale),
+        displaySmall = base.displaySmall.scaledText(scale),
+        headlineLarge = base.headlineLarge.scaledText(scale),
+        headlineMedium = base.headlineMedium.scaledText(scale),
+        headlineSmall = base.headlineSmall.scaledText(scale),
+        titleLarge = base.titleLarge.scaledText(scale),
+        titleMedium = base.titleMedium.scaledText(scale),
+        titleSmall = base.titleSmall.scaledText(scale),
+        bodyLarge = base.bodyLarge.scaledText(scale),
+        bodyMedium = base.bodyMedium.scaledText(scale),
+        bodySmall = base.bodySmall.scaledText(scale),
+        labelLarge = base.labelLarge.scaledText(scale),
+        labelMedium = base.labelMedium.scaledText(scale),
+        labelSmall = base.labelSmall.scaledText(scale),
+    )
+}
+
+private fun TextStyle.scaledText(scale: Float): TextStyle = copy(
+    fontSize = fontSize.scaled(scale),
+    lineHeight = lineHeight.scaled(scale),
+    letterSpacing = letterSpacing.scaled(scale),
+)
+
+/** Scales a specified sp/em TextUnit; an unspecified (NaN) unit stays unspecified. */
+private fun TextUnit.scaled(scale: Float): TextUnit =
+    if (value.isNaN()) this else this * scale
+
+/**
  * Chat text roles resolved from the active theme: the neutral user bubble with
  * Body text and Body-coloured assistant Markdown prose (v1.2). Success stays
  * reserved for actual success markers (Completed, Read, Connected, diff
@@ -275,8 +329,19 @@ fun agentLanChatTextRoles(): AgentLanChatTextRoles = AgentLanChatTextRoles(
     assistantProse = MaterialTheme.colorScheme.onBackground,
 )
 
+/**
+ * Applies AgentLAN's light/dark palette, inherited content colour and
+ * whole-app text-size preset. The scaled [Typography] is passed to
+ * MaterialTheme so every text style (chat, Markdown and code, lists, settings
+ * labels, dialogs and controls) and the text inside dialog/popup windows
+ * inherits the selected preset; device density and dp geometry are unchanged.
+ */
 @Composable
-fun AgentLanTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
+fun AgentLanTheme(
+    themeMode: ThemeMode,
+    textSize: TextSizePreset = TextSizePreset.SMALL,
+    content: @Composable () -> Unit,
+) {
     val dark = isDarkTheme(themeMode, isSystemInDarkTheme())
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -287,8 +352,15 @@ fun AgentLanTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
             controller.isAppearanceLightNavigationBars = !dark
         }
     }
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors) {
+    MaterialTheme(
+        colorScheme = if (dark) DarkColors else LightColors,
+        typography = agentLanTypography(Typography(), textSize),
+    ) {
         CompositionLocalProvider(
+            // Text-adjacent symbols and Markdown layout widths follow the same
+            // preset as the Material typography; dp layout and touch targets
+            // stay at the device density.
+            LocalAgentLanTextScale provides textSize.scale,
             // Text and Icon without an explicit colour inherit LocalContentColor.
             // It must be the mode's onBackground: anything composed outside this
             // theme (or under an ancestor Surface composed before the theme)

@@ -1,7 +1,9 @@
 # AgentLAN Product Brief (settled v1)
 
 Status: **settled**. This brief records the product decisions that AgentLAN v1
-implements, followed by the settled **v1.1 additions** in section 18. The wire
+implements, followed by the settled **v1.1 additions** in section 18, the
+**v1.2 additions** in section 19, the **v1.3 additions** in section 20 and the
+**v1.4 additions** in section 21. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -183,18 +185,29 @@ the protocol:
   the host's real turn timing. Stopped and failed turns show `Stopped` or
   `Failed` with no duration. Notices and errors are system items.
   From v1.3 the transcript **opens at the newest message and follows
-  ChatGPT/Gemini scroll behaviour**: while the reader is at the bottom,
-  appended or streamed content, active-run changes, keyboard/IME changes and
-  rotation keep the newest entry pinned; while scrolled up, none of these
-  scroll and the viewed messages keep their exact place (including when a
-  burst of updates arrives). A small `Jump to latest` pill overlays the bottom
-  of the transcript only while scrolled up and newer content has arrived since
-  the bottom was last seen; tapping it scrolls to the latest and hides it, and
-  returning to the bottom hides it too. Prompt submission (send or retry)
-  always jumps to the latest. Reconnect history replacement preserves the
-  scrolled-up position or stays pinned at the bottom. From v1.3, `agentUpdates`
-  notices (below) render as collapsed expandable rows inline in the same
-  transcript. The v1.3 additions are recorded in section 20.
+  ChatGPT/Gemini scroll behaviour**; v1.4 makes the bottom pinning positional
+  and layout-observed. While the reader is at the bottom, appended or streamed
+  content, thinking, tool calls and Work details growth, dynamic row heights,
+  active-run changes, keyboard/IME viewport changes and rotation keep the view
+  pinned to the bottom; while scrolled up, none of these scroll and the viewed
+  messages keep their exact positions and bounds (including when a burst of
+  updates arrives). From v1.4 an **icon-only `Jump to latest` button** (24dp
+  downward arrow in a 48dp circular `surface` button, accessible label
+  `Jump to latest`, no visible text) overlays the bottom of the transcript
+  whenever the reader is at least roughly half a visible viewport from the
+  bottom, whether or not new content has arrived; it is hidden when closer
+  than half, at the bottom, while pinned, or when the chat is empty. Tapping
+  it scrolls to the latest and pins new content; prompt submission (send or
+  retry) always jumps to the latest. Reconnect history replacement preserves
+  the scrolled-up position or stays pinned at the bottom. At the bottom the
+  transcript and composer **lift above the open keyboard** (v1.4): a newest
+  reply taller than the viewport shows its end above the composer/chips; a
+  floating or hardware keyboard that reports no IME inset leaves the layout in
+  place, and a window resize still pins the bottom. The distance threshold is
+  exact when the newest entry is composed or was measured; never-composed new
+  rows use a 56dp estimate. From v1.3, `agentUpdates` notices (below) render
+  as collapsed expandable rows inline in the same transcript. The v1.3
+  additions are recorded in section 20 and the v1.4 additions in section 21.
 - **Two chat-display settings** (device-local JSON, global across chats,
   defaults Detailed + On completion): `Work details` (Compact, Standard,
   Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
@@ -222,7 +235,12 @@ the protocol:
   clears text-entry focus and hides the IME in every window that can hold text
   focus (the app root and dialog/sheet windows). The draft, composer edit
   state and chat-list search text live outside focus state and survive; the
-  next tap on a field focuses it and opens the keyboard as before.
+  next tap on a field focuses it and opens the keyboard as before. From v1.4
+  the chat **lifts above the open keyboard**: the transcript viewport,
+  composer and newest content end just above the keyboard ("chat above the
+  keyboard"). The lift relies on the platform reporting `WindowInsets.ime`. A
+  floating or hardware keyboard that reports no IME inset leaves the layout in
+  place as the best available behaviour.
 - **Subagent and Agent Teams updates (v1.3)** appear as collapsed, expandable
   rows inline in the main conversation when the host advertises
   `agentUpdates`: a row header shows the host title, a `label · summary` line
@@ -251,8 +269,11 @@ the protocol:
   accessibility label: Copy message/response/code/thought/tool/notice/error,
   Edit and Retry use a 16dp glyph; the composer's Add attachment, Send, Stop
   and Remove attachment use an 18dp glyph because their Material paths leave
-  more internal padding beside the 14sp composer text. Navigation and other
-  non-chat icons are unchanged.
+  more internal padding beside the 14sp composer text. From v1.4 those glyph
+  sizes follow the selected whole-app text size (16dp/18dp at Small,
+  18.4dp/20.7dp at Normal and 20.8dp/23.4dp at Large); the 48dp touch targets,
+  labels and placement stay. Navigation and other non-chat icons are
+  unchanged.
 - **Long-press** uses Android's native text selection on selected text; there
   is no custom long-press context menu replacing text selection.
 
@@ -461,6 +482,19 @@ the protocol:
   elevation, a Body label and an Accent arrow; sandbox permissions use the
   ordinary Settings section colours (Accent heading, `surface` card, Subtle
   labels, Body values). Action glyph sizes changed, not colours.
+- **v1.4 typography and control mappings (recorded in [theme.md](theme.md)
+  section 9).** v1.4 adds no tokens, surfaces or palette changes either.
+  Whole-app text sizes scale the existing Material typography (All 15 Material
+  3 styles' font size, line height and letter spacing multiplied by 1.0, 1.15
+  or 1.30) and the text-adjacent chat action glyphs; dp geometry and 48dp
+  touch targets stay. Each text-size radio row uses the ordinary Settings
+  RadioButton colours (Accent selected, `outline` unselected) and Body label;
+  the live preview card is `surface` with an Accent labelSmall
+  `Preview · <preset>`, Body chat sample, Subtle monospace code sample and
+  Subtle caption. The v1.4 `Jump to latest` control is an icon-only 48dp
+  circular `surface` button with a 3dp primary tonal elevation (and 3dp
+  shadow) and an Accent 24dp down arrow; the v1.3 pill record is kept in
+  section 20. Chat action glyphs changed sizes with the preset, not colours.
 - **v1.0 record:** the v1.0 green theme used the `#c8e3ce` page in light mode
   with `#0e1f14` text and deep green `#0b5d3b` actions, and a pure black dark
   page with mint `#c8e3ce` text; its token record is kept in
@@ -472,7 +506,7 @@ the protocol:
   `#0b1a14`) with a themed monochrome layer; the light-surface alternative is
   kept in `assets/icon/` but is not wired because Android does not switch app
   icons with the system theme. The icon and its assets are unchanged in v1.1,
-  v1.2 and v1.3.
+  v1.2, v1.3 and v1.4.
   The chat surface is minimal and content-first, with accessible contrast and
   touch targets.
 
@@ -533,6 +567,19 @@ the protocol:
   private endpoints or full transcript dumps.
 - Testing and installation must not restart the DSH web server or install into
   user DSH configuration without approval.
+- The DSH installer, launch diagnostic, helper activation guard and Pi launcher
+  are covered with fixtures: a fake DSH CLI, a fake pnpm, temporary profiles,
+  synthetic launcher logs and a synthetic listening port. No automated test
+  edits a live DSH profile or touches a live router. The DSH launch
+  investigation and router-state regressions use dummy HTTP routers, private
+  tracking/preset files and simulated PID-namespace invisibility; no live host
+  or router is started, stopped or reloaded.
+- Whole-app text sizes are covered at JVM and Compose level: typography for
+  every Material 3 style at Small/Normal/Large, tolerant settings decode and
+  persistence, live preview and apply, dialog scaling and clickability,
+  Markdown table/code widths, picker sheets, settings rows/toggles and
+  composer chips, and text-scaled chat action glyphs. Device checks confirm the
+  measured 1.15x and 1.30x text growth.
 
 ---
 
@@ -552,12 +599,14 @@ the protocol:
 | Model / thinking | Compact picker near the composer, from host catalog, capability-gated; v1.1: per-model thinking levels with fallback and a hidden chip for no-level models; v1.2: fully model-driven from each model's runtime-advertised levels, arbitrary ids/labels/order preserved, live `catalog` refresh, no hardcoded sets (DS Flash's Off/Low/High/Max follows from the mechanism) |
 | Attachments | Images (gallery/camera) and files on both; Pi general files go into the chosen workspace |
 | While working | Stop replaces Send; no queue/steer; no voice |
-| Keyboard resume (v1.3) | The keyboard opens only on user request: ON_PAUSE/ON_STOP and ON_START/ON_RESUME clear text-entry focus and hide the IME in the app root and dialog/sheet windows, including the first resume of a recreated activity; draft, edit state and chat-list search survive; tapping a field reopens the keyboard |
-| Chat scrolling (v1.3) | ChatGPT/Gemini behaviour: open at the bottom; pinned while at the bottom (appends, streaming, active-run/outcome changes, IME changes, rotation); scrolled-up content never moves when new content arrives; `Jump to latest` pill only when scrolled up with unseen content (tap scrolls to latest, hides at the bottom); prompt submit always jumps to the latest; reconnect keeps the place or pins |
-| Chat action sizing (v1.3) | Content glyphs 16dp (Copy message/response/code/thought/tool/notice/error, Edit, Retry); composer glyphs 18dp (Add attachment, Send, Stop, Remove attachment); 48dp touch targets, alignment, gating and labels unchanged |
+| Keyboard resume and lift (v1.3, v1.4) | The keyboard opens only on user request: ON_PAUSE/ON_STOP and ON_START/ON_RESUME clear text-entry focus and hide the IME in the app root and dialog/sheet windows, including the first resume of a recreated activity; draft, edit state and chat-list search survive; tapping a field reopens the keyboard. v1.4: at the bottom the transcript, composer and newest content lift above the open keyboard, a tall newest reply showing its end above the composer; relies on the platform's IME inset (floating/hardware keyboards that report none leave the layout in place); a window resize still pins the bottom |
+| Chat scrolling and Jump to latest (v1.3, revised v1.4) | ChatGPT/Gemini behaviour: open at the bottom; v1.4 pinning is positional and layout-observed while at the bottom (appends, streaming, thinking/tool/Work details growth, row heights, active-run/outcome changes, IME/viewport changes, rotation, reconnect); scrolled-up content and bounds never move when new content arrives; icon-only 48dp circular `Jump to latest` button (24dp Accent down arrow, accessible label `Jump to latest`, no visible text) shown when at least roughly half a visible viewport from the bottom regardless of new content (56dp estimate for never-composed rows); hidden closer than half, at the bottom, pinned or empty; tap scrolls to latest and pins new content; prompt submit always jumps to the latest; reconnect keeps the place or pins; the v1.3 pill record is in section 20 |
+| Chat action sizing (v1.3, v1.4) | Content glyphs 16dp (Copy message/response/code/thought/tool/notice/error, Edit, Retry); composer glyphs 18dp (Add attachment, Send, Stop, Remove attachment); 48dp touch targets, alignment, gating and labels unchanged; v1.4 sizes follow the text-size preset (16dp/18dp at Small, 18.4dp/20.7dp at Normal, 20.8dp/23.4dp at Large) |
+| Whole-app text size (v1.4) | Settings > Appearance after the theme rows: `Text size` heading, description, Small/Normal/Large radio rows and a live preview card (`Preview · <preset>`, chat sample, monospace code sample, caption); Small (1.0) is the current default, Normal 1.15, Large 1.30; scales all 15 Material 3 typography styles (font size, line height, letter spacing) and text-adjacent chat action glyphs across the whole app, including dialogs, sheets and controls; applies immediately without touching the connection and persists in `settings.json` as `textSize` (`small`/`normal`/`large`; omitted at Small; missing, null, unknown or wrong-typed values fall back to Small without losing other settings); platform font scale still applies; dp geometry and 48dp touch targets unchanged |
+| DSH launch reliability (v1.4) | Installer validates the existing DSH profile with the boot-free `dsh --profile web --dump-config` before changing anything and after the edit, writes `cordis.patch.yml` atomically with a timestamped backup, and restores the previous patch on failure; a synchronous helper configuration error is caught and logged (`agentlan-dsh: host failed to start:`) so it cannot break DSH plugin activation; `hosts/dsh/scripts/dsh-launch-diag.mjs` reports profile/helper/launcher-log failures and recovery steps; the external port-8080 orphaned-router cause is fixed in local-ai `swift_inference.py` (never signal an unverified process, keep tracking state while an invisible router owns the port, adopt a compatible router on start, refuse an incompatible owner without deleting state); manual `ss`/`fuser -k` recovery stays the fallback |
 | Sandbox permissions (v1.3) | Read-only Settings section for the active host: `Host default for new chats on <name>`, Mode, Approval, Preset, Workspace root and host labels/ids verbatim; `Not supported by this host` for hosts without the capability (Pi); unavailable/offline/connecting states; updates live from `hello`/`catalog` without reconnect; no edit control in any state; `/info` carries only the flag |
 | Agent updates (v1.3) | DSH subagent and Agent Teams updates as collapsed expandable inline rows when `agentUpdates` is advertised: title, `label · summary`, status; tap expands full durable text plus Members/Tasks and Copy notice only while expanded; top-level transcript items, never Work details members; start collapsed on history/reconnect; live rows arrive collapsed; Pi and plain-notice fallback |
-| Message actions | v1.1: symbol-only with accessibility labels; Copy message/response, Copy code, Copy thought/tool/notice/error, Edit message/Retry response only where supported, composer Stop response; no actions on collapsed groups, collapsed member rows or streaming content; code-block copy; long-press = Android text selection; v1.3: content glyphs 16dp, composer glyphs 18dp, 48dp touch targets kept |
+| Message actions | v1.1: symbol-only with accessibility labels; Copy message/response, Copy code, Copy thought/tool/notice/error, Edit message/Retry response only where supported, composer Stop response; no actions on collapsed groups, collapsed member rows or streaming content; code-block copy; long-press = Android text selection; v1.3: content glyphs 16dp, composer glyphs 18dp, 48dp touch targets kept; v1.4: glyph sizes follow the text-size preset (20.8dp/23.4dp at Large) |
 | Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled assistant Markdown (Success in v1.1, Body from v1.2; complete Markdown from v1.2); one collapsible no-box `Work details` group per assistant turn; two chat-display settings (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion) |
 | Markdown and assistant text (v1.2) | Complete Markdown: ATX/setext headings, ordered/unordered/nested/task lists, blockquotes, GFM tables with column alignment (horizontal scroll), horizontal rules, fenced code with gutter + syntax colours + Copy code, inline code, bold/italic/strikethrough, links/autolinks; assistant prose uses Body `#202124`/`#E8EAED`; Success stays for real status markers |
 | Work details timing (v1.2) | DSH-style header: live activity title while running, `Completed in <duration>` when finished (from real host timing), `Stopped`/`Failed` without duration otherwise; live timing from exact `run` startedAt/endedAt plus the user item's turn start, reconnect/history from the additive `turn: {startedAt, endedAt?, status}` block on the user item; hosts omit unknown timing instead of faking it; no new host activity field (title derived from live thinking/tool events). Running header uses Accent; completed/stopped/failed headers are neutral Subtle |
@@ -569,7 +618,7 @@ the protocol:
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
 | Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation (mappings in theme.md sections 7 and 8); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
@@ -635,7 +684,7 @@ the settled product decisions.
 - **Verification limitation recorded for v1.1.** The daily phone was
   unavailable; all device checks ran on the ASUS Android 15 testing phone with
   fake DSH/Pi hosts and no local models. Items not covered live are listed in
-  the root README and [testing.md](testing.md) section 5.2; automated tests
+  the root README and [testing.md](testing.md) section 5.4; automated tests
   cover them.
 
 ---
@@ -645,7 +694,7 @@ the settled product decisions.
 v1.2 changes the user-visible behaviour below. The token values are in
 [theme.md](theme.md) section 7; the wire additions are in
 [host-protocol.md](host-protocol.md) and the adapter guide; the v1.2
-verification record is in [testing.md](testing.md) section 5.2 and
+verification record is in [testing.md](testing.md) section 5.3 and
 [verification/README.md](verification/README.md).
 
 - **Neutral assistant text and complete Markdown.** Assistant prose is
@@ -750,7 +799,7 @@ verification record is in [testing.md](testing.md) section 5.2 and
   model loaded. The first-run nearby rationale and the notification-shade
   `Stop AgentLAN` action were not re-exercised on v1.2 (automated tests cover
   them); a Markdown link was rendered but not tapped. Details and the full
-  list are in the root README and [testing.md](testing.md) section 5.2.
+  list are in the root README and [testing.md](testing.md) section 5.3.
 
 ---
 
@@ -759,7 +808,7 @@ verification record is in [testing.md](testing.md) section 5.2 and
 v1.3 changes the user-visible behaviour below. The token values are in
 [theme.md](theme.md) section 8; the wire additions are in
 [host-protocol.md](host-protocol.md) sections 8.8 and 8.9 and the adapter
-guide; the v1.3 verification record is in [testing.md](testing.md) section 5.1
+guide; the v1.3 verification record is in [testing.md](testing.md) section 5.2
 and [verification/README.md](verification/README.md).
 
 - **Keyboard resume guard.** The soft keyboard opens only when the user taps a
@@ -860,4 +909,139 @@ and [verification/README.md](verification/README.md).
   `Stop AgentLAN` action and tapping a rendered Markdown link were not
   re-exercised on v1.3 (unchanged from v1.2; automated tests cover them).
   Details and the full list are in the root README and
+  [testing.md](testing.md) section 5.2.
+
+---
+
+## 21. v1.4 additions (settled)
+
+v1.4 changes the user-visible behaviour below. It adds no colour tokens and no
+wire-protocol or capability changes; the typography and control mappings are in
+[theme.md](theme.md) section 9; the v1.4 verification record is in
+[testing.md](testing.md) section 5.1 and
+[verification/README.md](verification/README.md).
+
+- **Whole-app text sizes.** Settings > Appearance gains a `Text size` section
+  after the theme rows: heading `Text size`, description `Choose how large
+  text appears across AgentLAN. Small is the current default.`, `Small` /
+  `Normal` / `Large` radio rows (test tags `text-size-small`,
+  `text-size-normal`, `text-size-large`; callback `onTextSizeChange`) and a
+  live preview card (`text-size-preview`) showing `Preview · <preset>`, a
+  chat body sample, a monospace code sample `val textSize = "<preset>"` and a
+  caption. `TextSizePreset` wire values are `small` (label Small, scale 1.0,
+  the current default), `normal` (Normal, 1.15) and `large` (Large, 1.30).
+  `AgentLanTheme(themeMode, textSize)` passes a Material 3 `Typography` with
+  every one of the 15 styles' `fontSize`, `lineHeight` and `letterSpacing`
+  multiplied by the preset to `MaterialTheme` (Small returns the base
+  Typography unchanged), so chat, Markdown and code, lists, settings labels,
+  dialogs, sheets and controls scale together; dialog and popup windows
+  inherit the `MaterialTheme` typography even though they use their own window
+  density. `LocalAgentLanTextScale` carries the multiplier to text-adjacent
+  symbols and Markdown layout widths. The platform font scale still applies on
+  top when sp converts to pixels; dp geometry and all 48dp touch targets are
+  unchanged. `ChatActionSizing.scaled` multiplies the content 16dp and
+  composer 18dp chat action glyphs (20.8dp / 23.4dp at Large) while the 48dp
+  IconButtons, labels and placement stay. Selecting a preset applies
+  immediately without touching the connection runtime and persists it through
+  `SettingsStore.setTextSize` in `settings.json` as `textSize`; Small (the
+  default) is omitted from storage, and missing, null, unknown or
+  wrong-typed values decode to Small without losing other settings.
+- **Chat scrolling and Jump to latest (revised).** Bottom pinning is now
+  positional and layout-observed instead of keyed to a newest-content marker
+  (the v1.3 `contentMarker` / `lastSeenMarker` / `shouldFollowLatest` machinery
+  is removed). A single `snapshotFlow` observer pins to the bottom whenever
+  the reader is pinned and removed from the bottom by layout growth —
+  messages, streaming text, thinking, tool calls, Work details growth, dynamic
+  row heights, IME/viewport changes, rotation and reconnect — and unpins only
+  for a scroll the app did not start. All app-initiated scrolls are marked
+  programmatic with an expected landing anchor so fast programmatic scrolls
+  and manual scroll-backs settle correctly. `Jump to latest` is now an
+  icon-only 24dp downward arrow in a 48dp circular `surface` button (3dp
+  primary tonal elevation, 3dp shadow, test tag `jump-to-latest`, retained
+  accessible label `Jump to latest`, no visible text). Visibility depends
+  only on position: shown when not pinned and at least roughly half the visible
+  chat viewport height from the bottom (distance exact from the newest entry
+  when composed, otherwise cached entry heights plus spacing, with a 56dp
+  fallback for never-composed new rows); hidden when closer than half, at the
+  bottom, while pinned/following, or empty. New content no longer gates it.
+  Tapping the arrow, sending or retrying scrolls to the bottom, hides the
+  arrow and pins new content; incoming updates while scrolled up leave the
+  viewed content and bounds unchanged unless the arrow is tapped. The 8dp
+  bottom content padding, keyboard/IME padding, rotation and dynamic row
+  heights are preserved. The floating arrow can overlap part of the newest
+  visible row near the bottom of the transcript. The v1.3 pill record is kept
+  in section 20.
+- **Chat above the keyboard.** The chat root keeps the edge-to-edge
+  `imePadding()` layout so the composer and transcript viewport move up with
+  the keyboard. Programmatic pinning now scrolls the newest entry with a large
+  positive index offset so the list targets the end of that entry and clamps
+  at the true bottom; the v1.3 `scrollToItem(lastIndex)` offset 0 placed the
+  top of a newest reply taller than the viewport at the viewport start. This
+  applies to initial open, the Jump-to-latest arrow (animated), prompt/send
+  and pinned follow on layout growth including the keyboard/IME viewport
+  shrink. A tall newest reply ends just above the composer/chips with the 8dp
+  content padding; a scrolled-up reader is never moved. Platform limitation:
+  the lift relies on the platform reporting `WindowInsets.ime`; a floating or
+  hardware keyboard that reports no IME inset leaves the layout in place (the
+  best available behaviour), and if the OS resizes the window instead, the
+  viewport-change observer still pins the bottom. Only Gboard was exercised.
+  The v1.3 keyboard-resume rule is unchanged (no changes to
+  `KeyboardResumeGuard`/`MainActivity`).
+- **DSH launch root cause and long-term fix.** The DSH launch failure of
+  2026-12-20 was outside AgentLAN. A llama.cpp local model router from the
+  previous DSH session was still listening on `127.0.0.1:8080` after its
+  tracking file `runtime/swift-server.json` had been deleted: `ai-mode image
+  start` had run inside a DSH agent bwrap sandbox (`--unshare-pid`), where
+  `swift_inference.process_info()` could not see the host router PID while
+  `stop()` still unlinked the tracking file. The router stayed up untracked
+  and the next `start()` refused at its port probe with `RuntimeError: Port
+  8080 is occupied by an unmanaged server` in the `dsh` wrapper, so DSH and
+  the AgentLAN helper never started. The supplied Pi session made 40 read-only
+  bash calls, changed no file and reached the same diagnosis. The durable fix
+  is in localLLMsetup's `integration/swift_inference.py`, deployed to
+  `~/.config/local-ai/swift_inference.py` and verified with
+  `python3 scripts/deploy-integration.py verify`: `stop()` signals only a
+  process it can verify and keeps tracking state when an invisible router owns
+  the port; `start()` adopts a compatible router already on the port
+  (recreating tracking state with `adopted: true` when the PID is visible and
+  logically adopting without touching host state in a PID-isolated sandbox);
+  an incompatible port owner fails with a clear `ss`/owner message and leaves
+  state untouched. `integration/test_router_state.py` adds 7 isolated
+  regression tests. The AgentLAN-side safeguards are the DSH installer's
+  boot-free `dsh --profile web --dump-config` validation before and after
+  editing, atomic patch write with a timestamped backup and rollback on
+  failure, the helper `apply` guard that catches synchronous configuration
+  errors (`agentlan-dsh: host failed to start:`), and the read-only
+  `hosts/dsh/scripts/dsh-launch-diag.mjs` diagnostic (profile, helper links,
+  DSH parse, newest launcher log, failure signature and recovery). Manual
+  `ss -ltnp 'sport = :8080'` / `fuser -k 8080/tcp` recovery remains the
+  fallback for an incompatible port owner and before the installed copy is
+  updated. The helper cannot repair the external wrapper.
+- **Version and release.** The app is version 1.4 (`versionCode` 6); the
+  public release adds `AgentLAN-v1.4.apk` with a SHA-256 checksum on the
+  existing repository, signed with the same release key as v1.3, v1.2, v1.1
+  and v1.0 so it installs as an update. `RELEASE-NOTES.md` lists the v1.4
+  changes in short bullets; v1.3, v1.2, v1.1 and v1.0 releases, artifacts and
+  history are preserved. Host-side v1.4 changes (the DSH helper activation
+  guard, installer validation and launch diagnostic) load after a host reload
+  or restart as before; the Pi host has no v1.4 change.
+- **Verification limitation recorded for v1.4.** The daily phone was
+  unavailable; all device checks ran on the ASUS Android 15 testing phone. The
+  device-verified artifact is the debug build (final `versionName` 1.4,
+  `versionCode` 6); the signed release APK is built from the same source and
+  verified by signature, `zipalign`, badging and launcher-layer checks. Real
+  DSH and Pi hosts were connected and real chats opened read-only, with no
+  prompt sent to a live session and no model loaded; new content, sends and
+  agent updates ran against protocol-faithful fixture hosts. The DSH launch
+  fix was verified with the Pi session audit, isolated DSH profile copies
+  (the QA sandbox mounts `~/.dsh` read-only), an installer run with a sandbox
+  `pnpm` stub, and a dummy HTTP router with simulated PID isolation; the live
+  router was not touched, and no host was stopped, restarted or reloaded. The
+  half-viewport threshold is exact in the unit/device tests and uses a 56dp
+  estimate for never-composed rows; the floating arrow can overlap the newest
+  visible row; only Gboard was exercised (floating/hardware keyboards that do
+  not report an IME inset are the documented platform limitation). A system
+  heads-up banner intercepted two top-bar taps and was temporarily disabled
+  for deterministic captures (restored afterwards; the final public set has no
+  banner). The full list is in the root README and
   [testing.md](testing.md) section 5.1.

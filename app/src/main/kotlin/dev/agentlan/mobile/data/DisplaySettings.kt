@@ -48,3 +48,29 @@ enum class CollapseTiming(val wire: String, val label: String) {
             entries.firstOrNull { it.wire == wire } ?: default
     }
 }
+
+/**
+ * Whole-app text-size preset (v1.4). The current/default size is Small (1.0);
+ * Normal and Large multiply every text style in the app while the platform
+ * font scale stays applied on top. The wire values are persisted in
+ * settings.json and used as test-tag ids; the labels are shown in Settings.
+ */
+@Serializable
+enum class TextSizePreset(val wire: String, val label: String, val scale: Float) {
+    @SerialName("small")
+    SMALL("small", "Small", 1.0f),
+
+    @SerialName("normal")
+    NORMAL("normal", "Normal", 1.15f),
+
+    @SerialName("large")
+    LARGE("large", "Large", 1.30f),
+    ;
+
+    companion object {
+        val default: TextSizePreset = SMALL
+
+        fun fromWire(wire: String?): TextSizePreset =
+            entries.firstOrNull { it.wire == wire } ?: default
+    }
+}

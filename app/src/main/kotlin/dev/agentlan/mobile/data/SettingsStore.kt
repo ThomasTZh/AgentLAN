@@ -41,6 +41,8 @@ data class SettingsFile(
     val workDetails: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** When a completed turn's Work details group auto-collapses (default On completion). */
     val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    /** Whole-app text-size preset (default Small, the current/default size). */
+    val textSize: TextSizePreset = TextSizePreset.SMALL,
 )
 
 object SettingsCodec {
@@ -74,6 +76,7 @@ object SettingsCodec {
             nearbyPermissionRequested = boolField("nearbyPermissionRequested"),
             workDetails = WorkDetailsMode.fromWire(stringField("workDetails")),
             collapseTiming = CollapseTiming.fromWire(stringField("collapseTiming")),
+            textSize = TextSizePreset.fromWire(stringField("textSize")),
         )
     }.getOrNull()
 }
@@ -116,6 +119,9 @@ class SettingsStore(private val file: File) {
 
     suspend fun setCollapseTiming(timing: CollapseTiming): SettingsFile =
         update { it.copy(collapseTiming = timing) }
+
+    suspend fun setTextSize(preset: TextSizePreset): SettingsFile =
+        update { it.copy(textSize = preset) }
 
     private fun ensureLoadedLocked() {
         if (loaded) return

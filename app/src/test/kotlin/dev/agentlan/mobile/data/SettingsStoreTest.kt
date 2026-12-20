@@ -203,4 +203,111 @@ class SettingsStoreTest {
         assertEquals(WorkDetailsMode.DETAILED, wrongType.workDetails)
         assertEquals(CollapseTiming.ON_COMPLETION, wrongType.collapseTiming)
     }
+
+    @Test
+    fun textSizeDefaultsToSmallAndIsNotWrittenUntilChanged() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        val initial = store.ensureLoaded()
+        assertEquals(TextSizePreset.SMALL, initial.textSize)
+        assertEquals(TextSizePreset.SMALL, store.state.value.textSize)
+        // Defaults are not written to the file.
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun normalAndLargeTextSizesPersistAndSmallIsTheOmittedDefault() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        store.ensureLoaded()
+
+        store.setTextSize(TextSizePreset.NORMAL)
+        assertTrue(file.readText().contains("\"textSize\":\"normal\""))
+        assertEquals(TextSizePreset.NORMAL, store.state.value.textSize)
+        assertEquals(
+            TextSizePreset.NORMAL,
+            SettingsStore(file).apply { ensureLoaded() }.state.value.textSize,
+        )
+
+        store.setTextSize(TextSizePreset.LARGE)
+        assertTrue(file.readText().contains("\"textSize\":\"large\""))
+        assertEquals(
+            TextSizePreset.LARGE,
+            SettingsStore(file).apply { ensureLoaded() }.state.value.textSize,
+        )
+
+        store.setTextSize(TextSizePreset.SMALL)
+        val raw = file.readText()
+        // Small is the default, so it is omitted from the file and decodes back.
+        assertFalse(raw.contains("\"textSize\""))
+        assertEquals(TextSizePreset.SMALL, SettingsCodec.decode(raw)!!.textSize)
+        assertEquals(
+            TextSizePreset.SMALL,
+            SettingsStore(file).apply { ensureLoaded() }.state.value.textSize,
+        )
+    }
+
+    @Test
+    fun textSizePersistsAlongsideThemeAndWorkDetails() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        store.ensureLoaded()
+        store.setThemeMode(ThemeMode.DARK)
+        store.setWorkDetails(WorkDetailsMode.COMPACT)
+        store.setCollapseTiming(CollapseTiming.ON_NEXT_MESSAGE)
+        store.setTextSize(TextSizePreset.LARGE)
+
+        val raw = file.readText()
+        assertTrue(raw.contains("\"themeMode\":\"dark\""))
+        assertTrue(raw.contains("\"workDetails\":\"compact\""))
+        assertTrue(raw.contains("\"collapseTiming\":\"next-input\""))
+        assertTrue(raw.contains("\"textSize\":\"large\""))
+
+        val reloaded = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertEquals(ThemeMode.DARK, reloaded.themeMode)
+        assertEquals(WorkDetailsMode.COMPACT, reloaded.workDetails)
+        assertEquals(CollapseTiming.ON_NEXT_MESSAGE, reloaded.collapseTiming)
+        assertEquals(TextSizePreset.LARGE, reloaded.textSize)
+    }
+
+    @Test
+    fun unknownNullMissingOrWrongTypeTextSizeFallsBackToSmallWithoutLosingOtherSettings() {
+        val unknown = SettingsCodec.decode(
+            """{"version":1,"themeMode":"dark","workDetails":"verbose","textSize":"huge"}""",
+        )!!
+        assertEquals(ThemeMode.DARK, unknown.themeMode)
+        assertEquals(WorkDetailsMode.VERBOSE, unknown.workDetails)
+        assertEquals(TextSizePreset.SMALL, unknown.textSize)
+
+        val nulls = SettingsCodec.decode(
+            """{"version":1,"themeMode":"light","textSize":null,"workDetails":"standard","collapseTiming":"next-input"}""",
+        )!!
+        assertEquals(ThemeMode.LIGHT, nulls.themeMode)
+        assertEquals(WorkDetailsMode.STANDARD, nulls.workDetails)
+        assertEquals(CollapseTiming.ON_NEXT_MESSAGE, nulls.collapseTiming)
+        assertEquals(TextSizePreset.SMALL, nulls.textSize)
+
+        val old = SettingsCodec.decode("""{"version":1,"themeMode":"dark","workDetails":"compact"}""")!!
+        assertEquals(ThemeMode.DARK, old.themeMode)
+        assertEquals(WorkDetailsMode.COMPACT, old.workDetails)
+        assertEquals(TextSizePreset.SMALL, old.textSize)
+
+        val wrongType = SettingsCodec.decode("""{"themeMode":"dark","textSize":3}""")!!
+        assertEquals(ThemeMode.DARK, wrongType.themeMode)
+        assertEquals(TextSizePreset.SMALL, wrongType.textSize)
+    }
+
+    @Test
+    fun allTextSizePresetsRoundTrip() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        for (preset in TextSizePreset.entries) {
+            store.setTextSize(preset)
+            assertEquals(
+                preset,
+                SettingsStore(file).apply { ensureLoaded() }.state.value.textSize,
+            )
+            assertEquals(preset, SettingsCodec.decode(file.readText())!!.textSize)
+        }
+    }
 }

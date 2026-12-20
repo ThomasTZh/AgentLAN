@@ -260,6 +260,15 @@ shared modules together. The script refreshes a marker comment in
 profile. Re-running the script repairs a running DSH whose helper became
 inactive after an earlier live reload, without touching DSH sessions.
 
+Installing must not stop DSH from launching. The installer validates the
+existing profile with DSH's boot-free `dsh --profile web --dump-config` before
+changing anything, writes `cordis.patch.yml` atomically with a timestamped
+`cordis.patch.yml.bak-agentlan-*` backup, validates the candidate YAML when the
+profile provides a YAML parser, and runs the same DSH check after the edit. If
+the post-edit check fails it restores the previous patch. See "DSH launch
+preflight and recovery" below for the environment overrides and the diagnostic
+command.
+
 The equivalent manual steps are:
 
 ```sh
@@ -359,6 +368,101 @@ restarting only the AgentLAN plugin entry; no DSH restart is needed. Limits:
   "unloading" phase (its `server.close()` waiting on an abandoned socket), the
   HMR queue is wedged and further profile changes do not take effect; restart
   the DSH web process once at a safe time to load the fixed helper.
+
+## DSH launch preflight and recovery
+
+The helper is loaded inside `dsh web`; it never starts, stops or restarts DSH.
+A helper start failure is caught and logged (`agentlan-dsh: host failed to
+start: ...`), so a missing DSH service, a conflict on port 3083 or another
+helper fault leaves DSH itself running. The reverse direction matters too:
+installing the helper must not stop DSH from starting. The installer therefore:
+
+- checks the existing profile with DSH's own boot-free
+  `dsh --profile web --dump-config` before changing anything, and refuses to
+  edit a profile DSH already cannot parse;
+- writes `cordis.patch.yml` atomically (temporary file plus rename), keeps the
+  previous content in `cordis.patch.yml.bak-agentlan-<timestamp>`, and
+  validates the candidate YAML when the profile provides a YAML parser;
+- runs `dsh --profile web --dump-config` after the edit and restores the
+  previous patch if that check fails.
+
+`AGENTLAN_DSH_BIN` selects the DSH command (default `dsh`).
+`AGENTLAN_SKIP_DSH_VALIDATE=1` skips the DSH CLI check for a DSH build without
+`--dump-config`; the YAML and structural checks still run. `--dump-config` is
+boot-free: it does not start DSH or the AgentLAN helper and loads no model (it
+does rewrite the profile's generated `cordis.yml`).
+
+To diagnose a DSH launch failure, run from the repository root:
+
+```sh
+node hosts/dsh/scripts/dsh-launch-diag.mjs
+# optional: include the managed-router state in the report
+node hosts/dsh/scripts/dsh-launch-diag.mjs --router-state ../runtime/swift-server.json
+```
+
+The diagnostic reports the profile, the AgentLAN helper row and package links,
+whether DSH can parse the profile (`dsh --profile web --dump-config`), and the
+newest launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`).
+On a failed launch it names the failure signature and prints the recovery
+steps. `--json` emits the same report for scripts. It never prints the DSH
+auth token. Exit code 0 means no launch blocker was found, 1 means a blocker
+was found, and 2 is a usage error.
+
+### Known external failure: port 8080 occupied before DSH starts
+
+Observed on 2026-12-20: the DSH Web launcher exited during startup with
+
+```text
+[dsh-web]   File ".../bin/ai-mode", line 301, in main
+[dsh-web] RuntimeError: Port 8080 is occupied by an unmanaged server
+```
+
+The cause is outside AgentLAN. The `dsh` wrapper (`~/.local/bin/dsh`) runs
+`ai-mode server router` for `dsh web`; `ai-mode` uses
+`swift_inference.start_router_from_value`. A llama.cpp router from the previous
+DSH session was still listening on `127.0.0.1:8080` after its tracking file
+`runtime/swift-server.json` had been deleted. On 2026-12-19 09:40
+`ai-mode image start` ran inside a DSH agent's bwrap sandbox
+(`--unshare-pid`): `swift_inference.process_info()` could not see the host
+router PID, while `swift_inference.stop()` still unlinked
+`runtime/swift-server.json` (line 843 of the pre-fix file). The router stayed
+up untracked, and the next `start()` refused at its port probe (pre-fix line
+879), so DSH never launched.
+
+The AgentLAN helper, installer and `cordis.patch.yml` row did not contribute:
+the traceback happens in the wrapper before `node .../@deepseek-ai/dsh/lib/bin.js`
+runs, the profile patch was unchanged, and DSH started with the helper row
+both before and after the incident. The Pi session
+`01a293f5-33e7-7113-bc95-0bc8f4afc0b6` diagnosed the failure from logs and
+process state and made no file changes; the orphaned router was stopped and
+DSH relaunched outside that session.
+
+Recovery, in a normal terminal on the computer (not inside a DSH agent
+sandbox):
+
+```sh
+ss -ltnp 'sport = :8080'   # identify the owner; only stop it if you recognise it
+fuser -k 8080/tcp          # stop the orphaned local llama.cpp router
+# then relaunch DSH (the DSH Web launcher or `dsh web`)
+```
+
+`ai-mode server stop` cannot remove an orphan whose tracking file is missing.
+The durable external fix is implemented in the localLLMsetup source
+(`integration/swift_inference.py`) and is deployed to
+`~/.config/local-ai/swift_inference.py` with
+`python3 scripts/deploy-integration.py install` (or a targeted copy of that
+file; verify with `python3 scripts/deploy-integration.py verify`). In that
+version `stop()` keeps tracking state when an invisible router owns the port
+and never signals an unverified process, while `start()` adopts a compatible
+router already serving on the port, recreating tracking state when the PID is
+visible and logically adopting without touching host state inside a
+PID-isolated sandbox. An incompatible port owner fails with an `ss`/owner hint
+and leaves state untouched. After the installed copy is updated, relaunching
+DSH no longer needs the manual `fuser -k 8080/tcp` cleanup for this
+lost-state/compatible-router cause; the manual recovery above remains the
+fallback before deployment and when an incompatible service owns port 8080.
+The AgentLAN-side guard is the installer validation/rollback above and this
+diagnostic; the helper cannot repair the external wrapper.
 
 ## Configuration
 
@@ -482,7 +586,8 @@ errors → `bad-request`); unexpected errors surface as the protocol's
 | `src/plugin.js` | Cordis plugin entry (`name`, `inject`, `apply`). |
 | `src/index.js` | Package entry; exports the plugin and library surface. |
 | `cordis.patch.yml` | Bundle patch fragment inserting the plugin row into a DSH profile. |
-| `scripts/install-into-profile.sh` | Links the package into a DSH profile and adds the plugin row without restarting DSH. |
+| `scripts/install-into-profile.sh` | Links the package into a DSH profile and adds the plugin row without restarting DSH; validates the profile patch before and after the edit and rolls back a failed edit. |
+| `scripts/dsh-launch-diag.mjs` | Read-only launch diagnostic: profile patch and helper links, DSH's boot-free profile parse, launcher-log failure signatures (including the external port 8080 conflict) and recovery steps. |
 
 ## Tests
 
@@ -504,7 +609,11 @@ from DSH 0.2.1-rc.2 (search with `SESSION_QUERY_SEARCH_DISABLED` and a `native`
 directory picker, end-to-end through the plugin), helper unload/reload after an
 abandoned WebSocket client (bounded stop, port released, same-port restart),
 the plugin entry, the pairing page/handler, configuration and the
-documentation/package contract.
+documentation/package contract. `install-profile.test.js` covers the installer's
+links, validation, backup and rollback with a fake DSH CLI and pnpm;
+`launch-diag.test.js` covers the launch diagnostic against profile and
+launcher-log fixtures, including the external port-conflict signature and a
+synthetic listening port.
 
 ## Known limitations
 

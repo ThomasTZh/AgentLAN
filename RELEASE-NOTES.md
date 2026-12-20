@@ -1,4 +1,4 @@
-# AgentLAN v1.3
+# AgentLAN v1.4
 
 AgentLAN is a phone app for following and answering conversations with AI
 assistants that run on your own computer. Everything stays on your home
@@ -7,88 +7,74 @@ DSH and Pi harnesses.
 
 ## Release assets
 
-- `AgentLAN-v1.3.apk` — signed Android app, package `dev.agentlan.mobile`,
-  version 1.3 (`versionCode` 5), minSdk 29, targetSdk 36, 32,495,322 bytes.
-- `AgentLAN-v1.3.apk.sha256` — SHA-256 checksum for the APK.
+- `AgentLAN-v1.4.apk` — signed Android app, package `dev.agentlan.mobile`,
+  version 1.4 (`versionCode` 6), minSdk 29, targetSdk 36, 32,528,090 bytes.
+- `AgentLAN-v1.4.apk.sha256` — SHA-256 checksum for the APK.
 
-APK SHA-256: `597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`
+APK SHA-256: `dc7971d2deca47c2aacab99b150a958b804f1673b1242daf90e7bdeb9b5910df`
 Signing certificate SHA-256: `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`
 
-The APK is signed with the same release key as v1.2, v1.1 and v1.0, so v1.3
-installs as a normal update over any of them and keeps saved connections, PINs,
-drafts, cache and settings. Verify a download with
-`sha256sum -c AgentLAN-v1.3.apk.sha256` or by comparing the hash above.
+The APK is signed with the same release key as v1.3, v1.2, v1.1 and v1.0, so
+v1.4 installs as a normal update over any of them and keeps saved connections,
+PINs, drafts, cache and settings. Verify a download with
+`sha256sum -c AgentLAN-v1.4.apk.sha256` or by comparing the hash above.
 
-## What is new in 1.3
+## What is new in 1.4
 
-- **The keyboard no longer opens by itself when you return to the app.**
-  Switching away and back, or Android recreating the screen, clears text-entry
-  focus and hides the keyboard while the draft, chat-list search text and edit
-  state are kept. Tapping the composer or the search field opens the keyboard
-  again, and dialogs and sheets follow the same rule.
-- **Chat scrolling behaves like ChatGPT and Gemini.** A chat opens at the
-  newest message and stays pinned there while new content arrives or streams
-  in, or when the keyboard opens or the screen rotates. Once you scroll up, new
-  content never moves the view and the messages you are reading stay exactly
-  in place. A small `Jump to latest` control appears over the bottom of the
-  chat only when newer content arrived while you were scrolled up; tapping it
-  goes to the latest, and it hides again at the bottom. Sending a prompt
-  always jumps to the latest.
-- **Chat action symbols are sized like text.** Copy, Edit and Retry glyphs
-  under messages, notices and Work details are 16 dp; the composer's
-  add-attachment, Send, Stop and remove-attachment glyphs are 18 dp. Every
-  action keeps its 48 dp touch target, alignment, capability gating and
-  accessibility label.
-- **Sandbox permissions in Settings.** A new read-only `Sandbox permissions`
-  section shows the active host's current policy: mode, approval, preset, the
-  workspace root and the host's own labels. DSH reports its policy; a host
-  with no sandbox layer (Pi) shows `Not supported by this host`. The section
-  updates live when the host changes its policy, without reconnecting, and
-  never offers editing: the app only displays what the host reports.
-- **Subagent and Agent Teams updates as collapsed rows.** DSH subagent
-  settlements, Agent Teams member reports and team creation cards now appear
-  as collapsed, expandable rows inline in the main chat (title, short summary
-  and status) instead of plain notice cards. Tapping a row expands the full
-  durable text plus the team's `Members` roster and `Tasks` plan; `Copy
-  notice` appears only while expanded. Rows start collapsed on history and
-  reconnect, live updates arrive collapsed, and an expanded row stays open.
-  Hosts without the capability keep the previous notice rendering.
-- **Version 1.3** (`versionName` 1.3, `versionCode` 5) with updated
-  documentation, verification screenshots and the signed release build.
+- **Whole-app text size.** Settings > Appearance now has a `Text size` section
+  with `Small` (the current default), `Normal` and `Large`, plus a live
+  preview. Text across the app (chat, Markdown and code, lists, settings
+  labels, dialogs and controls) scales as soon as you choose, stays set after
+  a restart, and leaves spacing and 48 dp touch targets unchanged.
+- **Chat scrolling and Jump to latest.** A chat still opens at the bottom and
+  stays pinned while content grows, including thinking, tool calls and Work
+  details. When you scroll up, new content never moves the view. The
+  `Jump to latest` control is now an icon-only down arrow in a round button
+  that appears once you are about half a screen from the bottom, whether or
+  not new content has arrived; tapping it, or sending a prompt, returns to the
+  latest.
+- **Chat above the keyboard.** With the keyboard open, the newest content and
+  a long newest reply lift above the composer, so you see the end of the reply
+  instead of its beginning. A floating or hardware keyboard that does not
+  report an input inset leaves the layout in place.
+- **DSH launch reliability.** A DSH launch failure caused outside AgentLAN by
+  a local model router left on port 8080 is handled: the router manager now
+  keeps and adopts a live router instead of losing its tracking file, and the
+  DSH helper installer validates the DSH profile before and after editing with
+  a backup and rollback. A new diagnostic
+  (`node hosts/dsh/scripts/dsh-launch-diag.mjs`) reports launch problems and
+  recovery steps.
 
 ## Notes
 
-- **Restart or reload the host after updating.** Host-side v1.3 changes (the
-  DSH helper's read-only sandbox policy and subagent/Agent Teams update rows,
-  and the shared toolkit's additive fields) load only when the host code
-  reloads. For DSH run `bash hosts/dsh/scripts/install-into-profile.sh`; it
-  links both packages and triggers a live reload, and never restarts DSH.
-  Restart `dsh web` once only if the helper does not return (this ends active
-  DSH sessions). For Pi run `hosts/pi/scripts/stop.sh` then `serve.sh`, or use
-  the AgentLAN Pi launcher. Older hosts keep working: the chat keeps the plain
-  notice fallback and the sandbox section shows `Not supported by this host`.
-  If the phone says "The host refused the connection", nothing is listening at
-  the saved address and port: start or repair the AgentLAN host and tap Retry;
-  a still-valid saved PIN needs no re-entry.
+- **Update the host after installing.** The host-side v1.4 changes (the DSH
+  helper activation guard, installer validation/rollback and launch
+  diagnostic) load after a reload: run
+  `bash hosts/dsh/scripts/install-into-profile.sh`; it never restarts DSH, so
+  restart `dsh web` only if the helper does not return (a restart ends active
+  DSH sessions). Pi has no v1.4 host change; its earlier host code loads after
+  `hosts/pi/scripts/stop.sh` then `serve.sh`. The local-ai router-state fix is
+  installed with `python3 scripts/deploy-integration.py install` and checked
+  with `verify`; if port 8080 is already held by an orphaned router, recover
+  in a normal terminal with `ss -ltnp 'sport = :8080'` and `fuser -k 8080/tcp`
+  before relaunching DSH. See
+  [docs/install.md](docs/install.md#if-dsh-does-not-start).
 - **Verification scope.** Device checks ran on the ASUS Android 15 testing
-  phone only; the daily phone was unavailable. Real DSH and Pi hosts were
-  connected and real chats opened read-only; sending, live updates, policy
-  changes and the control states were exercised against protocol-faithful
-  fixture hosts with no local or cloud model loaded. Streaming and the
-  expandable-row edge cases were covered by the on-device instrumented tests.
-  Details are in `docs/testing.md` and `docs/verification/`.
-- **Known limits.** Sandbox permissions are display-only in v1.3: there is no
-  edit command, and DSH reports file and approval policy only (no network
-  field). Agent update rows show what the host folds from the main session's
-  durable record; Agent Teams board state kept only in the plugin's own state
-  files is not read, and a host without the capability shows plain notices.
-  Expanding an update row at the very bottom can extend its body below the
-  viewport; the next new content then shows `Jump to latest` until you scroll
-  or collapse the row. The phone and computer need the same trusted local
+  phone only; the daily phone was unavailable. The debug build was
+  device-verified; the signed release APK is built from the same source and
+  verified by signature, `zipalign`, badging and launcher-layer checks. No
+  local or cloud model was loaded and no prompt was sent to a live host.
+  Details are in [docs/testing.md](docs/testing.md) section 5.1 and
+  [docs/verification/](docs/verification/).
+- **Known limits.** The half-viewport threshold is approximate only for
+  never-composed rows; the floating arrow can overlap part of the newest
+  visible row near the bottom; keyboard lift depends on the keyboard reporting
+  an input inset (only Gboard was tested); wide Markdown tables scroll
+  horizontally at Large. The phone and computer need the same trusted local
   network (no TLS, cloud, accounts or telemetry).
 - **Licence:** MIT for the original AgentLAN files (see `LICENSE`);
   third-party notices are in `THIRD_PARTY.md`. The release signing key is held
   separately and is not distributed.
-- **Earlier releases preserved:** the v1.0, v1.1 and v1.2 releases, tags,
-  artifacts and source trees remain unchanged; v1.3 is a normal update on the
+- **Earlier releases preserved:** the v1.0, v1.1, v1.2 and v1.3 releases, tags,
+  artifacts and source trees remain unchanged; v1.4 is a normal update on the
   same repository with no history rewritten.

@@ -260,7 +260,7 @@ fun AppRoot(graph: AppGraph) {
         }
     }
 
-    AgentLanTheme(themeMode = settings.themeMode) {
+    AgentLanTheme(themeMode = settings.themeMode, textSize = settings.textSize) {
         // Returning from another app (or a recreated activity) must not reopen
         // the keyboard on a text field that still had focus. This root window
         // covers the chat list search, the chat composer and the connect

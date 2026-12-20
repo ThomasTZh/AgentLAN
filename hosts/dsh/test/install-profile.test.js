@@ -1,5 +1,5 @@
 /**
- * Installer regression for the DSH helper's live-reload links.
+ * Installer regression for the DSH helper's live-reload links and launch safety.
  *
  * DSH's profile reload watches the real directories behind linked packages in
  * the profile's node_modules (`profileRoots(profile.dir)` follows the direct
@@ -9,9 +9,12 @@
  * helper entry stayed without a fiber: its HTTP/WebSocket listener stopped and
  * the phone reported "The host refused the connection."
  *
- * This test runs the real installer script against a temporary DSH home and
- * stands in for pnpm, so it checks the profile links without touching the
- * developer's ~/.dsh or the repository's shared source files.
+ * Installing the helper must also never leave DSH unable to start: the profile
+ * patch is validated with DSH's boot-free `--dump-config` before and after the
+ * edit, written atomically with a backup, and rolled back when the post-edit
+ * check fails. These tests run the real installer script against a temporary
+ * DSH home and stand in for pnpm and the DSH CLI, so they touch neither the
+ * developer's ~/.dsh nor the repository's shared source files.
  */
 
 import test from 'node:test';
@@ -25,6 +28,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -67,6 +71,22 @@ try {
 symlinkSync(target, linkPath, 'dir');
 `;
 
+/** Fake DSH CLI: records `--profile web --dump-config`, optionally fails on invocation N. */
+const FAKE_DSH = `#!/usr/bin/env bash
+set -u
+printf '%s\\n' "$*" >> "\${DSH_TEST_LOG:?}"
+count_file="\${DSH_TEST_LOG}.count"
+count=0
+if [[ -f "$count_file" ]]; then count=$(cat "$count_file"); fi
+count=$((count + 1))
+printf '%s' "$count" > "$count_file"
+if [[ -n "\${DSH_TEST_FAIL_ON:-}" && "$count" == "$DSH_TEST_FAIL_ON" ]]; then
+  echo "synthetic dsh --dump-config failure" >&2
+  exit 2
+fi
+exit 0
+`;
+
 function writeJson(file, value) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
@@ -76,7 +96,20 @@ function countMatches(text, pattern) {
   return text.match(pattern)?.length ?? 0;
 }
 
-test('installer links the DSH helper and the shared toolkit so DSH live reload watches both', (t) => {
+function backups(profileDir) {
+  return readdirSync(profileDir)
+    .filter((name) => name.startsWith('cordis.patch.yml.bak-agentlan-'))
+    .sort();
+}
+
+function dshCalls(logFile) {
+  if (!existsSync(logFile)) return [];
+  return readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+}
+
+const FIXTURE_PATCH = '# fixture profile patch\n- id: fixture-row\n  disabled: true\n';
+
+function makeFixture(t, { patch = FIXTURE_PATCH, yamlSource = null } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'agentlan-install-profile-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -117,6 +150,8 @@ test('installer links the DSH helper and the shared toolkit so DSH live reload w
   mkdirSync(binDir, { recursive: true });
   writeFileSync(join(binDir, 'pnpm'), FAKE_PNPM);
   chmodSync(join(binDir, 'pnpm'), 0o755);
+  writeFileSync(join(binDir, 'dsh'), FAKE_DSH);
+  chmodSync(join(binDir, 'dsh'), 0o755);
 
   const dshHome = join(tmp, 'dsh-home');
   const profileDir = join(dshHome, 'profiles', 'web');
@@ -127,9 +162,16 @@ test('installer links the DSH helper and the shared toolkit so DSH live reload w
     dependencies: {},
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], patchReload: 'live' } },
   });
-  writeFileSync(patchFile, '# fixture profile patch\n- id: fixture-row\n  disabled: true\n');
+  writeFileSync(patchFile, patch);
+  if (yamlSource !== null) {
+    const yamlDir = join(profileDir, 'node_modules', 'yaml');
+    mkdirSync(yamlDir, { recursive: true });
+    writeJson(join(yamlDir, 'package.json'), { name: 'yaml', version: '0.0.0', main: 'index.js' });
+    writeFileSync(join(yamlDir, 'index.js'), yamlSource);
+  }
   const home = join(tmp, 'home');
   mkdirSync(home, { recursive: true });
+  const dshLog = join(tmp, 'dsh-calls.log');
 
   const env = {
     ...process.env,
@@ -137,13 +179,25 @@ test('installer links the DSH helper and the shared toolkit so DSH live reload w
     DSH_HOME: dshHome,
     DSH_PROFILE: 'web',
     PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+    AGENTLAN_DSH_BIN: join(binDir, 'dsh'),
+    DSH_TEST_LOG: dshLog,
   };
-  const run = () => spawnSync('bash', [copiedScript], { env, encoding: 'utf8' });
+  const run = (extraEnv = {}) => spawnSync('bash', [copiedScript], { env: { ...env, ...extraEnv }, encoding: 'utf8' });
 
-  const first = run();
+  return { tmp, binDir, sourceDsh, sourceShared, sharedIndex, dshHome, profileDir, patchFile, dshLog, env, run };
+}
+
+test('installer links the DSH helper and the shared toolkit so DSH live reload watches both', (t) => {
+  const fixture = makeFixture(t);
+  const { dshHome, profileDir, patchFile, dshLog, sourceDsh, sourceShared, sharedIndex } = fixture;
+
+  const first = fixture.run();
   assert.equal(first.status, 0, `installer failed:\nstdout:\n${first.stdout}\nstderr:\n${first.stderr}`);
   assert.match(first.stdout, /linked .*agentlan-dsh-host/);
   assert.match(first.stdout, /linked @agentlan\/host-shared/);
+  assert.match(first.stdout, /validated the existing DSH profile composition/);
+  assert.match(first.stdout, /backed up the previous profile patch/);
+  assert.match(first.stdout, /validated the DSH profile composition \(after the edit\)/);
 
   const dshLink = join(profileDir, 'node_modules', '@agentlan', 'dsh-host');
   const sharedLink = join(profileDir, 'node_modules', '@agentlan', 'host-shared');
@@ -177,7 +231,14 @@ test('installer links the DSH helper and the shared toolkit so DSH live reload w
     ],
   );
 
-  const second = run();
+  // A backup of the untouched profile patch exists, and DSH was asked to
+  // validate both the existing composition and the final one.
+  const firstBackups = backups(profileDir);
+  assert.equal(firstBackups.length, 1);
+  assert.equal(readFileSync(join(profileDir, firstBackups[0]), 'utf8'), FIXTURE_PATCH);
+  assert.deepEqual(dshCalls(dshLog), ['--profile web --dump-config', '--profile web --dump-config']);
+
+  const second = fixture.run();
   assert.equal(second.status, 0, `second installer run failed:\n${second.stderr}`);
   assert.match(second.stdout, /already present/);
   const patchAfterSecond = readFileSync(patchFile, 'utf8');
@@ -185,4 +246,84 @@ test('installer links the DSH helper and the shared toolkit so DSH live reload w
   assert.equal(countMatches(patchAfterSecond, /^# AgentLAN DSH host links:.*$/gm), 1, 'must not duplicate the marker');
   assert.match(patchAfterSecond, /- id: fixture-row/);
   assert.equal(readFileSync(join(profileDir, 'pnpm-calls.log'), 'utf8').trim().split('\n').length, 4);
+  assert.equal(readFileSync(dshLog, 'utf8').trim().split('\n').length, 4);
+});
+
+test('installer restores the profile patch when DSH cannot parse the edited profile', (t) => {
+  const fixture = makeFixture(t);
+  const { profileDir, patchFile, dshLog } = fixture;
+
+  // First call (preflight) succeeds; second call (after the edit) fails.
+  const result = fixture.run({ DSH_TEST_FAIL_ON: '2' });
+  assert.notEqual(result.status, 0, 'installer must fail when the post-edit validation fails');
+  assert.match(result.stderr, /DSH cannot parse the web profile/);
+  assert.match(result.stderr, /restored .*cordis\.patch\.yml to its previous content/);
+  assert.match(result.stderr, /synthetic dsh --dump-config failure/);
+  assert.equal(readFileSync(patchFile, 'utf8'), FIXTURE_PATCH, 'the previous patch must be restored byte for byte');
+  assert.equal(countMatches(readFileSync(patchFile, 'utf8'), /agentlan-dsh-host/g), 0, 'no helper row may remain');
+  const saved = backups(profileDir);
+  assert.equal(saved.length, 1);
+  assert.equal(readFileSync(join(profileDir, saved[0]), 'utf8'), FIXTURE_PATCH);
+  assert.equal(dshCalls(dshLog).length, 2, 'preflight and post-edit validation both ran');
+});
+
+test('installer refuses to touch a profile DSH already cannot parse', (t) => {
+  const fixture = makeFixture(t);
+  const { dshHome, profileDir, patchFile, dshLog } = fixture;
+
+  const result = fixture.run({ DSH_TEST_FAIL_ON: '1' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /will not change it/);
+  assert.match(result.stderr, /synthetic dsh --dump-config failure/);
+  assert.equal(readFileSync(patchFile, 'utf8'), FIXTURE_PATCH);
+  assert.equal(countMatches(readFileSync(patchFile, 'utf8'), /agentlan-dsh-host/g), 0);
+  assert.equal(existsSync(join(profileDir, 'pnpm-calls.log')), false, 'pnpm must not have modified the profile');
+  assert.equal(existsSync(join(dshHome, 'local-plugins')), false, 'nothing may be linked when the preflight fails');
+  assert.equal(dshCalls(dshLog).length, 1);
+});
+
+test('installer validates YAML before writing when the DSH CLI check is skipped', (t) => {
+  const yamlSource =
+    "exports.parse = function (text) {\n" +
+    "  if (text.includes('agentlan-dsh-host')) throw new Error('synthetic yaml parse error');\n" +
+    '  return [];\n' +
+    '};\n';
+  const fixture = makeFixture(t, { yamlSource });
+  const { profileDir, patchFile, dshLog } = fixture;
+
+  const result = fixture.run({ AGENTLAN_SKIP_DSH_VALIDATE: '1' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not valid YAML: synthetic yaml parse error/);
+  assert.match(result.stderr, /cordis\.patch\.yml was not changed/);
+  assert.equal(readFileSync(patchFile, 'utf8'), FIXTURE_PATCH, 'candidate must not be written when YAML is invalid');
+  assert.equal(backups(profileDir).length, 0, 'no backup is made when the candidate fails validation');
+  assert.equal(dshCalls(dshLog).length, 0, 'the DSH CLI must be skipped when validation is disabled');
+});
+
+test('installer accepts candidate YAML when the DSH CLI check is skipped', (t) => {
+  const yamlSource =
+    "exports.parse = function (text) {\n" +
+    "  return text.includes('agentlan-dsh-host') ? [{ insert: [{ id: 'agentlan-dsh-host' }] }] : [];\n" +
+    '};\n';
+  const fixture = makeFixture(t, { yamlSource });
+  const { profileDir, patchFile, dshLog } = fixture;
+
+  const result = fixture.run({ AGENTLAN_SKIP_DSH_VALIDATE: '1' });
+  assert.equal(result.status, 0, `installer failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /skipped the DSH profile parse check/);
+  assert.equal(countMatches(readFileSync(patchFile, 'utf8'), /^\s+- id: agentlan-dsh-host$/gm), 1);
+  assert.equal(backups(profileDir).length, 1);
+  assert.equal(dshCalls(dshLog).length, 0);
+});
+
+test('installer still installs safely when no DSH CLI is available and notes the skipped parse check', (t) => {
+  const fixture = makeFixture(t);
+  const { profileDir, patchFile, dshLog } = fixture;
+
+  const result = fixture.run({ AGENTLAN_DSH_BIN: join(fixture.tmp, 'no-such-dsh') });
+  assert.equal(result.status, 0, `installer failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /was not found; skipped the DSH profile parse check/);
+  assert.equal(countMatches(readFileSync(patchFile, 'utf8'), /^\s+- id: agentlan-dsh-host$/gm), 1);
+  assert.equal(backups(profileDir).length, 1);
+  assert.equal(dshCalls(dshLog).length, 0);
 });

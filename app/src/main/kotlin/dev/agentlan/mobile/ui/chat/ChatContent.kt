@@ -9,15 +9,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -63,14 +63,18 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,9 +87,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -101,6 +104,7 @@ import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import dev.agentlan.mobile.ui.theme.LocalAgentLanTextScale
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
 import kotlinx.coroutines.launch
 
@@ -146,11 +150,25 @@ data class ChatActions(
  * renders the composer with attachments and model/thinking chips,
  * offline/read-only banners, drafts and the approval waiting banner.
  *
- * The transcript opens at the bottom and follows new or streamed content only
- * while the reader is already there. Scrolled up, incoming updates leave the
- * viewed content in place and a small Jump to latest control appears once newer
- * content is unseen; sending a prompt always returns to the latest content (see
- * [ChatScrollPolicy]).
+ * The transcript opens at the bottom and follows new messages, thinking, tool
+ * calls, work details and dynamic row heights only while the reader is already
+ * at the bottom. Scrolled up, incoming updates leave the viewed content and
+ * position unchanged; an icon-only Jump to latest downward arrow appears once
+ * the reader is roughly half a visible viewport or more above the bottom,
+ * whether or not new content has arrived, and hides again near the bottom.
+ * Tapping the arrow or sending a prompt returns to the latest content and pins
+ * it (see [ChatScrollPolicy]).
+ *
+ * The root pads the bottom by the platform IME inset (`imePadding` with the
+ * edge-to-edge window), so the composer and the transcript viewport move up
+ * together when the keyboard opens. While pinned, the transcript re-scrolls to
+ * the true bottom of the newest entry (even when that entry is taller than the
+ * viewport), keeping the bottom history visible above the composer; a reader
+ * who scrolled up keeps their exact position. The lift depends on the platform
+ * reporting `WindowInsets.ime`: a floating keyboard or a hardware keyboard
+ * that reports no IME inset leaves the layout in place, which is the best
+ * available behavior there. Returning from another app still never reopens the
+ * keyboard (v1.3 rule, see [KeepKeyboardClosedOnResume]).
  *
  * Long-press on message text uses Android's native selection through
  * [SelectionContainer]; there is no custom long-press context menu.
@@ -168,6 +186,10 @@ fun ChatContent(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            // Edge-to-edge IME handling: the root pads the bottom by the IME
+            // inset so the composer and the transcript viewport move up
+            // together. At the bottom the scroll observer then pins the newest
+            // entry's end just above the composer.
             .imePadding(),
     ) {
         ChatTopBar(state = state, actions = actions)
@@ -451,65 +473,142 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
     }
     val entries = layout.entries
     val entryCount = entries.size
+    // Entry keys only change when the transcript structure changes; this
+    // distinguishes a reader scroll from LazyColumn re-anchoring after a new
+    // entry or Work details group was inserted.
+    val entrySignature = remember(entries) { entries.map { entryKey(it) } }
+    val currentEntrySignature = rememberUpdatedState(entrySignature)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val contentMarker = remember(state.items) { ChatScrollPolicy.contentMarker(state.items) }
+    // Heights of the top-level entries, measured as they are composed. When
+    // the newest entry is off screen they measure how far the reader has
+    // scrolled up from the bottom; entries that arrived while scrolled up and
+    // have not been composed yet use a fallback height.
+    val entryHeights = remember(state.sessionId) { mutableStateMapOf<String, Int>() }
+    val density = LocalDensity.current
+    val itemSpacingPx = with(density) { EntrySpacing.roundToPx() }
+    val estimatedEntryHeightPx = with(density) { EstimatedEntryHeight.roundToPx() }
+    val currentEntries = rememberUpdatedState(entries)
     // "At the bottom" is read during composition, before a content, inset or
     // configuration change is laid out, so a reader already at the bottom
     // follows the latest content while a scrolled-up reader keeps their place.
     // A fully visible newest entry counts as bottom even if the 8dp content
     // padding below it is not scrolled into view.
-    val atBottom by remember {
-        derivedStateOf {
+    val atBottom by remember { derivedStateOf { listState.isAtBottomNow() } }
+
+    // The view is pinned to the bottom while the reader is there, or after
+    // tapping the arrow or sending a prompt. Pinning is positional rather than
+    // content-marker driven: appended or streamed lines from any source, work
+    // details growth, dynamic row heights, IME changes and rotation keep a
+    // pinned view on the newest entry, while a reader who scrolled up is never
+    // moved. The state survives recreation.
+    var pinned by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    var initialScrollDone by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var handledPromptCount by remember(state.sessionId) { mutableIntStateOf(state.promptSubmitCount) }
+    // True while the app itself scrolls the list (initial jump, arrow, prompt
+    // or pinning to growth) so those scrolls never count as a reader scroll.
+    val autoScrolling = remember(state.sessionId) { mutableStateOf(false) }
+    // Anchor reached by the last app scroll. The observer consumes it so a
+    // programmatic scroll that finishes between two frames is never mistaken
+    // for the reader scrolling away.
+    val programmaticAnchor = remember(state.sessionId) { mutableStateOf<ScrollAnchor?>(null) }
+
+    // One observer handles both sides of the pin:
+    // - reaching the bottom pins new content; any scroll the app did not make
+    //   (finger, fling, accessibility or test scroll) unpins the view. Content
+    //   growth and viewport changes are not reader scrolls, so a pinned view
+    //   keeps following while a scrolled-up reader is left exactly where they
+    //   are;
+    // - while pinned, any layout growth below the viewport (new lines from any
+    //   source, work details, dynamic rows, IME or rotation) is followed to the
+    //   new bottom. The layout observation itself is the trigger, so no
+    //   content-marker list can miss a source.
+    LaunchedEffect(listState, state.sessionId) {
+        var lastAnchor: ScrollAnchor? = null
+        var lastEntries: List<String> = emptyList()
+        snapshotFlow {
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()
-            ChatScrollPolicy.isAtBottom(
-                canScrollForward = listState.canScrollForward,
+            val signature = currentEntrySignature.value
+            ScrollObservation(
+                anchor = ScrollAnchor(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset),
+                entries = signature,
                 totalItems = info.totalItemsCount,
-                lastVisibleIndex = lastVisible?.index,
-                lastVisibleEnd = lastVisible?.let { it.offset + it.size },
-                viewportEnd = info.viewportEndOffset,
+                // True once the measured list actually contains the current
+                // entries. A frame where the entry list has changed but the
+                // layout still shows the previous list is transitional and
+                // must not be mistaken for a reader scroll.
+                layoutMatchesEntries = info.totalItemsCount == signature.size &&
+                    info.visibleItemsInfo.all { item -> item.key == signature.getOrNull(item.index) },
+                atBottom = listState.isAtBottomNow(),
+                scrolling = listState.isScrollInProgress,
+                autoScrolling = autoScrolling.value,
+            )
+        }.collect { observation ->
+            val expected = programmaticAnchor.value
+            val matchesProgrammatic = expected != null && observation.anchor == expected
+            val movedByProgrammatic = observation.autoScrolling || matchesProgrammatic
+            if (matchesProgrammatic) programmaticAnchor.value = null
+
+            if (!observation.layoutMatchesEntries) {
+                // The layout still describes the previous entry list (or has
+                // not run yet after recreation). Its at-bottom value is stale,
+                // so it can neither pin nor settle the view; only an ongoing
+                // non-programmatic scroll counts while the layout catches up.
+                val nextPinned = ChatScrollPolicy.pinnedAfterChange(
+                    pinned = pinned,
+                    atBottom = false,
+                    readerScrolling = !movedByProgrammatic && observation.scrolling,
+                )
+                if (nextPinned != pinned) pinned = nextPinned
+                return@collect
+            }
+
+            val entriesChanged = observation.entries != lastEntries
+            val anchorMoved = lastAnchor != null && observation.anchor != lastAnchor
+            val activeReaderScroll = !movedByProgrammatic && observation.scrolling
+            val settledReaderScrollAway = !movedByProgrammatic &&
+                !observation.scrolling &&
+                !observation.atBottom &&
+                anchorMoved &&
+                !entriesChanged
+            val nextPinned = ChatScrollPolicy.pinnedAfterChange(
+                pinned = pinned,
+                atBottom = observation.atBottom,
+                readerScrolling = activeReaderScroll,
+                settledAwayFromBottom = settledReaderScrollAway,
+            )
+            if (nextPinned != pinned) pinned = nextPinned
+            lastAnchor = observation.anchor
+            lastEntries = observation.entries
+
+            if (observation.autoScrolling) return@collect
+            if (observation.totalItems <= 0) return@collect
+            if (
+                !ChatScrollPolicy.shouldPinToBottom(
+                    pinned = pinned,
+                    atBottom = observation.atBottom,
+                    scrolling = observation.scrolling,
+                )
+            ) {
+                return@collect
+            }
+            listState.scrollProgrammatically(
+                targetIndex = observation.totalItems - 1,
+                autoScrolling = autoScrolling,
+                programmaticAnchor = programmaticAnchor,
             )
         }
     }
-    val followOnChange = ChatScrollPolicy.shouldFollowLatest(atBottom)
-    var lastSeenMarker by rememberSaveable { mutableStateOf(contentMarker) }
-    var initialScrollDone by rememberSaveable { mutableStateOf(false) }
-    var handledPromptCount by remember { mutableIntStateOf(state.promptSubmitCount) }
-    val configuration = LocalConfiguration.current
-    val containerSize = LocalWindowInfo.current.containerSize
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
 
-    // A newly opened chat starts at the bottom. While following, appended and
-    // streamed content, an IME resize or a configuration change keeps the
-    // newest entry pinned to the bottom. Scrolled up, none of these changes
-    // scroll the list, so the viewed content stays exactly where it is.
-    LaunchedEffect(
-        contentMarker,
-        entryCount,
-        state.activeRun,
-        state.runOutcomes,
-        imeBottom,
-        containerSize.width,
-        containerSize.height,
-        configuration.orientation,
-        configuration.fontScale,
-    ) {
-        if (entryCount == 0) return@LaunchedEffect
-        if (!initialScrollDone) {
-            listState.scrollToItem(entryCount - 1)
-            initialScrollDone = true
-            lastSeenMarker = contentMarker
-        } else if (followOnChange) {
-            listState.scrollToItem(entryCount - 1)
-            lastSeenMarker = contentMarker
-        }
-    }
-
-    // Returning to the bottom (manual scroll or a completed Jump to latest)
-    // acknowledges the newest content and hides the jump control.
-    LaunchedEffect(atBottom, contentMarker) {
-        if (atBottom) lastSeenMarker = contentMarker
+    // A newly opened chat starts at the bottom.
+    LaunchedEffect(entryCount, state.sessionId) {
+        if (initialScrollDone || entryCount <= 0) return@LaunchedEffect
+        listState.scrollProgrammatically(
+            targetIndex = entryCount - 1,
+            autoScrolling = autoScrolling,
+            programmaticAnchor = programmaticAnchor,
+        )
+        initialScrollDone = true
     }
 
     // Sending or retrying always returns to the latest content, even while
@@ -517,16 +616,46 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
     LaunchedEffect(state.promptSubmitCount) {
         if (state.promptSubmitCount == handledPromptCount) return@LaunchedEffect
         handledPromptCount = state.promptSubmitCount
-        lastSeenMarker = contentMarker
-        if (entryCount > 0) listState.scrollToItem(entryCount - 1)
+        pinned = true
+        if (entryCount > 0) {
+            listState.scrollProgrammatically(
+                targetIndex = entryCount - 1,
+                autoScrolling = autoScrolling,
+                programmaticAnchor = programmaticAnchor,
+            )
+        }
     }
 
-    val showJumpToLatest = ChatScrollPolicy.showJumpToLatest(
-        hasItems = state.items.isNotEmpty(),
-        atBottom = atBottom,
-        contentMarker = contentMarker,
-        lastSeenMarker = lastSeenMarker,
-    )
+    // The arrow depends only on the reader's position: at least roughly half
+    // a visible viewport above the bottom, and never while pinned at or
+    // following the bottom. New content does not decide it.
+    val showJumpToLatest by remember(state.sessionId, itemSpacingPx, estimatedEntryHeightPx) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val viewportHeight = info.viewportSize.height
+            val distance = ChatScrollPolicy.distanceFromBottomPx(
+                totalItems = total,
+                lastVisibleIndex = lastVisible?.index,
+                lastVisibleEnd = lastVisible?.let { it.offset + it.size },
+                viewportEnd = info.viewportEndOffset,
+                estimatedEntryHeightPx = estimatedEntryHeightPx,
+                itemSpacingPx = itemSpacingPx,
+                stopAtDistancePx = viewportHeight,
+                hiddenEntryHeightAt = { index ->
+                    currentEntries.value.getOrNull(index)?.let { entryHeights[entryKey(it)] }
+                },
+            )
+            ChatScrollPolicy.showJumpToLatest(
+                hasItems = currentEntries.value.isNotEmpty() && initialScrollDone,
+                pinnedToBottom = pinned,
+                atBottom = atBottom,
+                distanceFromBottomPx = distance,
+                viewportHeightPx = viewportHeight,
+            )
+        }
+    }
 
     if (state.items.isEmpty()) {
         Column(
@@ -563,79 +692,82 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                     .fillMaxSize()
                     .testTag("chat-transcript"),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(EntrySpacing),
             ) {
                 itemsIndexed(
                     items = entries,
-                    key = { _, entry ->
-                        when (entry) {
-                            is TranscriptEntry.Item -> entry.item.id
-                            is TranscriptEntry.WorkGroup -> "work-details-${entry.group.key}"
-                        }
-                    },
+                    key = { _, entry -> entryKey(entry) },
                 ) { _, entry ->
-                    when (entry) {
-                        is TranscriptEntry.Item -> TranscriptItemRow(
-                            item = entry.item,
-                            state = state,
-                            actions = actions,
-                            agentUpdateExpanded = entry.item.id in expandedAgentUpdates,
-                            onToggleAgentUpdate = { id ->
-                                expandedAgentUpdates = if (id in expandedAgentUpdates) {
-                                    expandedAgentUpdates - id
-                                } else {
-                                    expandedAgentUpdates + id
-                                }
-                            },
-                        )
-
-                        is TranscriptEntry.WorkGroup -> {
-                            val group = entry.group
-                            val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
-                            val status = WorkDetailsBuilder.groupStatus(
-                                group = group,
-                                activeRun = state.activeRun,
-                                runOutcomes = state.runOutcomes,
-                                isCurrentTurn = isCurrentTurn,
-                            )
-                            val expanded = WorkDetailsStateMachine.isGroupExpanded(
-                                state = workDetailsState,
-                                key = group.key,
-                                status = status,
-                                mode = state.workDetailsMode,
-                            )
-                            val headerText = WorkDetailsHeader.headerText(
-                                group = group,
-                                status = status,
-                                runOutcomes = state.runOutcomes,
-                                runTimings = state.runTimings,
-                            )
-                            WorkDetailsGroupRow(
-                                group = group,
-                                status = status,
-                                headerText = headerText,
-                                expanded = expanded,
-                                mode = state.workDetailsMode,
-                                uiState = workDetailsState,
+                    Box(
+                        modifier = Modifier.onGloballyPositioned { coordinates ->
+                            val key = entryKey(entry)
+                            val height = coordinates.size.height
+                            if (entryHeights[key] != height) entryHeights[key] = height
+                        },
+                    ) {
+                        when (entry) {
+                            is TranscriptEntry.Item -> TranscriptItemRow(
+                                item = entry.item,
+                                state = state,
                                 actions = actions,
-                                onToggleGroup = {
-                                    workDetailsState = WorkDetailsStateMachine.toggleGroup(
-                                        state = workDetailsState,
-                                        key = group.key,
-                                        currentlyExpanded = expanded,
-                                        mode = state.workDetailsMode,
-                                    )
-                                },
-                                onToggleMember = { groupKey, itemId, currentlyExpanded ->
-                                    workDetailsState = WorkDetailsStateMachine.toggleMember(
-                                        state = workDetailsState,
-                                        groupKey = groupKey,
-                                        memberId = itemId,
-                                        currentlyExpanded = currentlyExpanded,
-                                        mode = state.workDetailsMode,
-                                    )
+                                agentUpdateExpanded = entry.item.id in expandedAgentUpdates,
+                                onToggleAgentUpdate = { id ->
+                                    expandedAgentUpdates = if (id in expandedAgentUpdates) {
+                                        expandedAgentUpdates - id
+                                    } else {
+                                        expandedAgentUpdates + id
+                                    }
                                 },
                             )
+
+                            is TranscriptEntry.WorkGroup -> {
+                                val group = entry.group
+                                val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
+                                val status = WorkDetailsBuilder.groupStatus(
+                                    group = group,
+                                    activeRun = state.activeRun,
+                                    runOutcomes = state.runOutcomes,
+                                    isCurrentTurn = isCurrentTurn,
+                                )
+                                val expanded = WorkDetailsStateMachine.isGroupExpanded(
+                                    state = workDetailsState,
+                                    key = group.key,
+                                    status = status,
+                                    mode = state.workDetailsMode,
+                                )
+                                val headerText = WorkDetailsHeader.headerText(
+                                    group = group,
+                                    status = status,
+                                    runOutcomes = state.runOutcomes,
+                                    runTimings = state.runTimings,
+                                )
+                                WorkDetailsGroupRow(
+                                    group = group,
+                                    status = status,
+                                    headerText = headerText,
+                                    expanded = expanded,
+                                    mode = state.workDetailsMode,
+                                    uiState = workDetailsState,
+                                    actions = actions,
+                                    onToggleGroup = {
+                                        workDetailsState = WorkDetailsStateMachine.toggleGroup(
+                                            state = workDetailsState,
+                                            key = group.key,
+                                            currentlyExpanded = expanded,
+                                            mode = state.workDetailsMode,
+                                        )
+                                    },
+                                    onToggleMember = { groupKey, itemId, currentlyExpanded ->
+                                        workDetailsState = WorkDetailsStateMachine.toggleMember(
+                                            state = workDetailsState,
+                                            groupKey = groupKey,
+                                            memberId = itemId,
+                                            currentlyExpanded = currentlyExpanded,
+                                            mode = state.workDetailsMode,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -646,9 +778,16 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 8.dp),
                     onClick = {
-                        lastSeenMarker = contentMarker
+                        pinned = true
                         scope.launch {
-                            if (entryCount > 0) listState.animateScrollToItem(entryCount - 1)
+                            if (entryCount > 0) {
+                                listState.scrollProgrammatically(
+                                    targetIndex = entryCount - 1,
+                                    autoScrolling = autoScrolling,
+                                    programmaticAnchor = programmaticAnchor,
+                                    animate = true,
+                                )
+                            }
                         }
                     },
                 )
@@ -658,9 +797,11 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
 }
 
 /**
- * Small floating control shown while the reader is scrolled up and newer
- * content has arrived below. It scrolls to the latest entry on tap and is
- * hidden again as soon as the list is at the bottom.
+ * Floating icon-only Jump to latest arrow. It appears only while the reader is
+ * roughly half a visible viewport or more above the bottom, has no visible
+ * text, keeps the accessible label "Jump to latest" and a 48dp touch target,
+ * and scrolls to the newest content on tap; the view is pinned there from
+ * then on.
  */
 @Composable
 private fun JumpToLatestButton(
@@ -669,29 +810,100 @@ private fun JumpToLatestButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.testTag("jump-to-latest"),
+        modifier = modifier
+            .size(ChatActionSizing.TouchTarget)
+            .testTag("jump-to-latest")
+            .semantics { contentDescription = "Jump to latest" },
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentColor = MaterialTheme.colorScheme.primary,
         tonalElevation = 3.dp,
         shadowElevation = 3.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Filled.KeyboardArrowDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(24.dp),
             )
-            Spacer(Modifier.width(4.dp))
-            Text("Jump to latest", style = MaterialTheme.typography.labelLarge)
         }
     }
+}
+
+/** Height of a top-level transcript entry, cached while it is composed. */
+private val EstimatedEntryHeight = 56.dp
+
+/** Vertical gap between top-level transcript entries; matches the LazyColumn arrangement. */
+private val EntrySpacing = 6.dp
+
+/** First visible entry and its pixel offset: the anchor LazyColumn keeps while content changes. */
+private data class ScrollAnchor(val index: Int, val offset: Int)
+
+private data class ScrollObservation(
+    val anchor: ScrollAnchor,
+    val entries: List<String>,
+    val totalItems: Int,
+    val layoutMatchesEntries: Boolean,
+    val atBottom: Boolean,
+    val scrolling: Boolean,
+    val autoScrolling: Boolean,
+)
+
+/**
+ * Scrolls the list from the app itself (initial open, arrow, prompt or pinning
+ * to growth). [autoScrolling] marks the scroll so the observer never treats it
+ * as a reader scroll; [programmaticAnchor] records where it landed so a scroll
+ * that finishes between frames is recognised too.
+ *
+ * The newest transcript entry is often taller than the chat viewport (a long
+ * reply). Scrolling to its index with offset 0 would place its TOP at the
+ * viewport start and show the beginning of the reply instead of the newest
+ * lines. A large positive offset targets the end of that entry, and the list
+ * clamps at the true bottom; for short entries this is the same bottom as
+ * before. This also keeps the bottom history above the composer when the
+ * keyboard shrinks the viewport.
+ */
+private suspend fun LazyListState.scrollProgrammatically(
+    targetIndex: Int,
+    autoScrolling: MutableState<Boolean>,
+    programmaticAnchor: MutableState<ScrollAnchor?>,
+    animate: Boolean = false,
+) {
+    autoScrolling.value = true
+    try {
+        if (animate) {
+            animateScrollToItem(targetIndex, BottomScrollOffsetPx)
+        } else {
+            scrollToItem(targetIndex, BottomScrollOffsetPx)
+        }
+    } finally {
+        programmaticAnchor.value = ScrollAnchor(firstVisibleItemIndex, firstVisibleItemScrollOffset)
+        autoScrolling.value = false
+    }
+}
+
+/** Far past any single entry, so an item-index scroll reaches that entry's end and clamps at the bottom. */
+private const val BottomScrollOffsetPx = 1_000_000_000
+
+private fun entryKey(entry: TranscriptEntry): String = when (entry) {
+    is TranscriptEntry.Item -> entry.item.id
+    is TranscriptEntry.WorkGroup -> "work-details-${entry.group.key}"
+}
+
+private fun LazyListState.isAtBottomNow(): Boolean {
+    val info = layoutInfo
+    val lastVisible = info.visibleItemsInfo.lastOrNull()
+    return ChatScrollPolicy.isAtBottom(
+        canScrollForward = canScrollForward,
+        totalItems = info.totalItemsCount,
+        lastVisibleIndex = lastVisible?.index,
+        lastVisibleEnd = lastVisible?.let { it.offset + it.size },
+        viewportEnd = info.viewportEndOffset,
+    )
 }
 
 @Composable
@@ -1041,6 +1253,7 @@ private fun MessageActionButton(
     enabled: Boolean = true,
 ) {
     val extra = LocalAgentLanExtraColors.current
+    val contentGlyph = ChatActionSizing.scaled(ChatActionSizing.ContentGlyph, LocalAgentLanTextScale.current)
     IconButton(
         onClick = onClick,
         enabled = enabled,
@@ -1054,15 +1267,17 @@ private fun MessageActionButton(
             imageVector = imageVector,
             contentDescription = description,
             modifier = Modifier
-                .size(ChatActionSizing.ContentGlyph)
+                .size(contentGlyph)
                 .testTag("$tag-glyph"),
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
     val extra = LocalAgentLanExtraColors.current
+    val composerGlyph = ChatActionSizing.scaled(ChatActionSizing.ComposerGlyph, LocalAgentLanTextScale.current)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1070,9 +1285,12 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (state.showModelPicker || state.showThinkingPicker) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Chips keep their full labels at Normal/Large and wrap onto a
+            // second line instead of clipping past the composer edge.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (state.showModelPicker) {
                     PickerChip(
@@ -1154,7 +1372,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                                 Icons.Filled.Add,
                                 contentDescription = "Add attachment",
                                 modifier = Modifier
-                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .size(composerGlyph)
                                     .testTag("attach-button-glyph"),
                             )
                         }
@@ -1252,7 +1470,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                                 painter = painterResource(R.drawable.ic_stop),
                                 contentDescription = null,
                                 modifier = Modifier
-                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .size(composerGlyph)
                                     .testTag("stop-button-glyph"),
                             )
                         }
@@ -1273,7 +1491,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                                 Icons.Filled.Send,
                                 contentDescription = "Send",
                                 modifier = Modifier
-                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .size(composerGlyph)
                                     .testTag("send-button-glyph"),
                             )
                         }
@@ -1323,6 +1541,7 @@ private fun AttachmentChip(
     onRetry: () -> Unit,
 ) {
     val extra = LocalAgentLanExtraColors.current
+    val composerGlyph = ChatActionSizing.scaled(ChatActionSizing.ComposerGlyph, LocalAgentLanTextScale.current)
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1401,7 +1620,7 @@ private fun AttachmentChip(
                     Icons.Filled.Close,
                     contentDescription = "Remove ${attachment.name}",
                     modifier = Modifier
-                        .size(ChatActionSizing.ComposerGlyph)
+                        .size(composerGlyph)
                         .testTag("remove-attachment-${attachment.localId}-glyph"),
                 )
             }

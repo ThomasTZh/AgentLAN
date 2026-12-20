@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.alerts.AlertSettings
 import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
+import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
@@ -24,9 +25,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Compose UI tests for the settings screen: theme override, notification
- * permission states, per-connection alert toggles, battery-optimization
- * shortcut and back navigation.
+ * Compose UI tests for the settings screen: theme override, whole-app text
+ * size options and live preview, notification permission states,
+ * per-connection alert toggles, battery-optimization shortcut and back
+ * navigation.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsContentTest {
@@ -52,6 +54,7 @@ class SettingsContentTest {
 
     private fun state(
         themeMode: ThemeMode = ThemeMode.SYSTEM,
+        textSize: TextSizePreset = TextSizePreset.SMALL,
         workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
         collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
         connections: List<SavedConnection> = listOf(
@@ -65,6 +68,7 @@ class SettingsContentTest {
         nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
     ) = SettingsUiState(
         themeMode = themeMode,
+        textSize = textSize,
         workDetailsMode = workDetailsMode,
         collapseTiming = collapseTiming,
         connections = connections,
@@ -91,6 +95,49 @@ class SettingsContentTest {
         rule.onNodeWithTag("theme-light").performClick()
         rule.onNodeWithTag("theme-system").performClick()
         assertEquals(listOf(ThemeMode.DARK, ThemeMode.LIGHT, ThemeMode.SYSTEM), changes)
+    }
+
+    @Test
+    fun textSizeOptionsShowSmallNormalLargeAndInvokeTheCallback() {
+        val changes = mutableListOf<TextSizePreset>()
+        setContent(
+            state(textSize = TextSizePreset.SMALL),
+            SettingsActions(onTextSizeChange = { changes.add(it) }),
+        )
+        rule.onNodeWithTag("text-size-heading").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Choose how large text appears across AgentLAN. Small is the current default.")
+            .assertExists()
+        rule.onNodeWithTag("text-size-small").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("text-size-normal").assertExists()
+        rule.onNodeWithTag("text-size-large").assertExists()
+        rule.onNodeWithText("Small").assertExists()
+        rule.onNodeWithText("Normal").assertExists()
+        rule.onNodeWithText("Large").assertExists()
+
+        rule.onNodeWithTag("text-size-normal").performClick()
+        rule.onNodeWithTag("text-size-large").performClick()
+        rule.onNodeWithTag("text-size-small").performClick()
+        assertEquals(
+            listOf(TextSizePreset.NORMAL, TextSizePreset.LARGE, TextSizePreset.SMALL),
+            changes,
+        )
+    }
+
+    @Test
+    fun textSizePreviewReflectsTheSelectedPreset() {
+        val holder = mutableStateOf(state(textSize = TextSizePreset.SMALL))
+        rule.setContent { SettingsContent(state = holder.value, actions = SettingsActions()) }
+        rule.onNodeWithTag("text-size-preview").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("text-size-preview-label").assertTextEquals("Preview · Small")
+        rule.onNodeWithTag("text-size-preview-body").assertTextEquals("Chat text sample")
+        rule.onNodeWithTag("text-size-preview-code").assertTextEquals("val textSize = \"Small\"")
+        rule.onNodeWithTag("text-size-preview-caption")
+            .assertTextEquals("Messages, lists, settings labels, dialogs and controls scale together.")
+
+        holder.value = state(textSize = TextSizePreset.LARGE)
+        rule.waitForIdle()
+        rule.onNodeWithTag("text-size-preview-label").assertTextEquals("Preview · Large")
+        rule.onNodeWithTag("text-size-preview-code").assertTextEquals("val textSize = \"Large\"")
     }
 
     @Test

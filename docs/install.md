@@ -4,7 +4,7 @@ This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
 the Android app, how to pair a phone (including the first-run nearby-device
 permission), and how to stop and uninstall each part. The app version described
-here is **1.3** (`versionCode` 5).
+here is **1.4** (`versionCode` 6).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -12,13 +12,13 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1, v1.1, v1.2 and v1.3:
+What was used to develop and verify v1, v1.1, v1.2, v1.3 and v1.4:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.3, v1.2 and v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
@@ -103,6 +103,17 @@ also refreshes a marker comment in that patch (and the shared files' mtimes) so
 a running DSH's live profile reload reconciles both module trees. It does not
 restart DSH.
 
+Installing must never stop DSH from launching. Before changing anything, the
+script asks DSH to parse the existing profile with the boot-free
+`dsh --profile web --dump-config` and refuses to edit a profile DSH already
+cannot parse. It writes `cordis.patch.yml` atomically with a timestamped
+`cordis.patch.yml.bak-agentlan-*` backup, validates the candidate YAML when the
+profile provides a parser, and runs the same DSH parse check after the edit; if
+that fails it restores the previous patch. `AGENTLAN_DSH_BIN` selects the DSH
+command and `AGENTLAN_SKIP_DSH_VALIDATE=1` skips the DSH CLI check (the YAML
+and structural checks still run). `--dump-config` never starts DSH, the helper
+or a model; it does rewrite the profile's generated `cordis.yml`.
+
 The helper imports the shared toolkit from `hosts/shared`, and DSH's live
 profile reload watches the real directories behind linked packages in the
 profile's `node_modules`. Link both packages: if only `hosts/dsh` is linked, a
@@ -183,6 +194,69 @@ Environment overrides: `AGENTLAN_DSH_PORT`, `AGENTLAN_DSH_BIND`,
 `AGENTLAN_DSH_NAME`, `AGENTLAN_DSH_PIN_FILE`, `AGENTLAN_DSH_DATA_DIR`. The
 default bind address is `0.0.0.0` so phones on the LAN can connect; set `bind`
 to `127.0.0.1` if you want the helper reachable only from the computer.
+
+### If DSH does not start
+
+The helper runs inside `dsh web` and never starts, stops or restarts DSH; a
+helper start failure is caught and logged (`agentlan-dsh: host failed to
+start: ...`) while DSH keeps running. If DSH itself does not start, run the
+launch diagnostic from the repository root:
+
+```sh
+node hosts/dsh/scripts/dsh-launch-diag.mjs
+```
+
+It reports the profile patch and helper links, checks that DSH can parse the
+profile without booting it, reads the newest launcher log
+(`~/.local/state/dsh-web/launcher/logs/launcher-*.log`), and prints recovery
+steps for the failure it finds. `--json` prints the report as JSON. The
+diagnostic never prints the DSH auth token and does not load a model.
+
+A known external failure on the current setup is the local model router
+holding port 8080 while its tracking file is missing, so the `dsh` wrapper's
+`ai-mode server router` step exits before DSH starts:
+
+```text
+RuntimeError: Port 8080 is occupied by an unmanaged server
+```
+
+Root cause (observed 2026-12-20): a llama.cpp router from the previous DSH
+session stayed on `127.0.0.1:8080` after its tracking file
+(`runtime/swift-server.json`) had been deleted. `ai-mode image start` had run
+inside a DSH agent bwrap sandbox (`--unshare-pid`): `swift_inference.process_info()`
+could not see the host router PID, while `stop()` still unlinked the tracking
+file. The router stayed up untracked, and the next `start()` refused at its
+port probe, so DSH never launched. The AgentLAN helper is not involved: the
+failure happens in the `dsh` wrapper before DSH or the helper starts, and the
+profile patch and helper row were valid before and after. The Pi session that
+diagnosed the incident made read-only inspections only and changed no file.
+
+Recovery, in a normal terminal on the computer and not inside a DSH agent
+sandbox:
+
+```sh
+ss -ltnp 'sport = :8080'   # identify the owner; only stop it if you recognise it
+fuser -k 8080/tcp          # stop the orphaned local llama.cpp router
+# then relaunch DSH (the DSH Web launcher or `dsh web`)
+```
+
+`ai-mode server stop` cannot help when the tracking file
+(`runtime/swift-server.json`) is missing. The long-term fix for this cause is
+implemented in localLLMsetup's `integration/swift_inference.py` and deployed to
+`~/.config/local-ai/swift_inference.py` with
+`python3 scripts/deploy-integration.py install` (or a targeted copy of that
+file; verify with `python3 scripts/deploy-integration.py verify`, which reports
+the installed copy as matching the source). That version signals only a
+process it can verify, keeps tracking state when an invisible router owns the
+port, adopts a compatible existing router on the next start, and refuses an
+incompatible port owner without deleting state. After the installed copy is
+updated, relaunching DSH no longer needs the manual `fuser -k 8080/tcp`
+cleanup for this lost-state/compatible-router cause; the manual recovery above
+remains the fallback before deployment and when an incompatible service owns
+port 8080. The AgentLAN-side guards are the installer validation/backup/
+rollback, the helper activation guard and the launch diagnostic; the helper
+cannot repair the external wrapper. Full details and evidence are in
+[`hosts/dsh/README.md`](../hosts/dsh/README.md#dsh-launch-preflight-and-recovery).
 
 ### Run, stop, uninstall
 
@@ -377,7 +451,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.3`, versionCode 5,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.4`, versionCode 6,
 minSdk 29, targetSdk 36).
 
 ### Install and uninstall
@@ -404,11 +478,12 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.3** (`versionCode` 5). The v1.3 GitHub Release publishes
-a signed APK named `AgentLAN-v1.3.apk` with an `AgentLAN-v1.3.apk.sha256`
-checksum file; the v1.2, v1.1 and v1.0 releases and their artifacts remain
-available and unchanged. All releases are signed with the same release key, so
-v1.3 installs as an update over v1.2, v1.1 or v1.0. Build it from source with:
+The app version is **1.4** (`versionCode` 6). The v1.4 GitHub Release publishes
+a signed APK named `AgentLAN-v1.4.apk` with an `AgentLAN-v1.4.apk.sha256`
+checksum file; the v1.3, v1.2, v1.1 and v1.0 releases and their artifacts
+remain available and unchanged. All releases are signed with the same release
+key, so v1.4 installs as an update over v1.3, v1.2, v1.1 or v1.0. Build it from
+source with:
 
 ```sh
 source scripts/env.sh
@@ -438,26 +513,36 @@ APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
 clean builds of the same source produce the same release APK
-(32,495,322 bytes; SHA-256 `597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`).
+(32,528,090 bytes; SHA-256 `dc7971d2deca47c2aacab99b150a958b804f1673b1242daf90e7bdeb9b5910df`).
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.3 app uses the v1.1 theme
+switch app icons with the system theme. The v1.4 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
-section 2 with the v1.2 and v1.3 element mappings in [theme.md](theme.md)
-sections 7 and 8 (v1.0 record is section 1-6 of [theme.md](theme.md)); the
+section 2 with the v1.2, v1.3 and v1.4 element mappings in [theme.md](theme.md)
+sections 7, 8 and 9 (v1.0 record is section 1-6 of [theme.md](theme.md)); the
 launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md).
 
-### v1.3 app behaviour
+### v1.4 app behaviour
 
 - **Palette:** light page `#FFFFFF` with neutral near-white surfaces; dark page
   `#000000`; exact Body/Accent/Success/Error/Subtle/Muted and code tokens; the
   user bubble is neutral `primaryContainer`. From v1.2 assistant prose is
   unlabelled Markdown in Body colours (`#202124` light / `#E8EAED` dark), not
   Success. Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md);
-  current mappings and measurements: [theme.md](theme.md) sections 7 and 8.
+  current mappings and measurements: [theme.md](theme.md) sections 7, 8 and 9.
+- **Whole-app text size (v1.4):** Settings > Appearance has a `Text size`
+  section with `Small` (the current default), `Normal` and `Large` radio rows
+  and a live preview card. The choice applies immediately across the whole app
+  (chat, Markdown and code, lists, settings labels, dialogs, sheets and
+  controls) and persists in `settings.json`; the presets multiply Material
+  typography by 1.0, 1.15 and 1.30. The platform font scale still applies on
+  top, while dp geometry and every 48dp touch target stay unchanged. `Small`
+  is stored by omitting `textSize`; a missing, null, unknown or wrong-typed
+  value falls back to `Small` without losing other settings. Chat action
+  glyphs follow the preset (20.8dp content / 23.4dp composer at Large).
 - **Complete Markdown:** headings, ordered/unordered/nested/task lists,
   blockquotes, GFM tables with per-column alignment and horizontal scroll,
   horizontal rules, fenced code with language label, line-number gutter,
@@ -502,23 +587,40 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
   alerts and withdraws all AgentLAN notifications; Back and Home do not stop
   them. Reopening restarts alerts. Saved connections, PINs, drafts, cache and
   settings are kept.
-- **Keyboard resume (v1.3):** the soft keyboard never opens by itself when you
-  return to the app. Leaving the foreground and coming back, or Android
-  recreating the activity, clears text-entry focus and hides the IME while the
-  chat draft, composer edit state and chat-list search text survive; tapping
-  the composer or search field opens the keyboard again. The rename dialog and
-  the connection/approval sheets follow the same rule.
-- **Chat scrolling (v1.3):** a chat opens at the newest message; while at the
-  bottom, new or streamed content, keyboard/IME changes and rotation keep the
-  newest entry pinned; once you scroll up, new content never moves the view
-  and the messages you are reading keep their exact place. A small
-  `Jump to latest` pill appears only while scrolled up with unseen newer
-  content; tapping it scrolls to the latest and hides it, as does returning
-  to the bottom. Sending a prompt always jumps to the latest.
-- **Chat action sizing (v1.3):** Copy, Edit and Retry glyphs under messages,
-  notices and Work details are 16dp; Add attachment, Send, Stop and Remove
-  attachment in the composer are 18dp; every action keeps its 48dp touch
-  target, alignment, gating and accessibility label.
+- **Keyboard resume and lift (v1.3, v1.4):** the soft keyboard never opens by
+  itself when you return to the app. Leaving the foreground and coming back,
+  or Android recreating the activity, clears text-entry focus and hides the IME
+  while the chat draft, composer edit state and chat-list search text survive;
+  tapping the composer or search field opens the keyboard again. The rename
+  dialog and the connection/approval sheets follow the same rule. From v1.4
+  the transcript, composer and newest content lift above the open keyboard;
+  a newest reply taller than the viewport shows its **end** above the
+  composer/chips, not its beginning. The lift relies on the platform reporting
+  `WindowInsets.ime`: a floating or hardware keyboard that reports no IME
+  inset leaves the layout in place (best available), and if the OS resizes the
+  window instead, the viewport-change observer still pins the bottom. Only
+  Gboard was exercised.
+- **Chat scrolling (v1.3, v1.4):** a chat opens at the newest message and
+  stays pinned to the bottom while content grows (messages, streaming text,
+  thinking, tool calls, Work details content, dynamic row heights) and when the
+  keyboard or viewport changes; from v1.4 the pinning is positional and
+  layout-observed instead of keyed to a newest-content marker. Once you scroll
+  up, new content never moves the view and the messages you are reading keep
+  their exact positions and bounds. From v1.4 an icon-only `Jump to latest`
+  circular button (48dp target, 24dp downward arrow, accessible label
+  `Jump to latest`, no visible text) appears whenever you are at least roughly
+  half a viewport away from the bottom, whether or not new content has
+  arrived; it is hidden closer than half a screen, at the bottom, while
+  pinned, or when the chat is empty. Tapping it scrolls to the latest and
+  pins new content; sending or retrying always jumps to the latest. The
+  threshold is exact when the newest entry is composed or was measured, with a
+  56dp estimate for never-composed new rows.
+- **Chat action sizing (v1.3, v1.4):** Copy, Edit and Retry glyphs under
+  messages, notices and Work details are 16dp, and Add attachment, Send, Stop
+  and Remove attachment in the composer are 18dp, at the default Small text
+  size; from v1.4 they scale with the selected text size (20.8dp / 23.4dp at
+  Large). Every action keeps its 48dp touch target, alignment, gating and
+  accessibility label.
 - **Sandbox permissions (v1.3):** Settings has a read-only
   `Sandbox permissions` section (between Alerts and Background) for the active
   host. A supported host shows `Host default for new chats on <name>`, Mode,
@@ -533,7 +635,8 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
   (title, `label · summary` line and status). Tapping expands the full durable
   text plus `Members`/`Tasks` and `Copy notice`; rows start collapsed on
   history/reconnect and live rows arrive collapsed. Hosts without the
-  capability keep plain notice cards.
+  capability keep plain notice cards. Expanding a row at the bottom while
+  pinned stays at the new bottom (v1.4).
 
 ### First run and pairing
 
@@ -608,14 +711,15 @@ QR pairing do not. After updating host code, run
 `bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
 both packages and triggers the live reload) or restart `dsh web` once if the
 helper does not return (that ends active DSH sessions); for Pi run
-`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.3 changes (the DSH
-helper's read-only sandbox policy and subagent/Agent Teams update rows, and
-the shared toolkit's additive fields) and the v1.2/v1.1 host changes load only
-after that reload/restart; on the phone, discovery results are logged in
-redacted form by the app's `AgentLANDiscovery` tag;
-`adb logcat -s AgentLANDiscovery` helps compare the scan with the host
-diagnostic. The daily phone was unavailable for v1.3; device checks ran on the
-ASUS Android 15 testing phone.
+`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.4 changes (the DSH
+helper activation guard, installer validation/rollback and launch diagnostic),
+the v1.3 changes (the DSH helper's read-only sandbox policy and
+subagent/Agent Teams update rows, and the shared toolkit's additive fields)
+and the v1.2/v1.1 host changes load only after that reload/restart; on the
+phone, discovery results are logged in redacted form by the app's
+`AgentLANDiscovery` tag; `adb logcat -s AgentLANDiscovery` helps compare the
+scan with the host diagnostic. The daily phone was unavailable for v1.4;
+device checks ran on the ASUS Android 15 testing phone.
 
 ### "The host refused the connection" on the phone
 
@@ -639,6 +743,11 @@ and start the AgentLAN Pi launcher (`bash hosts/pi/launcher/install.sh`, then
 open **AgentLAN Pi**; `hosts/pi/scripts/serve.sh` starts the same host directly).
 
 DSH:
+
+If DSH itself is not running (no launcher banner), run
+`node hosts/dsh/scripts/dsh-launch-diag.mjs` first. It distinguishes a DSH
+launch blocker (including the external port 8080 orphaned-router failure in
+"If DSH does not start" above) from a missing or inactive AgentLAN helper.
 
 1. Check the DSH launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`)
    for the `AgentLAN DSH host:` pairing banner at startup. If the helper was
@@ -682,8 +791,9 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5 for the v1.3 record and sections 5.2,
-  5.3 and 5.4 for the kept v1.2, v1.1 and v1.0 records).
+  [docs/testing.md](testing.md) section 5 for the v1.4 record, section 5.2 for
+  v1.3 and sections 5.3, 5.4 and 5.5 for the kept v1.2, v1.1 and v1.0
+  records).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -694,18 +804,19 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   `app/build.gradle.kts`; the Android verification record notes the build and
   test results and APK path. No step in this guide requires a local language
   model; real Pi runs need a Pi model configured by you.
-- The v1.3 keyboard resume, chat scrolling and Jump to latest, action-symbol
-  sizing, read-only sandbox permissions and collapsed/expanded agent and team
-  update rows, live DSH/Pi read-only connections and the v1.2/v1.1
-  regressions (Markdown, assistant colours, delivery ticks, work-details
-  headers, dynamic thinking, permission, background stop, settings, icon and
-  theme) were verified on the ASUS Android 15 testing phone with
-  protocol-faithful fixture hosts plus read-only real DSH and Pi connections;
-  the daily phone was unavailable. See the root [README](../README.md) and
+- The v1.4 whole-app text sizes, chat scrolling and half-viewport Jump to
+  latest button, keyboard lift, the DSH launch safeguards and diagnostic, live
+  DSH/Pi read-only connections and the v1.3/v1.2/v1.1 regressions (keyboard
+  resume, action-symbol sizing, read-only sandbox permissions, agent update
+  rows, Markdown, assistant colours, delivery ticks, work-details headers,
+  dynamic thinking, permission, background stop, settings, icon and theme)
+  were verified on the ASUS Android 15 testing phone with protocol-faithful
+  fixture hosts plus read-only real DSH and Pi connections; the daily phone
+  was unavailable. See the root [README](../README.md) and
   [testing.md](testing.md) section 5.1 for the recorded limitations, and
   [verification/README.md](verification/README.md) for the screenshots and
   measured values.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.3/5), the release signing variables and `android.includeDependencyInfoInApks=false`.
-  The release APK named in section 6 is the v1.3 artifact; the v1.2, v1.1 and
-  v1.0 records are in their releases.
+  (1.4/6), the release signing variables and `android.includeDependencyInfoInApks=false`.
+  The release APK named in section 6 is the v1.4 artifact; the v1.3, v1.2,
+  v1.1 and v1.0 records are in their releases.

@@ -18,7 +18,13 @@ kotlinx.serialization, with no local language model.
   and coming back, including after Android recreates the activity, clears
   text-entry focus and hides the IME in the app root and in dialog/sheet
   windows while the chat draft, composer edit state and chat-list search text
-  survive; the next tap reopens the keyboard.
+  survive; the next tap reopens the keyboard. From v1.4 the chat lifts above
+  the open keyboard: the transcript viewport, composer and newest content end
+  just above the keyboard, and a newest reply taller than the viewport shows
+  its end above the composer. The lift relies on the platform reporting
+  `WindowInsets.ime`; a floating or hardware keyboard that reports no IME
+  inset leaves the layout in place (best available), and a window resize still
+  pins the bottom.
 - Chat list with search, capability-gated Rename / Pin / Archive / Delete,
   offline cache and per-chat drafts.
 - Native chat: right-aligned user bubble in the neutral `primaryContainer`,
@@ -36,13 +42,20 @@ kotlinx.serialization, with no local language model.
   notice/error, Edit message / Retry response only where advertised, composer
   Stop response) with settled/expanded visibility gating, and Android text
   selection on long press. From v1.3 the chat **opens at the newest message and
-  follows ChatGPT/Gemini scroll behaviour**: while at the bottom, new or
-  streamed content, keyboard/IME changes and rotation keep the newest entry
-  pinned; once scrolled up, new content never moves the view; a small
-  `Jump to latest` pill appears only while scrolled up with unseen content,
-  scrolls to the latest on tap and hides at the bottom; sending a prompt
-  always jumps to the latest. Action glyphs are sized like the text (16dp
-  content, 18dp composer) while keeping 48dp touch targets and exact labels.
+  follows ChatGPT/Gemini scroll behaviour**; from v1.4 the bottom pinning is
+  positional and layout-observed: while at the bottom, new or streamed
+  content, thinking, tool calls and Work details growth, row-height changes,
+  keyboard/IME changes and rotation keep the view pinned to the bottom; once
+  scrolled up, new content never moves the view and the viewed messages keep
+  their exact positions and bounds. From v1.4 the `Jump to latest` control is
+  an icon-only 48dp circular `surface` button with a 24dp Accent down arrow
+  (accessible label `Jump to latest`, no visible text), shown whenever the
+  reader is at least roughly half a visible viewport from the bottom (with a
+  56dp estimate for never-composed rows) regardless of new content; tapping
+  it scrolls to the latest and pins new content, and sending a prompt always
+  jumps to the latest. Action glyphs are sized like the text (16dp content,
+  18dp composer at Small; 20.8dp / 23.4dp at Large) while keeping 48dp touch
+  targets and exact labels.
   When the host advertises `agentUpdates`, subagent and Agent Teams updates
   render as collapsed, expandable inline rows (title, `label · summary`,
   status; tap shows the durable text, `Members`/`Tasks` and `Copy notice`).
@@ -73,17 +86,24 @@ kotlinx.serialization, with no local language model.
   and both Stop entries (Settings > Background and the notification) fully stop
   the service, watchers and all AgentLAN notifications, while Back/Home keep
   them running; reopening restarts alerts and keeps saved data.
-- Settings (order): Appearance (theme), Chat display (`Work details`:
-  Compact/Standard/Detailed/Verbose, default Detailed; `When to Collapse Work
-  Details`: On completion/On next message, default On completion), Notifications
+- Settings (order): Appearance (theme and, from v1.4, whole-app `Text size`:
+  `Small` default/current, `Normal`, `Large` radio rows plus a live preview
+  card; the selected preset scales all Material typography across the app and
+  persists in `settings.json` as `textSize`, omitted at Small; missing,
+  unknown or wrong-typed values fall back to Small; the platform font scale
+  still applies and dp geometry/48dp touch targets stay), Chat display (`Work
+  details`: Compact/Standard/Detailed/Verbose, default Detailed; `When to
+  Collapse Work Details`: On completion/On next message, default On
+  completion), Notifications
   (explanation and shortcuts), Nearby devices (permission status and actions),
   Alerts (per-connection switches, default on; a saved PIN is required),
   Sandbox permissions (v1.3: the read-only current policy of the active host,
   with clear unavailable/offline/connecting and `Not supported by this host`
   states, live updates from `hello`/`catalog` and no edit control), the
   Background section (status, supporting texts, `Stop AgentLAN`), the alert
-  service summary and the battery-optimization shortcut. Both chat-display
-  settings are device-local JSON and are never sent to the host.
+  service summary and the battery-optimization shortcut. Theme, text size and
+  both chat-display settings are device-local JSON and are never sent to the
+  host.
 - Theme: the exact v1.1 dual-mode palette: light page `#FFFFFF` with near-white
   surfaces (`#F8F9FA`, `#F1F3F4`), Body `#202124`, Accent `#1967D2`, Success
   `#188038`, Subtle `#3C4043`, neutral bubble `#E8EAED`; dark page `#000000`
@@ -95,8 +115,10 @@ kotlinx.serialization, with no local language model.
   the documented light Muted line-number/comment value. The v1.2 mappings
   (assistant prose Body, ticks Subtle/Success/Error, Work details header
   Accent only when running) are in [docs/theme.md](../docs/theme.md) section
-  7 and the v1.3 mappings (agent update status tones, the Jump to latest pill,
-  the sandbox section) in section 8. Full token specification:
+  7, the v1.3 mappings (agent update status tones, the Jump to latest pill,
+  the sandbox section) in section 8 and the v1.4 typography and control
+  mappings (whole-app text sizes, the icon-only Jump to latest button, the
+  text-size preview card) in section 9. Full token specification:
   [docs/v1.1-interaction-spec.md](../docs/v1.1-interaction-spec.md) (v1.0
   record: [docs/theme.md](../docs/theme.md)).
 - Launcher icon (unchanged from v1.0): an original, locally generated
@@ -122,14 +144,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Outputs: `app/build/outputs/apk/debug/app-debug.apk` and
 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`. The app
-version is 1.3 (`versionCode` 5). `:app:assembleRelease` builds the signed
+version is 1.4 (`versionCode` 6). `:app:assembleRelease` builds the signed
 release variant when the four `AGENTLAN_RELEASE_*` signing variables are set
 (see [docs/install.md](../docs/install.md#release-build)); without them the
-release APK is unsigned. The published v1.3 asset is `AgentLAN-v1.3.apk`
-(32,495,322 bytes; SHA-256
-`597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`); the
-v1.2, v1.1 and v1.0 assets are `AgentLAN-v1.2.apk`, `AgentLAN-v1.1.apk` and
-`AgentLAN-v1.0.apk` on their releases.
+release APK is unsigned. The v1.4 release asset is `AgentLAN-v1.4.apk`
+(32,528,090 bytes; SHA-256
+`dc7971d2deca47c2aacab99b150a958b804f1673b1242daf90e7bdeb9b5910df`); the
+v1.3, v1.2, v1.1 and v1.0 assets are `AgentLAN-v1.3.apk`,
+`AgentLAN-v1.2.apk`, `AgentLAN-v1.1.apk` and `AgentLAN-v1.0.apk` on their
+releases.
 Requirements: JDK 17, Android SDK platform 37 (`compileSdk = 37`), build-tools
 36.0.0; Gradle 9.6.0 is fetched by the included wrapper. The launcher host and
 Android version details are in [docs/install.md](../docs/install.md); test

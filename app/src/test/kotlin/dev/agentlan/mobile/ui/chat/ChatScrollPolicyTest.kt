@@ -1,161 +1,58 @@
 package dev.agentlan.mobile.ui.chat
 
-import dev.agentlan.mobile.proto.Attachment
-import dev.agentlan.mobile.proto.TranscriptItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure scroll rules behind the ChatGPT/Gemini-style transcript:
- * - the content marker changes when newer content arrives or the latest item
- *   streams, but not when an older item changes;
- * - Jump to latest is visible only while scrolled up with unseen newer content;
- * - new content keeps the chat pinned only when the reader was at the bottom.
+ * Pure scroll rules behind the v1.4 transcript:
+ * - at-bottom detection at the true end and just inside the bottom padding;
+ * - the scrolled-up distance used by the half-viewport Jump to latest arrow,
+ *   exact when the newest entry is visible and height-based when it is off
+ *   screen;
+ * - the arrow threshold: shown at half a visible viewport or more, hidden at
+ *   the bottom, closer than half a viewport, while pinned, or when empty, and
+ *   independent of whether new content has arrived;
+ * - the bottom-pinning state: reaching the bottom pins any new source, a
+ *   reader scroll away unpins, and content growth while scrolled up never
+ *   moves the reader.
  */
 class ChatScrollPolicyTest {
 
-    private fun user(id: String = "u1", text: String = "Hello", createdAt: Long = 10) =
-        TranscriptItem(id = id, role = "user", kind = "message", text = text, createdAt = createdAt)
-
-    private fun assistant(
-        id: String = "a1",
-        text: String = "Reply",
-        createdAt: Long = 20,
-        status: String? = "complete",
-    ) = TranscriptItem(
-        id = id,
-        role = "assistant",
-        kind = "message",
-        text = text,
-        createdAt = createdAt,
-        status = status,
+    private fun distance(
+        totalItems: Int,
+        lastVisibleIndex: Int?,
+        lastVisibleEnd: Int?,
+        viewportEnd: Int,
+        estimatedEntryHeightPx: Int = 0,
+        itemSpacingPx: Int = 0,
+        stopAtDistancePx: Int = Int.MAX_VALUE,
+        hiddenEntryHeightAt: (Int) -> Int? = { null },
+    ): Int = ChatScrollPolicy.distanceFromBottomPx(
+        totalItems = totalItems,
+        lastVisibleIndex = lastVisibleIndex,
+        lastVisibleEnd = lastVisibleEnd,
+        viewportEnd = viewportEnd,
+        estimatedEntryHeightPx = estimatedEntryHeightPx,
+        itemSpacingPx = itemSpacingPx,
+        stopAtDistancePx = stopAtDistancePx,
+        hiddenEntryHeightAt = hiddenEntryHeightAt,
     )
 
-    @Test
-    fun emptyTranscriptHasAStableMarker() {
-        assertEquals(ChatScrollPolicy.contentMarker(emptyList()), ChatScrollPolicy.contentMarker(emptyList()))
-    }
-
-    @Test
-    fun identicalTranscriptsKeepTheSameMarker() {
-        val first = listOf(user(), assistant())
-        val second = listOf(user(), assistant())
-        assertEquals(ChatScrollPolicy.contentMarker(first), ChatScrollPolicy.contentMarker(second))
-    }
-
-    @Test
-    fun appendingAMessageChangesTheMarker() {
-        val before = listOf(user(), assistant(id = "a1", createdAt = 20))
-        val after = before + assistant(id = "a2", text = "Later", createdAt = 30)
-        assertNotEquals(ChatScrollPolicy.contentMarker(before), ChatScrollPolicy.contentMarker(after))
-    }
-
-    @Test
-    fun streamingTheNewestItemChangesTheMarker() {
-        val before = listOf(user(), assistant(text = "Hel", status = "streaming"))
-        val after = listOf(user(), assistant(text = "Hello world", status = "streaming"))
-        assertNotEquals(ChatScrollPolicy.contentMarker(before), ChatScrollPolicy.contentMarker(after))
-    }
-
-    @Test
-    fun settlingTheNewestItemOrItsToolOutputChangesTheMarker() {
-        val streaming = listOf(user(), assistant(text = "Done", status = "streaming"))
-        val complete = listOf(user(), assistant(text = "Done", status = "complete"))
-        assertNotEquals(ChatScrollPolicy.contentMarker(streaming), ChatScrollPolicy.contentMarker(complete))
-
-        val tool = TranscriptItem(
-            id = "t1",
-            role = "assistant",
-            kind = "tool",
-            status = "running",
-            tool = dev.agentlan.mobile.proto.ToolState(
-                callId = "c1",
-                name = "bash",
-                output = "line 1",
-                status = "running",
-            ),
-            createdAt = 20,
-        )
-        val toolDone = tool.copy(tool = tool.tool!!.copy(output = "line 1\nline 2", status = "completed"))
-        assertNotEquals(
-            ChatScrollPolicy.contentMarker(listOf(user(), tool)),
-            ChatScrollPolicy.contentMarker(listOf(user(), toolDone)),
-        )
-    }
-
-    @Test
-    fun attachmentChangesOnTheNewestItemChangeTheMarker() {
-        val without = listOf(user(), assistant())
-        val with = listOf(
-            user(),
-            assistant().copy(attachments = listOf(Attachment(id = "up_1", name = "note.txt"))),
-        )
-        assertNotEquals(ChatScrollPolicy.contentMarker(without), ChatScrollPolicy.contentMarker(with))
-    }
-
-    @Test
-    fun changingAnOlderItemDoesNotCountAsNewLatestContent() {
-        val before = listOf(user(text = "first"), assistant(text = "newest reply"))
-        val after = listOf(user(text = "first, edited long ago"), assistant(text = "newest reply"))
-        assertEquals(ChatScrollPolicy.contentMarker(before), ChatScrollPolicy.contentMarker(after))
-    }
-
-    @Test
-    fun jumpToLatestIsHiddenAtTheBottomEvenWhenContentChanged() {
-        assertFalse(
-            ChatScrollPolicy.showJumpToLatest(
-                hasItems = true,
-                atBottom = true,
-                contentMarker = "new",
-                lastSeenMarker = "old",
-            ),
-        )
-    }
-
-    @Test
-    fun jumpToLatestIsHiddenWhileScrolledUpWithoutNewContent() {
-        assertFalse(
-            ChatScrollPolicy.showJumpToLatest(
-                hasItems = true,
-                atBottom = false,
-                contentMarker = "same",
-                lastSeenMarker = "same",
-            ),
-        )
-    }
-
-    @Test
-    fun jumpToLatestIsShownWhileScrolledUpWithUnseenNewContent() {
-        assertTrue(
-            ChatScrollPolicy.showJumpToLatest(
-                hasItems = true,
-                atBottom = false,
-                contentMarker = "new",
-                lastSeenMarker = "old",
-            ),
-        )
-    }
-
-    @Test
-    fun jumpToLatestIsNeverShownForAnEmptyTranscript() {
-        assertFalse(
-            ChatScrollPolicy.showJumpToLatest(
-                hasItems = false,
-                atBottom = false,
-                contentMarker = "new",
-                lastSeenMarker = "old",
-            ),
-        )
-    }
-
-    @Test
-    fun onlyAReaderAlreadyAtTheBottomFollowsNewContent() {
-        assertTrue(ChatScrollPolicy.shouldFollowLatest(atBottomBeforeChange = true))
-        assertFalse(ChatScrollPolicy.shouldFollowLatest(atBottomBeforeChange = false))
-    }
+    private fun show(
+        hasItems: Boolean = true,
+        pinnedToBottom: Boolean = false,
+        atBottom: Boolean = false,
+        distanceFromBottomPx: Int,
+        viewportHeightPx: Int,
+    ): Boolean = ChatScrollPolicy.showJumpToLatest(
+        hasItems = hasItems,
+        pinnedToBottom = pinnedToBottom,
+        atBottom = atBottom,
+        distanceFromBottomPx = distanceFromBottomPx,
+        viewportHeightPx = viewportHeightPx,
+    )
 
     @Test
     fun atTheBottomWhenTheListCannotScrollForward() {
@@ -229,5 +126,302 @@ class ChatScrollPolicyTest {
                 viewportEnd = 1000,
             ),
         )
+    }
+
+    @Test
+    fun distanceIsZeroAtTheTrueBottom() {
+        assertEquals(
+            0,
+            distance(totalItems = 30, lastVisibleIndex = 29, lastVisibleEnd = 1000, viewportEnd = 1000),
+        )
+    }
+
+    @Test
+    fun distanceUsesTheNewestEntryEndWhenItIsVisible() {
+        assertEquals(
+            250,
+            distance(totalItems = 30, lastVisibleIndex = 29, lastVisibleEnd = 1250, viewportEnd = 1000),
+        )
+    }
+
+    @Test
+    fun distanceIsZeroWhenTheNewestEntryEndsAboveTheViewportEnd() {
+        assertEquals(
+            0,
+            distance(totalItems = 30, lastVisibleIndex = 29, lastVisibleEnd = 980, viewportEnd = 1000),
+        )
+    }
+
+    @Test
+    fun distanceIgnoresOffScreenHeightsWhenTheNewestEntryIsVisible() {
+        assertEquals(
+            250,
+            distance(
+                totalItems = 3,
+                lastVisibleIndex = 2,
+                lastVisibleEnd = 1250,
+                viewportEnd = 1000,
+                hiddenEntryHeightAt = { error("no entry is hidden below a visible newest entry") },
+            ),
+        )
+    }
+
+    @Test
+    fun distanceIsZeroWithoutALayoutOrItems() {
+        assertEquals(0, distance(totalItems = 0, lastVisibleIndex = null, lastVisibleEnd = null, viewportEnd = 1000))
+        assertEquals(0, distance(totalItems = 5, lastVisibleIndex = null, lastVisibleEnd = null, viewportEnd = 1000))
+        assertEquals(0, distance(totalItems = 5, lastVisibleIndex = 2, lastVisibleEnd = null, viewportEnd = 1000))
+    }
+
+    @Test
+    fun distanceSumsHiddenEntryHeightsAndItemSpacing() {
+        val heights = mapOf(3 to 50, 4 to 60, 5 to 70)
+        assertEquals(
+            // 100px visible overshoot + 50 + 60 + 70 hidden heights + 3 * 6px spacing.
+            100 + 50 + 60 + 70 + 18,
+            distance(
+                totalItems = 6,
+                lastVisibleIndex = 2,
+                lastVisibleEnd = 1100,
+                viewportEnd = 1000,
+                itemSpacingPx = 6,
+                hiddenEntryHeightAt = { index -> heights[index] },
+            ),
+        )
+    }
+
+    @Test
+    fun distanceUsesTheFallbackHeightForUnmeasuredHiddenEntries() {
+        val heights = mapOf(3 to 50, 5 to 70)
+        assertEquals(
+            // Entry 4 arrived while scrolled up and has not been composed yet.
+            100 + 50 + 40 + 70 + 3 * 6,
+            distance(
+                totalItems = 6,
+                lastVisibleIndex = 2,
+                lastVisibleEnd = 1100,
+                viewportEnd = 1000,
+                estimatedEntryHeightPx = 40,
+                itemSpacingPx = 6,
+                hiddenEntryHeightAt = { index -> heights[index] },
+            ),
+        )
+    }
+
+    @Test
+    fun distanceStopsAccumulatingOnceTheStopDistanceIsReached() {
+        // 100px hidden entries: one entry reaches 100, two reach 200 and stop.
+        assertEquals(
+            200,
+            distance(
+                totalItems = 100,
+                lastVisibleIndex = 0,
+                lastVisibleEnd = 1000,
+                viewportEnd = 1000,
+                stopAtDistancePx = 150,
+                hiddenEntryHeightAt = { 100 },
+            ),
+        )
+    }
+
+    @Test
+    fun arrowIsHiddenAtTheBottom() {
+        assertFalse(show(atBottom = true, distanceFromBottomPx = 0, viewportHeightPx = 1000))
+        // Even a stale large distance never overrides being at the bottom.
+        assertFalse(show(atBottom = true, distanceFromBottomPx = 800, viewportHeightPx = 1000))
+    }
+
+    @Test
+    fun arrowIsHiddenWhileThePinnedViewIsFollowingGrowth() {
+        // New content made the pinned view transiently away from the bottom;
+        // the arrow must not appear while the view is about to pin again.
+        assertFalse(
+            show(
+                pinnedToBottom = true,
+                atBottom = false,
+                distanceFromBottomPx = 800,
+                viewportHeightPx = 1000,
+            ),
+        )
+    }
+
+    @Test
+    fun arrowIsHiddenCloserThanHalfTheVisibleViewport() {
+        assertFalse(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 499,
+                viewportHeightPx = 1000,
+            ),
+        )
+    }
+
+    @Test
+    fun arrowIsShownAtExactlyHalfTheVisibleViewport() {
+        assertTrue(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 500,
+                viewportHeightPx = 1000,
+            ),
+        )
+    }
+
+    @Test
+    fun arrowIsShownBeyondHalfTheVisibleViewportWithoutAnyNewContent() {
+        // The policy has no content input: a reader half a viewport or more
+        // above the bottom sees the arrow even when nothing new has arrived.
+        assertTrue(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 501,
+                viewportHeightPx = 1000,
+            ),
+        )
+    }
+
+    @Test
+    fun arrowThresholdRoundsHalfAnOddViewportDown() {
+        assertFalse(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 499,
+                viewportHeightPx = 999,
+            ),
+        )
+        assertTrue(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 500,
+                viewportHeightPx = 999,
+            ),
+        )
+    }
+
+    @Test
+    fun arrowIsNeverShownForAnEmptyTranscriptOrZeroHeightViewport() {
+        assertFalse(
+            show(
+                hasItems = false,
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 800,
+                viewportHeightPx = 1000,
+            ),
+        )
+        assertFalse(
+            show(
+                pinnedToBottom = false,
+                atBottom = false,
+                distanceFromBottomPx = 800,
+                viewportHeightPx = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun reachingTheBottomAlwaysPins() {
+        assertTrue(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = true, readerScrolling = false))
+        assertTrue(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = true, readerScrolling = false))
+    }
+
+    @Test
+    fun aReaderScrollUnpinsUntilTheBottomSettles() {
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = false, readerScrolling = true))
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = false, readerScrolling = true))
+        // A scroll that starts at the bottom can be observed while the old
+        // at-bottom layout is still current; the reader scroll wins and the
+        // settled bottom pins again afterwards.
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = true, readerScrolling = true))
+        assertTrue(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = true, readerScrolling = false))
+    }
+
+    @Test
+    fun aReaderScrollAwayFromTheBottomUnpins() {
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = false, readerScrolling = true))
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = false, readerScrolling = true))
+    }
+
+    @Test
+    fun aReaderScrollThatSettledAboveTheBottomUnpins() {
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = true,
+                atBottom = false,
+                readerScrolling = false,
+                settledAwayFromBottom = true,
+            ),
+        )
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = false,
+                readerScrolling = false,
+                settledAwayFromBottom = true,
+            ),
+        )
+    }
+
+    @Test
+    fun aReaderScrollThatSettledAtTheBottomPinsAgain() {
+        // The active-scroll frame unpins while the old at-bottom layout may
+        // still be current; the settled frame at the bottom pins again.
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = true,
+                atBottom = true,
+                readerScrolling = true,
+                settledAwayFromBottom = false,
+            ),
+        )
+        assertTrue(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = true,
+                readerScrolling = false,
+                settledAwayFromBottom = false,
+            ),
+        )
+    }
+
+    @Test
+    fun contentGrowthWhilePinnedKeepsFollowingTheNewBottom() {
+        // Content growth is not a reader scroll: the pin survives and the
+        // pinned view catches up with the new bottom.
+        assertTrue(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = false, readerScrolling = false))
+        assertTrue(
+            ChatScrollPolicy.shouldPinToBottom(
+                pinned = true,
+                atBottom = false,
+                scrolling = false,
+            ),
+        )
+        // The same applies to viewport changes (IME, rotation) that move the
+        // bottom while the reader is pinned.
+        assertTrue(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = false, readerScrolling = false))
+    }
+
+    @Test
+    fun contentGrowthWhileScrolledUpNeverMovesTheReader() {
+        assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = false, readerScrolling = false))
+        assertFalse(
+            ChatScrollPolicy.shouldPinToBottom(
+                pinned = false,
+                atBottom = false,
+                scrolling = false,
+            ),
+        )
+    }
+
+    @Test
+    fun noPinCatchUpWhileScrollingOrAlreadyAtTheBottom() {
+        assertFalse(ChatScrollPolicy.shouldPinToBottom(pinned = true, atBottom = false, scrolling = true))
+        assertFalse(ChatScrollPolicy.shouldPinToBottom(pinned = true, atBottom = true, scrolling = false))
+        assertFalse(ChatScrollPolicy.shouldPinToBottom(pinned = false, atBottom = false, scrolling = true))
     }
 }

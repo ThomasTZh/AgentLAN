@@ -5,14 +5,14 @@ assistants that run on your own computer. Everything stays on your home
 network, and the phone shares the same live conversation as the computer, so you
 can answer questions and stop work from either screen. The repository contains
 the phone app, the computer-side programs it talks to, and the tests and
-instructions needed to run them. The current release is **v1.3**; the v1.3
+instructions needed to run them. The current release is **v1.4**; the v1.4
 changes are listed in [`RELEASE-NOTES.md`](RELEASE-NOTES.md) and the settled
-behaviour is in [`docs/product-brief.md`](docs/product-brief.md) section 20.
-The v1.2 additions are recorded in section 19. The v1.1 colour,
-chat-presentation, permission, shutdown and thinking contracts remain in
-[`docs/v1.1-interaction-spec.md`](docs/v1.1-interaction-spec.md), with the
-v1.2 and v1.3 element-to-colour mappings in
-[`docs/theme.md`](docs/theme.md) sections 7 and 8.
+behaviour is in [`docs/product-brief.md`](docs/product-brief.md) section 21.
+The v1.3 and v1.2 additions are recorded in sections 20 and 19; the v1.1
+colour, chat-presentation, permission, shutdown and thinking contracts remain
+in [`docs/v1.1-interaction-spec.md`](docs/v1.1-interaction-spec.md), with the
+v1.2, v1.3 and v1.4 element-to-colour and typography mappings in
+[`docs/theme.md`](docs/theme.md) sections 7, 8 and 9.
 
 ## Purpose and gaps
 
@@ -51,6 +51,14 @@ separate adapter for each harness. The settled product decisions are in
   composer edit state and chat-list search text are preserved. Tapping the
   composer or the search field opens the keyboard again. The same guard
   applies to the rename dialog and the connection/approval sheets.
+  From v1.4 the chat **lifts above the open keyboard**: the transcript
+  viewport, composer and newest content end just above the keyboard, and a
+  newest reply taller than the screen shows its **end** above the composer
+  instead of its beginning. This relies on the platform reporting
+  `WindowInsets.ime`; a floating or hardware keyboard that reports no IME
+  inset leaves the layout in place (the best available behaviour), and if the
+  OS resizes the window instead, the viewport-change observer still pins the
+  bottom.
 - **Connections** are a flat list of named LAN address-and-port entries. Add a
   connection by Wi-Fi discovery (mDNS `_agentlan._tcp`), by typing the LAN
   address and the six-digit PIN printed by the host, or by scanning a pairing
@@ -73,10 +81,11 @@ separate adapter for each harness. The settled product decisions are in
   host and port. Manual entry and QR scanning never need the permission and
   stay available in every permission state. The hosts advertise `_agentlan._tcp`
   on the private LAN interfaces, excluding overlay/CGNAT interfaces; after a
-  host update, reload or restart the host so the new host code (the v1.3
-  read-only sandbox policy and agent/team update rows, the v1.2 delivery
-  ticks, turn timing, runtime thinking catalog and the v1.1 mDNS binding) is
-  loaded. See [Install and run](docs/install.md#first-run-and-pairing) and the
+  host update, reload or restart the host so the new host code (the v1.4 DSH
+  helper activation guard and installer validation, the v1.3 read-only sandbox
+  policy and agent/team update rows, the v1.2 delivery ticks, turn timing,
+  runtime thinking catalog and the v1.1 mDNS binding) is loaded. See
+  [Install and run](docs/install.md#first-run-and-pairing) and the
   [refused-connection troubleshooting](docs/install.md#the-host-refused-the-connection-on-the-phone).
 - **Chat list** opens on launch for the last-used connection (or the connect
   screen when there are no connections yet). Search searches chat titles and
@@ -109,15 +118,24 @@ separate adapter for each harness. The settled product decisions are in
   selected mode. Streaming items update live over the WebSocket; the history
   is the host's shared desktop history.
   **Chat scrolling follows ChatGPT/Gemini behaviour.** A chat opens at the
-  newest message. While you are at the bottom, appended or streamed content,
-  active-run changes, keyboard/IME changes and rotation keep the newest entry
-  pinned; once you scroll up, none of these scroll and the messages you are
-  reading keep their exact positions. A small `Jump to latest` pill overlays
-  the bottom of the transcript only while you are scrolled up and newer
-  content has arrived since you last saw the bottom; tapping it scrolls to the
-  latest and hides it, and scrolling back to the bottom hides it too. Sending
-  a prompt (or retrying) always jumps to the latest. A reconnect that replaces
-  the history keeps your place or stays pinned at the bottom.
+  newest message. While you are at the bottom, the view stays pinned to the
+  bottom as messages, streaming text, thinking, tool calls and Work details
+  content grow, as rows change height, and when the keyboard, viewport or
+  rotation changes the layout (v1.4 makes this pinning positional and
+  layout-observed rather than tied to a newest-content marker). Once you
+  scroll up, none of these move the view and the messages you are reading keep
+  their exact positions and bounds, including while new content arrives. From
+  v1.4 an icon-only `Jump to latest` circular button (48dp touch target, 24dp
+  downward arrow, accessible label `Jump to latest`, no visible text) overlays
+  the bottom of the transcript whenever you are at least roughly **half a
+  screen** away from the bottom, whether or not new content has arrived; it is
+  hidden when you are closer than half a screen, at the bottom, while pinned,
+  or when the chat is empty. Tapping it scrolls to the latest and pins new
+  content; sending a prompt (or retrying) always jumps to the latest. The
+  distance is exact when the newest entry is composed or its height was
+  measured before, and uses a 56dp estimate for never-composed new rows, so
+  the half-viewport boundary is approximate in that edge. A reconnect that
+  replaces the history keeps your place or stays pinned at the bottom.
 - **Work details settings.** The Settings **Chat display** section has two
   device-local options: `Work details` (Compact, Standard, Detailed, Verbose;
   default **Detailed**) and `When to Collapse Work Details` (On completion, On
@@ -141,9 +159,11 @@ separate adapter for each harness. The settled product decisions are in
   **Symbols are sized like the surrounding text:** content actions (Copy
   message/response/code/thought/tool/notice/error, Edit, Retry) use a 16dp
   glyph and composer actions (Add attachment, Send, Stop, Remove attachment)
-  an 18dp glyph, while every action keeps its 48dp touch target, alignment,
-  gating and exact accessibility label. Long-press uses Android's native text
-  selection.
+  an 18dp glyph at the default Small text size, while every action keeps its
+  48dp touch target, alignment, gating and exact accessibility label. From
+  v1.4 the glyphs follow the selected whole-app text size (20.8dp content and
+  23.4dp composer glyphs at Large); the 48dp touch targets, labels and
+  placement do not change. Long-press uses Android's native text selection.
 - **Subagent and Agent Teams updates as collapsed rows.** When the host
   advertises `agentUpdates` (DSH), subagent settlements, Agent Teams member
   reports, plan notices and team creation cards render as collapsed, unboxed
@@ -242,7 +262,19 @@ separate adapter for each harness. The settled product decisions are in
   the chat-list connection sheet. Sections appear in this order: Appearance,
   Chat display, Notifications, Nearby devices, Alerts, Sandbox permissions,
   Background, Battery.
-  It holds the theme; the two **Chat display** settings (`Work details` and
+  It holds the theme and, from v1.4, the **whole-app text size**: Appearance
+  has a `Text size` heading, a description (`Small is the current default`),
+  `Small` / `Normal` / `Large` radio rows and a live preview card showing
+  `Preview · <preset>`, a chat text sample, a monospace code sample and a
+  caption. Selecting a preset applies it immediately across the whole app
+  (chat, Markdown and code, lists, settings labels, dialogs, sheets and
+  controls) and persists it; Small is the default and the existing size. The
+  presets multiply Material typography by 1.0, 1.15 and 1.30; the platform
+  font scale still applies on top when sp converts to pixels, while dp
+  geometry and all 48dp touch targets stay unchanged. The choice is stored in
+  `settings.json` (`textSize`; omitted at Small and unknown or missing values
+  fall back to Small without losing other settings). It also holds the two
+  **Chat display** settings (`Work details` and
   `When to Collapse Work Details`, see above); notification state with an
   explanation dialog before the system permission prompt ("Allow
   notifications?" explains that alerts include connection, chat, kind and a
@@ -269,8 +301,8 @@ separate adapter for each harness. The settled product decisions are in
 - **Theme and identity:** follows the system theme with a manual override
   (System, Light, Dark). The app uses the exact dual-mode palette from the
   [v1.1 interaction specification](docs/v1.1-interaction-spec.md), with the
-  v1.2 and v1.3 element-to-colour mappings in [docs/theme.md](docs/theme.md)
-  sections 7 and 8.
+  v1.2, v1.3 and v1.4 element-to-colour and typography mappings in
+  [docs/theme.md](docs/theme.md) sections 7, 8 and 9.
   **Light:** page `#FFFFFF`, surfaces `#F8F9FA` and `#F1F3F4`, Body `#202124`,
   Accent `#1967D2`, Success `#188038`, Error `#C5221F`, Subtle `#3C4043`, Muted
   `#80868B`, neutral user bubble `#E8EAED`. **Dark:** page `#000000`, surfaces
@@ -287,8 +319,13 @@ separate adapter for each harness. The settled product decisions are in
   stopped or failed. v1.3 adds no tokens: agent update rows are unboxed with
   Body titles, Subtle summaries and status tones (Accent while running,
   Success when completed, Error when failed, Subtle for neutral states such as
-  Staged); the `Jump to latest` pill is `surface` with a 3dp primary tonal
-  elevation, Body label and Accent arrow. Body reaches AAA (16.10:1 light /
+  Staged); the v1.3 `Jump to latest` pill record is `surface` with a 3dp
+  primary tonal elevation, Body label and Accent arrow. v1.4 adds no tokens
+  either: the Jump to latest control is now an icon-only 48dp circular
+  `surface` button with a 3dp primary tonal elevation (and 3dp shadow) and an
+  Accent 24dp down arrow; the text-size preview card is `surface` with an
+  Accent label, Body sample and Subtle code/caption; the selected text size
+  scales the existing typography. Body reaches AAA (16.10:1 light /
   17.42:1 dark); other
   text tokens meet AA except the user-fixed light Muted `#80868B` (3.68:1 on
   white), which is used only for code line numbers/comments, and `outline` is
@@ -353,7 +390,18 @@ separate adapter for each harness. The settled product decisions are in
   `session.setModel` and `sessions.create` against the selected model. It
   serves a loopback-only
   pairing page at `http://127.0.0.1:3083/pair` with the PIN and pairing
-  URI/QR fields.
+  URI/QR fields. From v1.4 the installer treats DSH launchability as a
+  precondition: it validates the existing profile with DSH's boot-free
+  `dsh --profile web --dump-config` before changing anything, writes
+  `cordis.patch.yml` atomically with a timestamped backup, and validates the
+  profile after the edit, restoring the previous patch if the edit would stop
+  DSH from starting. A synchronous helper configuration error is caught and
+  logged (`agentlan-dsh: host failed to start:`) so a bad helper row cannot
+  break DSH plugin activation, and `hosts/dsh/scripts/dsh-launch-diag.mjs`
+  diagnoses a DSH launch failure (profile parse, helper links, launcher-log
+  signatures and recovery steps). The full behaviour and the external
+  port-8080 router conflict are documented in
+  [`hosts/dsh/README.md`](hosts/dsh/README.md#dsh-launch-preflight-and-recovery).
 - **`hosts/pi`**: the Pi owner host (default port **7691**). It owns live Pi
   sessions: one `pi --mode rpc` child per live session, multiplexed across the
   phone and the computer desktop web client, with idle children stopped and
@@ -379,10 +427,12 @@ separate adapter for each harness. The settled product decisions are in
   top-level union catalog and old hosts keep working through the client
   fallback. After updating host code, reload the DSH helper with
   `bash hosts/dsh/scripts/install-into-profile.sh` (restart `dsh web` once only
-  if the helper does not return; a restart ends active DSH sessions) and
-  stop/start the AgentLAN Pi host, so the v1.3 read-only sandbox policy and
-  agent/team update rows, the v1.2 delivery ticks, turn timing, runtime
-  thinking catalog and the v1.1 mDNS binding are loaded.
+  if the helper does not return; a restart ends active DSH sessions) so the
+  v1.4 helper activation guard and installer validation, the v1.3 read-only
+  sandbox policy and agent/team update rows, the v1.2 delivery ticks, turn
+  timing, runtime thinking catalog and the v1.1 mDNS binding are loaded; Pi
+  has no v1.4 host change, and its v1.3/v1.2/v1.1 code loads after
+  `hosts/pi/scripts/stop.sh` then `serve.sh`.
   `node hosts/shared/scripts/mdns-diag.mjs --probe` lists interfaces, the
   multicast route and answering services.
 
@@ -418,8 +468,9 @@ separate adapter for each harness. The settled product decisions are in
   per-step counts and arbitrary per-activity detail lines are not reproduced.
   Syntax highlighting is a small deterministic lexer for fenced code blocks;
   unrecognised languages stay uncoloured and inline code is not highlighted.
-- **Sandbox permissions are read-only in v1.3.** The app shows the active
-  host's current policy from `hello.sandbox`/`catalog.sandbox` and offers no
+- **Sandbox permissions are read-only (v1.3 and later).** The app shows the
+  active host's current policy from `hello.sandbox`/`catalog.sandbox` and
+  offers no
   edit control; the v1 protocol has no setter command. DSH's sandbox
   vocabulary covers file effects for confined commands and file tools and does
   not manage network access, so no network field is sent. Hosts that cannot
@@ -430,9 +481,21 @@ separate adapter for each harness. The settled product decisions are in
   only in the plugin's own state files is not read, so the inline `Tasks` plan
   comes from the team creation call and later notices. The app adds no side
   window or task board, and hosts without `agentUpdates` (Pi) show plain
-  notice cards. Expanding a row that sits at the very bottom can extend its
-  body below the viewport; the next new content then shows `Jump to latest`
-  until you scroll or collapse the row.
+  notice cards. Expanding a row while pinned at the bottom keeps the view
+  pinned to the new bottom (v1.4 positional pinning); a scrolled-up reader is
+  never moved.
+- **DSH launch reliability is partly outside the app.** The `dsh` wrapper
+  starts `ai-mode server router` before DSH itself. v1.4 adds the helper
+  activation guard, the installer's profile validation/backup/rollback and
+  `hosts/dsh/scripts/dsh-launch-diag.mjs`. The port-8080 orphaned-router cause
+  is fixed in the external local-ai router manager (`swift_inference.py`:
+  verified stop that never signals an unverified process, adoption of a
+  compatible live router, and no deletion of tracking state while the router
+  is alive). Manual `ss -ltnp 'sport = :8080'` and `fuser -k 8080/tcp` remain
+  the fallback for an incompatible port owner and before the installed copy is
+  updated. In a sandbox that mounts `~/.dsh` read-only, the diagnostic's
+  `dsh --dump-config` step cannot run against the live profile; the profile
+  itself can be checked from an isolated copy.
 - **No location access.** Wi-Fi discovery uses the nearby-devices permission
   with `neverForLocation` (Android 13+) and never requests location. Manual
   address/PIN entry and QR scanning need no nearby permission at all.
@@ -447,9 +510,25 @@ separate adapter for each harness. The settled product decisions are in
 - **Unknown harnesses show "not supported yet".** The app identifies a host
   from `/info` and `hello`, but a harness id it does not know is not chatted
   with. The host still serves discovery, `/info` and `hello`.
+- **Jump to latest and keyboard-lift limits (v1.4).** The half-viewport
+  threshold is exact when the newest entry is composed or its height was
+  measured, and uses a 56dp estimate for never-composed new rows, so the
+  boundary is approximate in that edge. The floating 48dp arrow can overlap
+  part of the newest visible row near the bottom of the transcript.
+  Keyboard-lift relies on the platform reporting `WindowInsets.ime`: a
+  floating or hardware keyboard that reports no IME inset leaves the layout in
+  place; if the OS resizes the window instead, the viewport-change observer
+  still pins the bottom. Only Gboard was exercised.
+- **Whole-app text size limits (v1.4).** The presets multiply Material
+  typography (1.0, 1.15, 1.30) plus text-adjacent chat action glyphs and
+  Markdown layout widths; dp geometry, non-chat icons, 48dp touch targets and
+  the platform font scale are unchanged. Wide Markdown tables scroll
+  horizontally at Large. Small is the default and omits `textSize` from
+  `settings.json`; missing, null, unknown or wrong-typed values fall back to
+  Small without losing other settings.
 - **No Play Store release.** Install the signed release APK from the GitHub
-  Release (`AgentLAN-v1.3.apk` with its `.sha256`; v1.2, v1.1 and v1.0 remain
-  available), or build and install the debug APK from this repository.
+  Release (`AgentLAN-v1.4.apk` with its `.sha256`; v1.3, v1.2, v1.1 and v1.0
+  remain available), or build and install the debug APK from this repository.
 
 ## Reproduction environment
 
@@ -513,11 +592,17 @@ bash hosts/dsh/scripts/install-into-profile.sh
 
 The script links `hosts/dsh` into `~/.dsh/local-plugins/agentlan-dsh-host`,
 adds the package to the web profile with `pnpm` and appends the plugin row to
-`~/.dsh/profiles/web/cordis.patch.yml`; it does not restart DSH. Then start or
+`~/.dsh/profiles/web/cordis.patch.yml`; it does not restart DSH. It validates
+the profile with DSH's boot-free `dsh --profile web --dump-config` before and
+after the edit, writes the patch atomically with a backup, and restores the
+previous patch if the edit would break DSH. Then start or
 reload `dsh web` as described in
 [`hosts/dsh/README.md`](hosts/dsh/README.md) and
 [docs/install.md](docs/install.md) (which also lists the equivalent manual
-steps and the uninstall commands). The helper then listens on port 3083 by
+steps and the uninstall commands). If DSH itself does not start, run
+`node hosts/dsh/scripts/dsh-launch-diag.mjs`; it separates a broken profile or
+helper install from external launch failures such as the local model router
+holding port 8080. The helper then listens on port 3083 by
 default:
 
 - Address: `http://<computer-lan-ip>:3083`
@@ -579,13 +664,14 @@ export your own `JAVA_HOME` (JDK 17) and `ANDROID_HOME` (SDK with platform 37
 and build-tools 36.0.0) before sourcing it if they live elsewhere. Uninstall
 with `adb uninstall dev.agentlan.mobile`.
 
-The app version is **1.3** (`versionCode` 5) and the app label is AgentLAN
-(package `dev.agentlan.mobile`). The v1.3 GitHub Release publishes the signed
-release APK `AgentLAN-v1.3.apk` together with its `AgentLAN-v1.3.apk.sha256`
-checksum file; the v1.2, v1.1 and v1.0 releases and their artifacts remain
-available and unchanged. The debug APK above is the artifact exercised by the test
-suites; the release APK is built from the same source with the release signing
-key. To build it yourself, see [Release build](docs/install.md#release-build).
+The app version is **1.4** (`versionCode` 6) and the app label is AgentLAN
+(package `dev.agentlan.mobile`). The v1.4 GitHub Release publishes the signed
+release APK `AgentLAN-v1.4.apk` together with its `AgentLAN-v1.4.apk.sha256`
+checksum file; the v1.3, v1.2, v1.1 and v1.0 releases and their artifacts
+remain available and unchanged. The debug APK above is the artifact exercised
+by the test suites; the release APK is built from the same source with the
+release signing key. To build it yourself, see
+[Release build](docs/install.md#release-build).
 
 For unit tests, lint and the full verification commands, see
 [docs/testing.md](docs/testing.md).
@@ -636,9 +722,12 @@ phone's Wi-Fi. After updating host code, run
 `bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
 both `hosts/dsh` and `hosts/shared` and triggers a live reload; restart `dsh web`
 only if the helper does not return), and run `hosts/pi/scripts/stop.sh` then
-`serve.sh` for Pi, so the new host code (v1.3 sandbox policy and agent/team
-update rows, v1.2 delivery ticks/timing/thinking and the v1.1 mDNS binding) is
-loaded. If the
+`serve.sh` for Pi, so the new host code (v1.4 DSH helper activation guard and
+installer validation, v1.3 sandbox policy and agent/team update rows, v1.2
+delivery ticks/timing/thinking and the v1.1 mDNS binding) is loaded; the DSH
+launcher's external local-ai router-state fix takes effect once the updated
+`~/.config/local-ai/swift_inference.py` is installed (see
+[docs/install.md](docs/install.md#if-dsh-does-not-start)). If the
 phone says "The host refused the
 connection", nothing is listening at the saved address and port: start or repair
 the AgentLAN host and tap `Retry`. The old dsh-mobile and pi-mobile host servers
@@ -676,9 +765,14 @@ short:
 
 - **DSH**: install the AgentLAN DSH helper plugin into the DSH web profile
   with `bash hosts/dsh/scripts/install-into-profile.sh` (manual steps are in
-  `hosts/dsh/README.md`); it links both the helper and its `hosts/shared`
+  `hosts/dsh/README.md`); it validates the profile patch with DSH's boot-free
+  `--dump-config` before and after the edit and restores the previous patch if
+  the edit would break DSH, links both the helper and its `hosts/shared`
   toolkit so a running DSH's live reload replaces both together, then start or
-  reload `dsh web`. The host runs
+  reload `dsh web`. If DSH itself does not start, run
+  `node hosts/dsh/scripts/dsh-launch-diag.mjs` before touching the helper; it
+  reports external launch failures (for example the local model router holding
+  port 8080) separately from profile parse errors. The host runs
   in-process on port 3083, advertises mDNS, prints the PIN to the DSH console
   and serves the loopback pairing page at `http://127.0.0.1:3083/pair`.
   Uninstall by removing the helper row, the profile package and the local
@@ -735,11 +829,11 @@ See [docs/install.md](docs/install.md) and
 | --- | --- | --- | --- |
 | Android app | `app/` | Kotlin/Jetpack Compose client `dev.agentlan.mobile`: protocol client, connections, chat, alerts, settings, UI and tests. | Original |
 | Shared host toolkit | `hosts/shared/` | `@agentlan/host-shared`: protocol validation and models, auth, LAN guard, mDNS, WebSocket server, host server, uploads, workspaces. | Original |
-| DSH host | `hosts/dsh/` | `@agentlan/dsh-host`: DSH plugin helper, pairing page, install script, fixtures and tests. | Original |
+| DSH host | `hosts/dsh/` | `@agentlan/dsh-host`: DSH plugin helper, pairing page, install script with profile validation/rollback, launch diagnostic, fixtures and tests. | Original |
 | Pi host | `hosts/pi/` | `@agentlan/host-pi`: Pi RPC host, loopback desktop web client, QR encoder, launcher scripts, tests and fixtures. | Original |
-| Documentation | `docs/`, `README.md`, `RELEASE-NOTES.md`, `THIRD_PARTY.md`, `LICENSE` | Product brief, v1.1 interaction specification, theme tokens (v1.0 record and v1.2/v1.3 mappings), host protocol, install, adding-harness, security, testing and release-notes guides, attribution and licence. | Original |
-| Launcher icon assets | `assets/icon/` | Original monochrome lazy-robot icon artwork in dark-surface and light-surface variants, adaptive layer masters and density exports, previews, `generation.json` and the generation record. Unchanged in v1.1, v1.2 and v1.3. | Original |
-| Verification screenshots | `docs/verification/` | Sanitised v1.3 device screenshots of keyboard resume, chat scrolling and Jump to latest, collapsed and expanded agent/team update rows, read-only sandbox permissions for DSH and the unsupported Pi state, plus the v1.3 App info capture and the retained monochrome launcher icon checks, with the measured values. | Original |
+| Documentation | `docs/`, `README.md`, `RELEASE-NOTES.md`, `THIRD_PARTY.md`, `LICENSE` | Product brief, v1.1 interaction specification, theme tokens (v1.0 record and v1.2/v1.3/v1.4 mappings), host protocol, install, adding-harness, security, testing and release-notes guides, attribution and licence. | Original |
+| Launcher icon assets | `assets/icon/` | Original monochrome lazy-robot icon artwork in dark-surface and light-surface variants, adaptive layer masters and density exports, previews, `generation.json` and the generation record. Unchanged in v1.1, v1.2, v1.3 and v1.4. | Original |
+| Verification screenshots | `docs/verification/` | Sanitised v1.4 device screenshots of the chat scroll states and the icon-only Jump to latest arrow, the Small and Large text-size settings and preview, Large Markdown/code/table and dialog layouts, keyboard lift and resume, plus the v1.4 App info capture and the retained monochrome launcher icon checks, with the measured values. | Original |
 | Verification | `tests/conformance/`, `tools/` | Host conformance suite, protocol client and fake harness fixtures. | Original |
 | Build helpers | `scripts/`, `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml`, `app/build.gradle.kts` | `scripts/env.sh` and the Gradle root/module build configuration. | Original |
 | Gradle wrapper | `gradlew`, `gradlew.bat`, `gradle/wrapper/` | Gradle 9.6.0 wrapper used for reproducible builds. | Third-party (Apache-2.0; see [THIRD_PARTY.md](THIRD_PARTY.md)) |
@@ -753,102 +847,126 @@ component directory also has its own README: `hosts/shared/README.md`,
 
 All automated checks use fixtures or stub harnesses and never start a real
 harness, real DSH, or a language model. Commands run from the repository root
-unless a `cd` is shown. The v1.2, v1.1 and v1.0 records are kept in
-[docs/testing.md](docs/testing.md) sections 5.2, 5.3 and 5.4 and in their
-releases.
+unless a `cd` is shown. The v1.3, v1.2, v1.1 and v1.0 records are kept in
+[docs/testing.md](docs/testing.md) sections 5.2, 5.3, 5.4 and 5.5 and in their
+releases; sections 5.6 and 5.7 record the v1.4 DSH launch investigation and
+local-ai router-state fix.
 
 | Check | Outcome |
 | --- | --- |
-| Host suites: `cd hosts/shared && node --test`; `cd hosts/dsh && node --test`; `cd hosts/pi && node --test` | **Passed:** 113, 104 and 74 tests, 0 failures (fake DSH services and a stub Pi process; no live harness or model). |
-| Host conformance: `node --test tests/conformance/*.test.mjs` | **Passed:** 22 tests, 0 failures; real DSH and Pi hosts over HTTP/WebSocket against fake harnesses, including the read-only sandbox policy and the collapsed agent/team update rows. |
-| All discovered Node tests: `node --test` | **Passed:** 313 tests, 0 failures (shared 113 + DSH 104 + Pi 74 + conformance 22). |
-| Android JVM unit tests: `source scripts/env.sh && ./gradlew :app:testDebugUnitTest` | **Passed:** 574 tests in 48 classes, 0 failures, 0 errors, 0 skipped. |
-| Android lint: `./gradlew :app:lintDebug` | **Passed:** 0 errors, 27 warnings, 2 hints (the v1.2 baseline categories plus one remote-metadata `NewerVersionAvailable` for zxing-core 3.6.0; no warning is in a v1.3-changed file). |
-| Android APK builds: `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` | **Passed:** debug APK (41,233,637 bytes, SHA-256 `efadcb316ff8493d8366ef2809ee22da87e8c81e21e1640f28f4424c2744e8ea`) and instrumented test APK (2,839,467 bytes, SHA-256 `5c2756c0e42584ed955c40218418b64856f3e2edd883131d92db3b2fb55ba144`) built; package `dev.agentlan.mobile`, label AgentLAN, versionName 1.3, versionCode 5, minSdk 29, targetSdk 36, compileSdk 37. |
-| Instrumented Compose UI tests on the Android 15 phone: `adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner` | **Passed:** `OK (172 tests)`, 0 failures, Time 143.591s, 18 classes: `AlertNotificationsTest` 2, `ApprovalSheetContentTest` 14, `ChatContentTest` 25, `ChatScreenDeepLinkTest` 1, `MarkdownViewTest` 6, `ChatListContentTest` 16, `ThinkingUiTest` 8, `WorkDetailsUiTest` 17, `ConnectContentTest` 10, `GalleryQrDecoderTest` 1, `SettingsContentTest` 22, `ThemeContentColorTest` 2, `WorkspacePickerContentTest` 13, plus the v1.3 additions `KeyboardResumeUiTest` 3, `ChatScrollUiTest` 14, `ChatActionSymbolSizeTest` 4, `SandboxPolicyContentTest` 7 and `AgentUpdateUiTest` 7. |
-| v1.3 device verification on the Android 15 phone (ASUS testing phone; fixture hosts plus read-only real DSH/Pi hosts) | **Passed with the limitations below.** Keyboard: returning from another app, activity recreation and the chat-list search field never reopened the keyboard and kept the draft/search text; tapping reopened it. Scroll: opened at the bottom; new content kept an at-bottom chat pinned; scrolled-up content and bounds stayed exactly identical when a new turn arrived; `Jump to latest` appeared only with unseen content and hid on tap/at bottom; sending while scrolled up jumped to the latest. Action symbols: 16 dp content glyphs, 18 dp composer glyphs, at least 48 dp touch targets, centred, no overlap, exact labels, Stop-to-Send swap. Sandbox: live DSH `pc-4080` and the fixture DSH showed the read-only policy (`Host default for new chats on ...`, Mode `Workspace Write`, Approval `Ask when approval is needed`, Preset `Workspace Write`, workspace root, read-only sentence, 0 clickable nodes); a live policy change updated in place without reconnect; Pi showed `Not supported by this host`; no edit control in any state. Agent updates: history and live rows collapsed inline with title, label/summary and status; tapping expanded full text, Members/Tasks and `Copy notice`; an existing expansion survived a live addition; live DSH rows rendered collapsed and expanded read-only. Version 1.3/5. Screenshots and measurements: [docs/verification/](docs/verification/). |
-| Theme on the Android 15 phone (v1.3) | **Passed:** no tokens or palette changed in v1.3; the 13 v1.3 app captures are light mode with page `#FFFFFF`, cards `#F8F9FA`, Body `#202124`, Subtle `#3C4043`, Accent `#1967D2`, Success `#188038` and the user bubble `#E8EAED`; **0 px** of the v1.0 mint/green palette in all 13; agent update statuses use `#188038` (Completed) and `#3C4043` (Staged); the `Jump to latest` pill measures `#E6EDF7` (surface plus 3dp primary tonal elevation) with a `#202124` label and a `#1967D2` arrow. The v1.2 measured values remain in [docs/testing.md](docs/testing.md) section 5.2 and [docs/theme.md](docs/theme.md) section 7. Values and mappings: [docs/verification/](docs/verification/) and [docs/theme.md](docs/theme.md) section 8. |
-| Monochrome launcher icon (v1.3: retained unchanged) | **Passed:** the icon assets were not changed in v1.3 (all files identical to the v1.2 tree); the adaptive icon XML in the v1.3 build carries `background`, `foreground` and `<monochrome>` layers, 15 PNG layers in 5 densities, and every non-transparent pixel of all 5 monochrome PNGs is gray (0 non-gray of 47,873 px). The v1.3 release APK's 15 launcher layers render identically to the monochrome/dark assets (0 archived-artwork matches). The v1.0 device checks remain the icon verification. Screenshots: [docs/verification/](docs/verification/). |
-| Signed v1.3 release APK (built from the clean release tree) | **Passed:** `AgentLAN-v1.3.apk` (32,495,322 bytes), SHA-256 `597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`, byte-identical across two independent clean builds from the release tree; APK Signature Scheme v2 verified with the release certificate (`CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX`, certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`; same key as v1.2, v1.1 and v1.0); `zipalign` passed; `aapt2 dump badging` reports versionCode 5, versionName 1.3, minSdk 29, targetSdk 36 and a non-debuggable build; the same 15 release launcher layers render identically to the monochrome/dark assets. |
-| Clean release tree (fresh copy of the publication allowlist) | **Passed:** 380 files; `node --test` 313/313; `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease` BUILD SUCCESSFUL with 574 JVM tests in 48 classes (0 failures), lint 0 errors/27 warnings/2 hints, and the signed release APK above; `SHA256SUMS.txt` verifies every file; file list matches; documentation link/fence, shell/Node syntax and hygiene checks passed. |
-| v1.0, v1.1 and v1.2 release artifacts and history | **Preserved:** `AgentLAN-v1.0.apk` (32,001,106 bytes; SHA-256 `85dd418fed4f3c3f84665460d6ad7100d7cbc97fad4486a2e7ec4967b564b92b`), `AgentLAN-v1.1.apk` (32,282,326 bytes; SHA-256 `fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`) and `AgentLAN-v1.2.apk` (32,364,246 bytes; SHA-256 `27f3b5b26be0ffaa71f276e8eb461333dce6dc284ef80f3063f4ac15d2a722ad`) and their `.sha256` files remain in the private release area and on their GitHub Releases; their source trees, tags and screenshots remain in repository history. The v1.3 release reuses the same signing key so v1.3 installs as an update over v1.2, v1.1 and v1.0. |
+| Host suites: `cd hosts/shared && node --test`; `cd hosts/dsh && node --test`; `cd hosts/pi && node --test` | **Passed:** 113, 117 and 74 tests, 0 failures (fake DSH services and a stub Pi process; no live harness or model). The DSH suite includes the v1.4 installer validation/backup/rollback, launch diagnostic and plugin activation guard. |
+| Host conformance: `node --test tests/conformance/*.test.mjs` | **Passed:** 22 tests, 0 failures; real DSH and Pi hosts over HTTP/WebSocket against fake harnesses (no v1.4 wire change). |
+| All discovered Node tests: `node --test` | **Passed:** 326 tests, 0 failures (shared 113 + DSH 117 + Pi 74 + conformance 22). |
+| Android JVM unit tests: `source scripts/env.sh && ./gradlew :app:testDebugUnitTest` | **Passed:** 601 tests in 49 classes, 0 failures, 0 errors, 0 skipped. |
+| Android lint: `./gradlew :app:lintDebug` | **Passed:** 29 issues: 0 errors, 27 warnings, 2 hints (the v1.2 baseline categories plus one remote-metadata `NewerVersionAvailable` for zxing-core 3.6.0). The only finding in a v1.4-touched file is the pre-existing `AutoboxingStateCreation` hint in `SettingsScreen.kt` line 62 (same line in the v1.3 release tree at line 60). |
+| Android APK builds: `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` | **Passed:** debug APK (41,282,785 bytes, SHA-256 `285a7334ed26e4ca8fad6560b72e57d7c4d111769e59122ef516b4e4dc6c5119`) and instrumented test APK (2,947,875 bytes, SHA-256 `a69b7ab56773c949bcbbc2d56668bcf5416ef170b8700f84e80b500b8817857c`) built; package `dev.agentlan.mobile`, label AgentLAN, versionName 1.4, versionCode 6, minSdk 29, targetSdk 36, compileSdk 37. |
+| Instrumented Compose UI tests on the Android 15 phone: `adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner` | **Passed:** `OK (200 tests)`, 0 failures, Time 166.68s, 19 classes: `AlertNotificationsTest` 2, `ApprovalSheetContentTest` 14, `ChatContentTest` 25, `ChatScreenDeepLinkTest` 1, `MarkdownViewTest` 6, `ChatListContentTest` 16, `ThinkingUiTest` 8, `WorkDetailsUiTest` 17, `ConnectContentTest` 10, `GalleryQrDecoderTest` 1, `SettingsContentTest` 24, `ThemeContentColorTest` 2, `WorkspacePickerContentTest` 13, `KeyboardResumeUiTest` 3, `ChatScrollUiTest` 30, `ChatActionSymbolSizeTest` 5, `SandboxPolicyContentTest` 7, `AgentUpdateUiTest` 7 and the v1.4 `TextSizeUiTest` 9. |
+| v1.4 device verification on the Android 15 phone (ASUS testing phone; fixture hosts plus read-only real DSH/Pi hosts) | **Passed with the limitations below.** Text size: Small default/current with no `textSize` key; Normal and Large applied live with `Preview · Normal`/`Preview · Large`, persisted across force-stop and measured 1.15x/1.30x; Small restored the key removal and baseline bounds; Large Markdown/code/table, composer chips, dialog and picker layouts stayed usable and glyphs scaled 20.8 dp / 23.4 dp with 48 dp targets. Scroll: opened at the bottom; pinned growth stayed at the bottom; a 392 px scroll-up stayed below half with no arrow and a further 713 px showed the icon-only arrow with no new content; appending `B1` while scrolled up left the visible nodes and bounds identical; tapping the arrow and sending jumped to the latest. Keyboard: with Gboard open, a tall newest reply showed its end above the composer at Large, new content stayed pinned in the shrunken viewport, scrolled-up content stayed put, and the v1.3 keyboard-resume rule held. DSH launch: Pi session audit (40 read-only bash calls, diagnosis only), launcher traceback root cause, router-state fix deployed and verified, AgentLAN installer validation/rollback, activation guard and launch diagnostic checked with isolated profiles/installer runs. v1.3 regressions: agent update rows, Read ticks, Work details, sandbox display, saved connections, live DSH/Pi read-only. Version 1.4/6. Screenshots and measurements: [docs/verification/](docs/verification/). |
+| Theme on the Android 15 phone (v1.4) | **Passed:** no tokens or palette changed in v1.4; the 19 v1.4 app captures are light mode with page `#FFFFFF`, cards `#F8F9FA`, Body `#202124`, Subtle `#3C4043`, Accent `#1967D2`, Success `#188038` and the user bubble `#E8EAED`; **0 px** of the v1.0 mint/green palette in all 19; the icon-only Jump to latest button measures `#E6EDF7` fill (48 dp circle, 13,198 px in its region) with a `#1967D2` arrow (178 px); the text-size preview card measures `#F8F9FA` with a `#1967D2` label, `#202124` sample and `#3C4043` code/caption; the Rename dialog at Large uses the `#F1F3F4` dialog surface with `#202124` text and `#1967D2` actions. The v1.2/v1.3 measured values remain in [docs/testing.md](docs/testing.md) sections 5.2 and 5.3 and [docs/theme.md](docs/theme.md) sections 7 and 8. Values and mappings: [docs/verification/](docs/verification/) and [docs/theme.md](docs/theme.md) section 9. |
+| Monochrome launcher icon (v1.4: retained unchanged) | **Passed:** the icon assets were not changed in v1.4 (all files identical to the v1.3 tree); the adaptive icon XML in the v1.4 build carries `background`, `foreground` and `<monochrome>` layers, 15 PNG layers in 5 densities, and every non-transparent pixel of all 5 monochrome PNGs is gray (0 non-gray of 47,873 px). The v1.4 release APK's 15 launcher layers render identically to the monochrome/dark assets (0 archived-artwork matches). The v1.0 device checks remain the icon verification. Screenshots: [docs/verification/](docs/verification/). |
+| Signed v1.4 release APK (built from the clean release tree) | **Passed:** `AgentLAN-v1.4.apk` (32,528,090 bytes), SHA-256 `dc7971d2deca47c2aacab99b150a958b804f1673b1242daf90e7bdeb9b5910df`, byte-identical across independent clean builds from the release tree; APK Signature Scheme v2 verified with the release certificate (`CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX`, certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`; same key as v1.3, v1.2, v1.1 and v1.0); `zipalign` passed; `aapt2 dump badging` reports versionCode 6, versionName 1.4, minSdk 29, targetSdk 36 and a non-debuggable build; the same 15 release launcher layers render identically to the monochrome/dark assets. |
+| Clean release tree (fresh copy of the publication allowlist) | **Passed:** 390 files; `node --test` 326/326; `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease` BUILD SUCCESSFUL in 1m 58s (132 tasks), with 601 JVM tests in 49 classes (0 failures), lint 0 errors/27 warnings/2 hints, and the signed release APK above; `SHA256SUMS.txt` verifies every file; file list matches; documentation link/fence, shell/Node syntax and hygiene checks passed. |
+| v1.0, v1.1, v1.2 and v1.3 release artifacts and history | **Preserved:** `AgentLAN-v1.0.apk` (32,001,106 bytes; SHA-256 `85dd418fed4f3c3f84665460d6ad7100d7cbc97fad4486a2e7ec4967b564b92b`), `AgentLAN-v1.1.apk` (32,282,326 bytes; SHA-256 `fac3b5082f53da38c33bbe4d0dffa87ac7a2dff6b78e6f138725a1e7224c50b9`), `AgentLAN-v1.2.apk` (32,364,246 bytes; SHA-256 `27f3b5b26be0ffaa71f276e8eb461333dce6dc284ef80f3063f4ac15d2a722ad`) and `AgentLAN-v1.3.apk` (32,495,322 bytes; SHA-256 `597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`) and their `.sha256` files remain in the private release area and on their GitHub Releases; their source trees, tags and screenshots remain in repository history. The v1.4 release reuses the same signing key so v1.4 installs as an update over v1.3, v1.2, v1.1 or v1.0. |
 
 The release tree was re-checked from fresh copies: `node --test` in the release
-tree passed 313/313, and
+tree passed 326/326, and
 `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease`
-finished with BUILD SUCCESSFUL (574 JVM tests in 48 classes, 0 failures; lint 0
-errors/27 warnings/2 hints; signed release APK 32,495,322 bytes) from one fresh
-copy, with a second independent `:app:assembleRelease` build from another fresh
-copy producing the same release APK SHA-256. The instrumented and device rows
-above are the recorded results from the ASUS testing phone runs; the fresh-copy
-recheck covered the host tests, Android build, JVM tests, lint, release signing
-and launcher-layer checks.
+finished with BUILD SUCCESSFUL (1m 58s, 132 tasks; 601 JVM tests in 49 classes, 0
+failures; lint 0 errors/27 warnings/2 hints; signed release APK 32,528,090
+bytes) from one fresh copy, with a second independent `:app:assembleRelease`
+build from another fresh copy producing the same release APK SHA-256. The
+instrumented and device rows above are the recorded results from the ASUS
+testing phone runs; the fresh-copy recheck covered the host tests, Android
+build, JVM tests, lint, release signing and launcher-layer checks.
 
 Limitations recorded during verification:
 
-- **Daily phone unavailable.** Every v1.3 device check ran on the ASUS Android
+- **Daily phone unavailable.** Every v1.4 device check ran on the ASUS Android
   15 (API 35) testing phone; the daily phone was unavailable. The device serial
   is not recorded.
-- **Fixture-driven cases and read-only live hosts in v1.3.** Sending, new
-  content arriving while the chat is open, live agent updates and the live
-  host-policy change ran against protocol-faithful fixture hosts (an isolated
+- **Fixture-driven cases and read-only live hosts in v1.4.** New content while
+  the chat is open, sends while scrolled up, live agent updates and the
+  text-size checks ran against protocol-faithful fixture hosts (an isolated
   DSH host over the fake `DshServices` seam and an isolated Pi host over the
   stub `pi`) with no real harness and no local or cloud model loaded. Real live
   DSH (3083) and Pi (7691) hosts were connected and real chats opened
-  read-only: live DSH announced `sandboxPolicy` and `agentUpdates`, and its
-  sandbox section, collapsed update rows and read-only expansion rendered on
-  the phone; no prompt was sent to a live session and no model or thinking
-  selection was changed on one. The device-verified artifact is the debug
-  build; the signed release APK is built from the same source and verified by
-  signature, `zipalign`, badging and launcher-layer checks.
-- **Not re-exercised live on v1.3 (covered by automated tests):** streaming
+  read-only; no prompt was sent to a live session and no model was loaded. The
+  device-verified artifact is the debug build; the signed release APK is built
+  from the same source and verified by signature, `zipalign`, badging and
+  launcher-layer checks (it is the release candidate and was not installed on
+  the phone).
+- **DSH launch verification limits.** The supplied Pi session was audited from
+  its transcript (40 read-only bash calls; no edit/write tool; no executed
+  mutation) and its diagnosis matched the launcher traceback. The QA sandbox
+  mounts `~/.dsh` read-only, so the live `dsh --profile web --dump-config`
+  step fails with EROFS; an isolated profile copy was parsed with the real DSH
+  CLI, `--skip-dsh` reported OK live, and the installer end-to-end run used a
+  stub `pnpm` (real pnpm linking and failure/rollback/refusal cases are covered
+  by the DSH test suite). The router-state reproduction used a dummy HTTP
+  router on a free loopback port and simulated PID isolation; the
+  host-visible adoption path is covered by `integration/test_router_state.py`.
+  No live host, router or profile was stopped, restarted, reloaded or edited.
+- **Not re-exercised live on v1.4 (covered by automated tests):** streaming
   token-by-token content and the control during partial streaming
-  (`ChatScrollUiTest` on the device), the dialog and sheet keyboard guards (the
-  JVM policy tests, the earlier manual dialog check and the on-device composer,
-  chat-list search and focus-restored-before-resume cases), and the exact
-  16 dp / 18 dp glyph sizes, which were device-measured by
-  `ChatActionSymbolSizeTest` rather than re-measured manually. The first-run
-  nearby rationale, the notification-shade `Stop AgentLAN` action and tapping
-  a rendered Markdown link were not re-exercised on v1.3 (unchanged from v1.2;
-  automated tests cover them).
-- **Host reload/restart note.** The host-side v1.3 changes (the DSH helper's
-  read-only sandbox policy and subagent/Agent Teams update rows, and the shared
-  toolkit's additive sandbox/agent-update fields) and the v1.2/v1.1 host
-  changes load only after the host code is reloaded or restarted. For DSH run
-  `bash hosts/dsh/scripts/install-into-profile.sh` (links both packages and
-  triggers a live reload); restart `dsh web` once only if the helper does not
-  return, which ends active DSH sessions. For Pi run `hosts/pi/scripts/stop.sh`
-  then `serve.sh` (or the AgentLAN Pi launcher). The old dsh-mobile (DSH Pocket
-  3081/3082) and pi-mobile (pi-rpc-web 7690) servers are separate services and
-  do not serve AgentLAN. A refused connection means nothing is listening at the
-  saved address and port; start or repair the AgentLAN host and tap `Retry`
-  (no PIN re-entry when the saved PIN is still valid). Discovery also needs the
-  phone's Wi-Fi to forward multicast; typed address/PIN and QR do not depend on
-  discovery, and `node hosts/shared/scripts/mdns-diag.mjs --probe` compares the
-  host interfaces and multicast route with the phone.
-- **Observation, not a criterion failure (v1.3):** expanding an update row that
-  sits at the very bottom can extend its body below the viewport, so the
-  transcript then treats the view as not at the bottom; the next new content
-  shows `Jump to latest`, which scrolls to it and keeps the expanded row open.
-  Collapsing the row returns to the pinned state.
-- **System heads-up in one capture.** The `sandbox-dsh-readonly.png` capture
-  shows Android's `Wireless debugging connected` heads-up banner at the top
-  (system UI, not AgentLAN); the app content below it is the Settings sandbox
-  section.
-- **No new performance profiling in v1.3.** v1.3 adds no performance claim and
+  (`ChatScrollUiTest` on the device), the dialog and sheet keyboard guards
+  (JVM policy tests and the earlier manual dialog check), the first-run nearby
+  rationale, the notification-shade `Stop AgentLAN` action and tapping a
+  rendered Markdown link (unchanged from v1.3; automated tests cover them),
+  and exact glyph sizes beyond the device-measured `ChatActionSymbolSizeTest`
+  values.
+- **Host reload/restart note.** The host-side v1.4 changes (the DSH helper
+  activation guard, installer validation/backup/rollback and launch
+  diagnostic) and the v1.3/v1.2/v1.1 host changes load only after the host
+  code is reloaded or restarted. For DSH run
+  `bash hosts/dsh/scripts/install-into-profile.sh` (links both packages,
+  triggers a live reload and validates the profile with DSH's boot-free
+  `--dump-config` before and after; it never restarts DSH); restart `dsh web`
+  once only if the helper does not return, which ends active DSH sessions. For
+  Pi run `hosts/pi/scripts/stop.sh` then `serve.sh` (or the AgentLAN Pi
+  launcher); Pi has no v1.4 host change. The local-ai router-state fix takes
+  effect once the installed `~/.config/local-ai/swift_inference.py` is updated
+  (deployed and verified: `deploy-integration.py verify` reports matching);
+  manual `ss -ltnp 'sport = :8080'` / `fuser -k 8080/tcp` recovery remains the
+  fallback for an incompatible port owner and before deployment. The old
+  dsh-mobile (DSH Pocket 3081/3082) and pi-mobile (pi-rpc-web 7690) servers
+  are separate services and do not serve AgentLAN. A refused connection means
+  nothing is listening at the saved address and port; start or repair the
+  AgentLAN host and tap `Retry` (no PIN re-entry when the saved PIN is still
+  valid). Discovery also needs the phone's Wi-Fi to forward multicast; typed
+  address/PIN and QR do not depend on discovery, and
+  `node hosts/shared/scripts/mdns-diag.mjs --probe` compares the host
+  interfaces and multicast route with the phone.
+- **Scroll, keyboard and text-size limits.** The half-viewport Jump-to-latest
+  threshold is exact when the newest entry is composed or was measured and
+  uses a 56dp estimate for never-composed new rows, so that edge is
+  approximate; the floating 48dp arrow can overlap part of the newest visible
+  row near the bottom. Keyboard lift relies on the platform reporting
+  `WindowInsets.ime`: a floating or hardware keyboard that reports no IME
+  inset leaves the layout in place, and only Gboard was exercised. Whole-app
+  text sizes scale Material typography and text-adjacent chat action glyphs;
+  dp geometry, non-chat icons, 48dp touch targets and the platform font scale
+  are unchanged, and wide Markdown tables scroll horizontally at Large.
+- **Heads-up and capture observations.** Android's `Wireless debugging
+  connected` heads-up banner intercepted two top-bar taps during automation
+  and opened Developer options; heads-up notifications were temporarily
+  disabled for deterministic navigation and restored afterwards. Four captures
+  were retaken without the banner; the final public set has none. One
+  search-resume capture is private because it showed live chat search results.
+  Opening chats changed the app's offline caches; caches were not restored.
+- **No new performance profiling in v1.4.** v1.4 adds no performance claim and
   did not repeat the v1.2 profiling run; the v1.2 stability and latency record
-  remains in [docs/testing.md](docs/testing.md) section 5.2.
+  remains in [docs/testing.md](docs/testing.md) section 5.3.
 - **Camera QR scanning with a physical QR target was not exercised** in v1.0,
-  v1.1, v1.2 or v1.3; the shared decode path is covered by gallery-QR unit and
-  instrumented tests.
+  v1.1, v1.2, v1.3 or v1.4; the shared decode path is covered by gallery-QR
+  unit and instrumented tests.
 - **Wireless debugging serial caveat:** a serial containing `:` makes Gradle's
   `connectedDebugAndroidTest` exit non-zero even when every instrumented test
   passed (AGP 9.4.0 / UTP key mismatch); the raw `adb shell am instrument` run
-  above showed `OK (172 tests)` and is authoritative on such a serial.
+  above showed `OK (200 tests)` and is authoritative on such a serial.
 - **Documented token exceptions:** light Muted `#80868B` is 3.68:1 on white and
   is used only for code line numbers/comments; light `outline` is a non-text
-  boundary. The v1.1/v1.2/v1.3 palette applies to the Android app; host web
-  pairing and desktop pages keep their existing styling. The launcher icon
+  boundary. The v1.1/v1.2/v1.3/v1.4 palette applies to the Android app; host
+  web pairing and desktop pages keep their existing styling. The launcher icon
   keeps its documented `#57c896` / `#0b1a14` colours as an exception.
 
 See [docs/testing.md](docs/testing.md) for commands, coverage maps and the full
@@ -907,16 +1025,16 @@ The complete threat model, controls and residual risks are in
 
 | Document | Contents |
 | --- | --- |
-| [RELEASE-NOTES.md](RELEASE-NOTES.md) | Concise public release notes for the current v1.3 release: assets, checksum, what changed and limitations. |
-| [docs/product-brief.md](docs/product-brief.md) | Settled v1 product decisions, features, non-goals and platform policy, plus the settled v1.1, v1.2 and v1.3 additions (section 20 for v1.3, section 19 for v1.2). |
-| [docs/v1.1-interaction-spec.md](docs/v1.1-interaction-spec.md) | v1.1 source of truth: exact dual-mode palette and neutral surfaces, work-details grouping and settings, symbol-only actions, nearby permission UX, background shutdown, per-model thinking contract and acceptance checklist. |
-| [docs/theme.md](docs/theme.md) | v1.0 dark and light colour token record, with the v1.2 and v1.3 element-to-colour mappings and measurements in sections 7 and 8. |
+| [RELEASE-NOTES.md](RELEASE-NOTES.md) | Concise public release notes for the current v1.4 release: assets, checksum, what changed and notes. |
+| [docs/product-brief.md](docs/product-brief.md) | Settled v1 product decisions, features, non-goals and platform policy, plus the settled v1.1, v1.2, v1.3 and v1.4 additions (section 21 for v1.4, section 20 for v1.3, section 19 for v1.2). |
+| [docs/v1.1-interaction-spec.md](docs/v1.1-interaction-spec.md) | v1.1 source of truth: exact dual-mode palette and neutral surfaces, work-details grouping and settings, symbol-only actions, nearby permission UX, background shutdown, per-model thinking contract and acceptance checklist; v1.4 supersedes its v1.3 Jump to latest pill record. |
+| [docs/theme.md](docs/theme.md) | v1.0 dark and light colour token record, with the v1.2, v1.3 and v1.4 element-to-colour and typography mappings and measurements in sections 7, 8 and 9. |
 | [docs/host-protocol.md](docs/host-protocol.md) | Frozen v1 wire contract: endpoints, auth, commands, data objects, per-model thinking fields, the live `catalog` event, durable turn timing, delivery ticks, the read-only sandbox policy, collapsed `agentUpdate` rows, events, adapter contract and conformance list. |
-| [docs/install.md](docs/install.md) | Reproduction environment, install/run/uninstall for the hosts and app, launcher, first-run nearby permission, pairing, discovery diagnostics and the refused-connection troubleshooting. |
+| [docs/install.md](docs/install.md) | Reproduction environment, install/run/uninstall for the hosts and app, DSH launch diagnostics and recovery, Pi launcher, first-run nearby permission, pairing, discovery diagnostics and the refused-connection troubleshooting. |
 | [docs/adding-harnesses.md](docs/adding-harnesses.md) | How to add a new harness adapter: protocol, capability flags, per-model thinking, catalog refresh, turn timing, delivery ticks, the read-only sandbox policy, collapsed agent/team updates, normalized events, auth/discovery/upload/interaction handling, server options, tests and "not supported yet" behavior. |
 | [docs/security.md](docs/security.md) | Security model, controls, residual risks and operator guidance. |
-| [docs/testing.md](docs/testing.md) | Test policy, commands, coverage map, v1.3 verified results, device limits and artifact hygiene. |
-| [docs/verification/README.md](docs/verification/README.md) | Sanitised v1.3 device screenshots of keyboard resume, chat scrolling and Jump to latest, collapsed and expanded agent/team update rows, read-only sandbox permissions and the unsupported Pi state, plus the v1.3 App info capture and retained monochrome icon checks, with measured values. |
+| [docs/testing.md](docs/testing.md) | Test policy, commands, coverage map, v1.4 verified results, device limits and artifact hygiene. |
+| [docs/verification/README.md](docs/verification/README.md) | Sanitised v1.4 device screenshots of the chat scroll states and icon-only Jump to latest arrow, Small and Large text-size settings and preview, Large Markdown/code/table and dialog layouts, keyboard lift and resume, plus the v1.4 App info capture and retained monochrome icon checks, with measured values. |
 | [docs/README.md](docs/README.md) | Documentation index and suggested reading order. |
 | [hosts/shared/README.md](hosts/shared/README.md), [hosts/dsh/README.md](hosts/dsh/README.md), [hosts/pi/README.md](hosts/pi/README.md) | Component READMEs for the host packages. |
 | [app/README.md](app/README.md), [tools/README.md](tools/README.md), [scripts/README.md](scripts/README.md), [tests/conformance/README.md](tests/conformance/README.md) | Component READMEs for the app, tools, scripts and conformance suite. |

@@ -718,7 +718,7 @@ colour in both modes. The v1.1 token exceptions still apply: light Muted
 and light `outline` is a non-text boundary. The v1.2 palette applies to the
 Android app; host pairing/desktop pages keep their existing colours.
 
-## 8. v1.3 colour changes (current mappings)
+## 8. v1.3 colour changes (v1.3 mappings, kept)
 
 v1.3 adds no tokens, surfaces or palette changes: the v1.1 light/dark tokens
 and the v1.2 mappings remain as recorded above. The agent-update rows, the
@@ -766,3 +766,55 @@ palette applies to the Android app; host pairing/desktop pages keep their
 existing colours. The system keyboard, status bar and notification shade or
 heads-up banner visible in some screenshots are Android UI, not AgentLAN
 colours.
+
+## 9. v1.4 typography and control changes (current mappings)
+
+v1.4 adds no colour tokens, surfaces or palette changes: the v1.1 light/dark
+tokens and the v1.2 and v1.3 mappings remain as recorded above. v1.4 changes
+typography and two controls that map to existing roles; the launcher icon is
+still unchanged from v1.0.
+
+| Element | Light | Dark | Role | Why |
+| --- | --- | --- | --- | --- |
+| Whole-app text size (Small / Normal / Large) | existing palette roles; sizes x1.0 / x1.15 / x1.30 | same | Material 3 `Typography` (all 15 styles: `fontSize`, `lineHeight`, `letterSpacing`) plus `LocalAgentLanTextScale` | Settings > Appearance applies the preset across the app: chat, Markdown and code, lists, settings labels, dialogs, sheets and controls. Small returns the base `Typography` unchanged; the platform font scale still applies on top when sp converts to pixels; dp geometry and 48dp touch targets are unchanged. |
+| Text size radio rows | Accent `#1967D2` selected, `outline` unselected, Body `#202124` label | `#8AB4F8` selected, `outline` unselected, `#E8EAED` label | `primary` / `outline` / `onSurface` + Body | Ordinary Settings `RadioButton` rows (`text-size-small`, `text-size-normal`, `text-size-large`), 48dp-tall rows. |
+| Text size description and preview caption | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | `bodySmall` secondary copy. |
+| Text size preview card | card `#F8F9FA`; label `#1967D2`; chat sample `#202124`; code sample and caption `#3C4043` | card `#121214`; label `#8AB4F8`; chat sample `#E8EAED`; code and caption `#BDC1C6` | `surface` / `primary` / Body / Subtle | `text-size-preview` card with `Preview · <preset>` in `labelSmall` Accent, a `bodyMedium` chat sample, a monospace `bodySmall` code sample and a `bodySmall` caption. |
+| `Jump to latest` button (v1.4) | fill measured `#E6EDF7`; icon `#1967D2` | fill `#121214` + 3dp primary tonal elevation; icon `#8AB4F8` | `surface` + 3dp primary tonal elevation (shadow 3dp) / `primary` | Icon-only 24dp `KeyboardArrowDown` in a 48dp circular button; replaces the v1.3 pill (Body label plus Accent arrow); accessible label `Jump to latest` retained; no visible text. |
+| Chat action glyphs | unchanged | unchanged | Body / Subtle / Accent as before | Glyph sizes follow the text-size preset: 16dp content and 18dp composer at Small, 18.4dp / 20.7dp at Normal, 20.8dp / 23.4dp at Large; the 48dp touch targets, labels and placement stay. |
+| Dialog and sheet text at Large | dialog surface `#F1F3F4` (`surfaceContainerHigh`), Body `#202124`, Accent `#1967D2` | `#1A1A1D`, `#E8EAED`, `#8AB4F8` | `surfaceContainerHigh` / Body / Accent | `AlertDialog` and `ModalBottomSheet` inherit the `MaterialTheme` typography even though they use their own window density; text scales 1.30x and actions remain clickable. |
+| Top-bar, tick, chevron and other non-chat icons | unchanged | unchanged | as before | Only chat action glyphs follow the text-size preset; navigation, delivery ticks, Work details chevrons and the camera close icon keep their sizes. |
+
+Measured on the public v1.4 screenshots
+([verification/README.md](verification/README.md)), pixel by pixel:
+
+| Sample | Light (the v1.4 app captures are light mode) |
+| --- | --- |
+| Old v1.0 mint/green palette (`#C8E3CE`, `#0B5D3B`, `#234F3B`, `#B7D4C1`, `#0B100D`, `#141C17`, `#DCF2E2`, `#0E1F14`, `#00210F`, `#57C896`) | **0 px** in all 19 v1.4 app screenshots; the launcher icon and the retained icon screenshots keep the documented icon colours. The App info capture is Android system UI, not the app palette. |
+| `chat-open-bottom.png` | Page `#FFFFFF` 2,068,543 px; user bubble `#E8EAED` 195,005 px; Body `#202124` 27,764 px; Subtle `#3C4043` 20,648 px; Success `#188038` 2,455 px (Connected label, Read tick and the two `Completed` agent-update statuses); chips `#F1F3F4` 47,842 px. |
+| `jump-to-latest-arrow.png` | Button region `[474,1881][606,2013]` (132 x 132 px = 48dp): fill `#E6EDF7` 13,198 px (`surface` `#F8F9FA` with the 3dp primary tonal elevation), arrow icon `#1967D2` 178 px. Page `#FFFFFF` 1,818,223 px; Body `#202124` 37,823 px; Subtle `#3C4043` 9,075 px; user bubble `#E8EAED` 430,833 px; chips `#F1F3F4` 47,842 px. |
+| `settings-text-size-small.png` | Page `#FFFFFF` 2,147,184 px; cards `#F8F9FA` 330,320 px; Accent `#1967D2` 6,828 px (Appearance and Chat display headings, selected radio, preview label); Body `#202124` 16,943 px; Subtle `#3C4043` 16,693 px; Muted `#80868B` 2,768 px. In the preview card region `[56,1500][1048,1900]`: `#F8F9FA` 330,000 px, `#1967D2` 963 px, `#202124` 1,657 px, `#3C4043` 5,532 px. |
+| `settings-text-size-large.png` | Page `#FFFFFF` 2,083,641 px; cards `#F8F9FA` 390,924 px; Accent `#1967D2` 10,211 px; Body `#202124` 25,169 px; Subtle `#3C4043` 25,666 px; Muted `#80868B` 2,768 px. The same text set at 1.30x occupies more pixels and wraps its description and caption; nothing is clipped. |
+| `chat-large-bottom.png` | Page `#FFFFFF` 2,061,583 px; Body `#202124` 138,781 px (Large chat text); Subtle `#3C4043` 12,244 px; Success `#188038` 1,441 px; chips `#F1F3F4` 68,075 px. |
+| `keyboard-lift-large.png` | Page `#FFFFFF` 1,162,269 px; Body `#202124` 62,368 px; Subtle `#3C4043` 12,265 px; Success `#188038` 1,441 px; chips `#F1F3F4` 68,075 px. The dark keyboard area is Android UI, not AgentLAN. |
+| `dialog-large.png` | Dialog surface `#F1F3F4` 559,914 px (`surfaceContainerHigh`); title and field Body `#202124` 9,648 px; Accent `#1967D2` 3,610 px (Cancel and Rename); the dimmed chat list behind is Android's dialog scrim over the fixture page. Text renders at 1.30x. |
+| `appinfo-version.png` | Android App info, not the app palette: `Version 1.4` / `dev.agentlan.mobile`. |
+
+Contrast for the v1.4 mappings follows the WCAG 2.x ratios recorded in
+[v1.1-interaction-spec.md](v1.1-interaction-spec.md) section 2: Body on page
+16.10:1 light / 17.42:1 dark; Accent on page 5.37:1 / 9.96:1; Success on page
+5.02:1 / 10.72:1; Error on page 5.80:1 / 8.79:1; Subtle on page 10.47:1 /
+11.61:1. The v1.4 additions reuse those roles, so `ThemeTest` (14 tests) still
+checks the v1.1 roles and the v1.2 assistant-prose/tick roles; `TextSizeTest`
+(6 JVM tests) checks the preset labels, wire values and scales, the Small
+fallback, that Small leaves the v1.3 typography exactly unchanged, and that
+Normal and Large scale fontSize, lineHeight and letterSpacing of all 15
+Material styles; the on-device `TextSizeUiTest` (9 tests) covers rendered
+scaling, the live preview/apply, dialog scaling and clickability, Markdown
+table/code layout, picker sheets, Large settings layouts, composer chips and
+Large chat rendering. The v1.1 token exceptions still apply: light Muted
+`#80868B` is 3.68:1 on white and is used only for code line numbers/comments,
+and light `outline` is a non-text boundary. The v1.1/v1.2/v1.3/v1.4 palette
+applies to the Android app; host pairing/desktop pages keep their existing
+colours. The system keyboard, status bar and notification shade or heads-up
+banner visible in some screenshots are Android UI, not AgentLAN colours.

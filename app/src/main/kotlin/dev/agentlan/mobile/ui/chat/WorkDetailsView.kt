@@ -41,6 +41,7 @@ import dev.agentlan.mobile.R
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import dev.agentlan.mobile.ui.theme.LocalAgentLanTextScale
 
 /**
  * DSH-style Work details rendering (spec 3.5, host-protocol section 8.7): one
@@ -366,6 +367,7 @@ private fun ToolSectionLabel(text: String, color: androidx.compose.ui.graphics.C
 /** Symbol-only Copy action shared by message rows, code blocks and work-detail member rows. */
 @Composable
 internal fun CopyIconButton(description: String, tag: String, onClick: () -> Unit) {
+    val contentGlyph = ChatActionSizing.scaled(ChatActionSizing.ContentGlyph, LocalAgentLanTextScale.current)
     IconButton(
         onClick = onClick,
         colors = IconButtonDefaults.iconButtonColors(
@@ -378,7 +380,7 @@ internal fun CopyIconButton(description: String, tag: String, onClick: () -> Uni
             painter = painterResource(R.drawable.ic_copy),
             contentDescription = description,
             modifier = Modifier
-                .size(ChatActionSizing.ContentGlyph)
+                .size(contentGlyph)
                 .testTag("$tag-glyph"),
         )
     }

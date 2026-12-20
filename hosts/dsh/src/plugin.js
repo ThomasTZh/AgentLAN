@@ -126,7 +126,18 @@ export function startDshPlugin(ctx, rawConfig = {}) {
  * (`apply` must not return the host-state promise).
  */
 export function apply(ctx, rawConfig = {}) {
-  const ready = startDshPlugin(ctx, rawConfig);
-  // Startup failures are logged inside startDshPlugin; keep the rejection observed.
-  ready.catch(() => {});
+  try {
+    const ready = startDshPlugin(ctx, rawConfig);
+    // Startup failures are logged inside startDshPlugin; keep the rejection observed.
+    ready.catch(() => {});
+  } catch (error) {
+    // Even a synchronous configuration error (for example an invalid port in
+    // the plugin row) must not escape into DSH's plugin activation and prevent
+    // DSH from starting. Report it the same way as an asynchronous start error.
+    try {
+      console.error(`agentlan-dsh: host failed to start: ${error?.message ?? String(error)}`);
+    } catch {
+      // ignore console failures
+    }
+  }
 }

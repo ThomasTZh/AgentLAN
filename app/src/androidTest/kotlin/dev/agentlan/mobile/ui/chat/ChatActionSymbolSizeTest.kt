@@ -10,8 +10,11 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.agentlan.mobile.data.TextSizePreset
+import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.ui.theme.AgentLanTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -19,9 +22,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Rendered-size checks for the v1.3 chat action symbols. Copy, Edit, Retry and
- * Copy code/member actions draw a 16dp glyph; the composer's attachment, Send,
- * Stop and remove glyphs draw an 18dp glyph. Every action keeps its 48dp
+ * Rendered-size checks for the v1.3 chat action symbols and v1.4 text-size
+ * scaling. Copy, Edit, Retry and Copy code/member actions draw a 16dp glyph at
+ * Small; the composer's attachment, Send, Stop and remove glyphs draw an 18dp
+ * glyph at Small. At Normal and Large the drawn glyphs scale with the selected
+ * preset so they stay matched to the scaled text. Every action keeps its 48dp
  * IconButton touch target, exact content description and non-overlapping
  * placement, and each glyph stays centered inside its button without clipping.
  */
@@ -199,5 +204,39 @@ class ChatActionSymbolSizeTest {
         rule.onNodeWithTag("retry-a1").assertContentDescriptionEquals("Retry response")
         assertGlyphSize("edit-u1", "edit-u1-glyph", ChatActionSizing.ContentGlyph)
         assertGlyphSize("retry-a1", "retry-a1-glyph", ChatActionSizing.ContentGlyph)
+    }
+
+    @Test
+    fun largeTextPresetScalesGlyphsWithTextAndKeepsLabelsAndTouchTargets() {
+        val contentGlyph = ChatActionSizing.scaled(ChatActionSizing.ContentGlyph, TextSizePreset.LARGE.scale)
+        val composerGlyph = ChatActionSizing.scaled(ChatActionSizing.ComposerGlyph, TextSizePreset.LARGE.scale)
+        rule.setContent {
+            AgentLanTheme(themeMode = ThemeMode.LIGHT, textSize = TextSizePreset.LARGE) {
+                ChatContent(
+                    state = ChatFixtures.state(
+                        items = listOf(
+                            ChatFixtures.user(id = "u1", text = "Hello there"),
+                            ChatFixtures.assistant(id = "a1", text = "Reply"),
+                            ChatFixtures.notice(id = "n1", text = "Notice text"),
+                        ),
+                    ),
+                    actions = ChatActions(),
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        // Drawn glyphs follow the scaled text while the 48dp targets stay put.
+        assertGlyphSize("copy-u1", "copy-u1-glyph", contentGlyph)
+        assertGlyphSize("edit-u1", "edit-u1-glyph", contentGlyph)
+        assertGlyphSize("copy-a1", "copy-a1-glyph", contentGlyph)
+        assertGlyphSize("retry-a1", "retry-a1-glyph", contentGlyph)
+        assertGlyphSize("copy-n1", "copy-n1-glyph", contentGlyph)
+        assertGlyphSize("send-button", "send-button-glyph", composerGlyph)
+        rule.onNodeWithTag("copy-u1").assertContentDescriptionEquals("Copy message")
+        rule.onNodeWithTag("edit-u1").assertContentDescriptionEquals("Edit message")
+        rule.onNodeWithTag("copy-a1").assertContentDescriptionEquals("Copy response")
+        rule.onNodeWithTag("retry-a1").assertContentDescriptionEquals("Retry response")
+        rule.onNodeWithTag("send-button").assertContentDescriptionEquals("Send")
     }
 }

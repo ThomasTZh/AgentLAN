@@ -183,3 +183,22 @@ test('plugin disables capabilities whose optional DSH services are missing', asy
   const listed = await client.request('sessions.list', {});
   assert.equal(listed.sessions.length, 2);
 });
+
+test('helper configuration errors are reported and never escape plugin activation', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const messages = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    messages.push(args.map((value) => String(value)).join(' '));
+  };
+  try {
+    assert.doesNotThrow(() => apply(fixture.ctx, { ...pluginConfig(fixture), port: 'not-a-port' }));
+  } finally {
+    console.error = originalError;
+  }
+  assert.ok(
+    messages.some((line) => line.includes('agentlan-dsh: host failed to start:') && line.includes('port')),
+    `expected a reported start failure, got: ${messages.join(' | ')}`,
+  );
+});

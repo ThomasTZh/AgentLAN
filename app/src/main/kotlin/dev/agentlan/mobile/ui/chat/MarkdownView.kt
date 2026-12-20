@@ -53,6 +53,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
+import dev.agentlan.mobile.ui.theme.LocalAgentLanTextScale
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
 
 /**
@@ -66,8 +67,10 @@ import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
  * [MarkdownTableLayout] and scroll horizontally when wider than the viewport,
  * so long cells stay readable on a phone. Fenced code stays syntax-highlighted
  * on `codeBackground` with a 1dp `outlineVariant` border, a Muted line-number
- * gutter for blocks of two or more lines, and its own Copy action. All prose is
- * inside a [SelectionContainer], so long-press uses Android's native text
+ * gutter for blocks of two or more lines, and its own Copy action. From v1.4
+ * the table width plan and the line-number gutter scale with the whole-app
+ * text-size preset so cells and line numbers stay readable at Large. All prose
+ * is inside a [SelectionContainer], so long-press uses Android's native text
  * selection instead of any custom context menu.
  */
 @Composable
@@ -357,12 +360,13 @@ private fun TableView(
     val headerBackground = MaterialTheme.colorScheme.surfaceVariant
     val evenRowBackground = MaterialTheme.colorScheme.background
     val oddRowBackground = MaterialTheme.colorScheme.surface
+    val textScale = LocalAgentLanTextScale.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         // An unbounded width (for example a table measured inside a scrollable
         // row) falls back to the columns' natural widths instead of infinite dp.
         val viewportWidthDp = if (constraints.hasBoundedWidth) maxWidth.value else 0f
-        val widths = remember(maxCellChars, viewportWidthDp) {
-            MarkdownTableLayout.columnWidths(columnCount, maxCellChars, viewportWidthDp)
+        val widths = remember(maxCellChars, viewportWidthDp, textScale) {
+            MarkdownTableLayout.columnWidths(columnCount, maxCellChars, viewportWidthDp, textScale)
         }
         val tableWidthDp = remember(widths) { MarkdownTableLayout.totalWidth(widths) }
         val scrollState = rememberScrollState()
@@ -497,6 +501,7 @@ private fun CodeBlockView(
 ) {
     val extra = LocalAgentLanExtraColors.current
     val subtle = MaterialTheme.colorScheme.onSurfaceVariant
+    val textScale = LocalAgentLanTextScale.current
     val highlighted = remember(block.code, block.language, palette) {
         CodeHighlighter.highlight(block.code, block.language, palette)
     }
@@ -543,7 +548,7 @@ private fun CodeBlockView(
                         color = extra.muted,
                         textAlign = TextAlign.End,
                         modifier = Modifier
-                            .width((digits * 8 + 4).dp)
+                            .width((digits * 8 + 4).dp * textScale)
                             .testTag("code-gutter"),
                     )
                     Spacer(Modifier.width(12.dp))

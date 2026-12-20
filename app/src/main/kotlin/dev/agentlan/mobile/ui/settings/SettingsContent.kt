@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
 import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
+import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.Protocol
@@ -71,11 +73,12 @@ import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 private enum class SettingsPicker { WORK_DETAILS, COLLAPSE_TIMING }
 
 /**
- * Pure settings screen: theme override, Chat display (Work details and When to
- * Collapse Work Details rows with DSH option pickers), notification permission
- * state with a clear explanation path, Nearby devices permission
- * status/actions, per-connection alert toggles, the read-only sandbox policy of
- * the active host, the Background section (alert status and Stop AgentLAN),
+ * Pure settings screen: theme override, whole-app text size (Small, Normal,
+ * Large radio rows with a live preview card), Chat display (Work details and
+ * When to Collapse Work Details rows with DSH option pickers), notification
+ * permission state with a clear explanation path, Nearby devices permission
+ * status/actions, per-connection alert toggles, the read-only sandbox policy
+ * of the active host, the Background section (alert status and Stop AgentLAN),
  * battery-optimization shortcut when needed and a neutral privacy footer. No
  * Android APIs are used here so states and callbacks are covered by Compose UI
  * tests.
@@ -155,6 +158,42 @@ fun SettingsContent(
                     Text(label, style = MaterialTheme.typography.bodyLarge)
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Text size",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("text-size-heading"),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "Choose how large text appears across AgentLAN. Small is the current default.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            TextSizePreset.entries.forEach { preset ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { actions.onTextSizeChange(preset) }
+                        .testTag("text-size-${preset.wire}")
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = state.textSize == preset,
+                        onClick = { actions.onTextSizeChange(preset) },
+                        colors = RadioButtonDefaults.colors(
+                            unselectedColor = MaterialTheme.colorScheme.outline,
+                        ),
+                    )
+                    Text(preset.label, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            TextSizePreview(state.textSize)
 
             SectionHeader("Chat display")
             SettingsPickerRow(
@@ -460,6 +499,53 @@ private fun SettingsPickerRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Live preview of the selected whole-app text size. It is composed inside the
+ * same AgentLanTheme as the rest of Settings, so selecting a preset re-sizes
+ * this card together with the app: a chat-style body line, a code sample and
+ * a caption covering lists, labels, dialogs and controls.
+ */
+@Composable
+private fun TextSizePreview(selected: TextSizePreset) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("text-size-preview"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "Preview · ${selected.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("text-size-preview-label"),
+            )
+            Text(
+                "Chat text sample",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag("text-size-preview-body"),
+            )
+            Text(
+                "val textSize = \"${selected.label}\"",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.testTag("text-size-preview-code"),
+            )
+            Text(
+                "Messages, lists, settings labels, dialogs and controls scale together.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("text-size-preview-caption"),
+            )
         }
     }
 }

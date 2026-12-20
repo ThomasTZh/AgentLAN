@@ -176,6 +176,13 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'src/sandbox.js',
     'No queue or steer',
     'DSH keeps its web UI',
+    'dsh-launch-diag.mjs',
+    'cordis.patch.yml.bak-agentlan-<timestamp>',
+    'AGENTLAN_DSH_BIN',
+    'AGENTLAN_SKIP_DSH_VALIDATE',
+    'Port 8080 is occupied by an unmanaged server',
+    'fuser -k 8080/tcp',
+    '01a293f5-33e7-7113-bc95-0bc8f4afc0b6',
     'Confirmed',
   ];
   // Capability rows in the README table.

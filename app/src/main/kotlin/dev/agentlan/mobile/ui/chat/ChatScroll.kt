@@ -1,43 +1,24 @@
 package dev.agentlan.mobile.ui.chat
 
-import dev.agentlan.mobile.proto.TranscriptItem
-
 /**
  * Pure scroll rules for the chat transcript. The Compose wiring lives in
- * [ChatContent]; these helpers keep "what counts as new content" and when the
- * Jump to latest control is visible unit-testable.
+ * [ChatContent]; these helpers keep at-bottom detection, the scrolled-up
+ * distance that reveals the Jump to latest arrow, and the bottom-pinning
+ * state unit-testable.
  */
 object ChatScrollPolicy {
     /**
-     * Identifies the newest transcript content. Appending a message or updating
-     * the latest item (streaming text, status, tool output, attachments) changes
-     * the marker; changes to older items do not count as new content below the
-     * reader. Saved in the transcript so an unseen-update indicator survives a
-     * screen recreation.
+     * The Jump to latest arrow becomes visible once the reader has scrolled up
+     * by at least half of the visible chat viewport height. It depends only on
+     * the reader's position, never on whether new content has arrived.
      */
-    fun contentMarker(items: List<TranscriptItem>): String {
-        val newest = items.lastOrNull() ?: return "empty"
-        return buildString {
-            append(newest.id)
-            append('|').append(newest.role)
-            append('|').append(newest.kind)
-            append('|').append(newest.createdAt)
-            append('|').append(newest.updatedAt)
-            append('|').append(newest.status.orEmpty())
-            append('|').append(newest.text.length)
-            append('|').append(newest.text.hashCode())
-            append('|').append(newest.tool?.status.orEmpty())
-            append('|').append(newest.tool?.output?.length ?: 0)
-            append('|').append(newest.tool?.output?.hashCode() ?: 0)
-            append('|').append(newest.attachments.joinToString(",") { "${it.id}:${it.name}:${it.size}" })
-        }
-    }
+    const val JUMP_TO_LATEST_VIEWPORT_FRACTION = 2
 
     /**
      * True when the reader is at the bottom of the transcript. The list cannot
-     * scroll forward at the true end, and the newest entry is also treated as
-     * at the bottom once its end is fully visible, so stopping just inside the
-     * 8dp bottom content padding still counts as being at the bottom.
+     * scroll forward at the true bottom, and the newest entry is also treated
+     * as at the bottom once its end is fully visible, so stopping just inside
+     * the 8dp bottom content padding still counts as being at the bottom.
      */
     fun isAtBottom(
         canScrollForward: Boolean,
@@ -53,21 +34,88 @@ object ChatScrollPolicy {
     }
 
     /**
-     * The transcript follows new content only when the reader was already at
-     * the bottom before the change; a reader who scrolled up keeps the viewed
-     * content exactly where it is.
+     * Distance in pixels the reader has scrolled up from the true bottom.
+     *
+     * When the newest entry is composed, its end offset relative to the
+     * viewport end is the exact distance. When it is off screen, the distance
+     * is the visible overshoot of the last visible entry plus the heights of
+     * every entry below it and the spacing between them. Entries that have not
+     * been measured yet (new content that arrived while scrolled up) fall back
+     * to [estimatedEntryHeightPx], which keeps the half-viewport threshold
+     * "roughly half" even when the newest entry is not composed.
      */
-    fun shouldFollowLatest(atBottomBeforeChange: Boolean): Boolean = atBottomBeforeChange
+    fun distanceFromBottomPx(
+        totalItems: Int,
+        lastVisibleIndex: Int?,
+        lastVisibleEnd: Int?,
+        viewportEnd: Int,
+        estimatedEntryHeightPx: Int = 0,
+        itemSpacingPx: Int = 0,
+        stopAtDistancePx: Int = Int.MAX_VALUE,
+        hiddenEntryHeightAt: (index: Int) -> Int? = { null },
+    ): Int {
+        if (totalItems <= 0 || lastVisibleIndex == null || lastVisibleEnd == null) return 0
+        var distance = (lastVisibleEnd - viewportEnd).coerceAtLeast(0).toLong()
+        if (lastVisibleIndex >= totalItems - 1) return distance.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val spacing = itemSpacingPx.coerceAtLeast(0).toLong()
+        for (index in (lastVisibleIndex + 1) until totalItems) {
+            val height = (hiddenEntryHeightAt(index) ?: estimatedEntryHeightPx).coerceAtLeast(0).toLong()
+            distance += height + spacing
+            if (distance >= stopAtDistancePx) break
+        }
+        return distance.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 
     /**
-     * The control is shown only while the reader is scrolled away from the
-     * bottom and newer content has arrived since the bottom was last seen. It
-     * is always hidden when the latest content is at the bottom.
+     * The icon-only Jump to latest arrow is shown only for a reader who is not
+     * pinned to the bottom and has scrolled up by at least roughly half of the
+     * visible viewport height. At or near the bottom, while the pinned view is
+     * catching up with new content, and for an empty transcript it stays
+     * hidden. New content never changes the result on its own.
      */
     fun showJumpToLatest(
         hasItems: Boolean,
+        pinnedToBottom: Boolean,
         atBottom: Boolean,
-        contentMarker: String,
-        lastSeenMarker: String,
-    ): Boolean = hasItems && !atBottom && contentMarker != lastSeenMarker
+        distanceFromBottomPx: Int,
+        viewportHeightPx: Int,
+    ): Boolean {
+        if (!hasItems || pinnedToBottom || atBottom || viewportHeightPx <= 0) return false
+        return distanceFromBottomPx.toLong() * JUMP_TO_LATEST_VIEWPORT_FRACTION >= viewportHeightPx.toLong()
+    }
+
+    /**
+     * New bottom-pinning state after a layout or scroll change:
+     * - an active scroll started by the reader unpins immediately, even before
+     *   the at-bottom check settles; once the scroll stops at the bottom the
+     *   view pins again;
+     * - reaching the bottom pins the view to new content;
+     * - a reader scroll that settled above the bottom unpins;
+     * - content growth while scrolled up is not a reader scroll, so a pinned
+     *   view keeps following the latest lines while an unpinned reader keeps
+     *   their exact position.
+     */
+    fun pinnedAfterChange(
+        pinned: Boolean,
+        atBottom: Boolean,
+        readerScrolling: Boolean,
+        settledAwayFromBottom: Boolean = false,
+    ): Boolean = when {
+        readerScrolling -> false
+        atBottom -> true
+        settledAwayFromBottom -> false
+        else -> pinned
+    }
+
+    /**
+     * True when a pinned view needs a programmatic scroll to catch up with
+     * growth that happened away from the bottom (new lines from any source,
+     * changed row heights, IME or viewport changes). A reader who scrolled up
+     * is never moved.
+     */
+    fun shouldPinToBottom(
+        pinned: Boolean,
+        atBottom: Boolean,
+        scrolling: Boolean,
+    ): Boolean = pinned && !atBottom && !scrolling
 }

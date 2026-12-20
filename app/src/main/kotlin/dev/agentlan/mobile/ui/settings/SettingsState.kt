@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.settings
 import dev.agentlan.mobile.alerts.AlertSettings
 import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.SavedConnection
+import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
@@ -11,6 +12,8 @@ import dev.agentlan.mobile.ui.sandbox.SandboxPolicyUi
 /** Everything the settings screen renders; produced by [SettingsScreen]. */
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Device-local whole-app text-size preset (default Small, the current size). */
+    val textSize: TextSizePreset = TextSizePreset.SMALL,
     /** Device-local Work details mode (default Detailed). */
     val workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** Device-local When to Collapse Work Details timing (default On completion). */
@@ -33,6 +36,8 @@ data class SettingsUiState(
 data class SettingsActions(
     val onBack: () -> Unit = {},
     val onThemeChange: (ThemeMode) -> Unit = {},
+    /** Save and apply the selected whole-app text-size preset immediately. */
+    val onTextSizeChange: (TextSizePreset) -> Unit = {},
     /** Save the selected Work details mode immediately. */
     val onWorkDetailsChange: (WorkDetailsMode) -> Unit = {},
     /** Save the selected When to Collapse Work Details timing immediately. */
