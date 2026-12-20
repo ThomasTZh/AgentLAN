@@ -2,6 +2,7 @@ package dev.agentlan.mobile
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,26 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) routeDeepLink(intent)
         enableEdgeToEdge()
         setContent { AgentLanRoot() }
+    }
+
+    /**
+     * The window regaining focus (returning from another app, closing a system
+     * overlay or dismissing a dialog window) must not reopen the keyboard on a
+     * text field that still had focus. Release the focused editor and hide the
+     * IME here as the system-level guard next to the manifest's
+     * `stateAlwaysHidden` and the Compose focus guard. Nothing is cleared from
+     * the text itself: the chat draft and edit target stay in the controller,
+     * and the next tap on the composer focuses it and opens the keyboard.
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        runCatching { window.decorView.findFocus()?.clearFocus() }
+        runCatching {
+            window.decorView.windowToken?.let { token ->
+                getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+            }
+        }
     }
 
     /**

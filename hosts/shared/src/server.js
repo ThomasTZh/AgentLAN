@@ -40,6 +40,7 @@ import {
   isAlertEvent,
   normalizeAttachment,
   normalizeCatalogUpdate,
+  normalizeSandboxPolicy,
   normalizeSessionSummary,
   normalizeThinkingOption,
   normalizeModelOption,
@@ -183,6 +184,7 @@ export class HostServer {
    * @param {object} [options.capabilities] capability flags
    * @param {object[]} [options.models] model catalog for hello
    * @param {object[]} [options.thinking] thinking level catalog for hello
+   * @param {object} [options.sandbox] host SandboxPolicy for hello (only when `capabilities.sandboxPolicy` is true)
    * @param {object} options.adapter harness adapter (command handlers and optional hooks)
    * @param {object|false} [options.mdns] mDNS options, false to disable
    * @param {object} [options.logger] custom logger
@@ -201,6 +203,11 @@ export class HostServer {
     this.name = typeof options.name === 'string' && options.name.trim().length > 0 ? options.name.trim() : os.hostname();
     this.version = typeof options.version === 'string' && options.version.length > 0 ? options.version : '0.1.0';
     this.capabilities = normalizeCapabilities(options.capabilities);
+    // The sandbox policy is sent only when the host advertises the capability.
+    this.sandbox =
+      this.capabilities.sandboxPolicy && options.sandbox !== undefined && options.sandbox !== null
+        ? normalizeSandboxPolicy(options.sandbox)
+        : undefined;
     if (!isPlainObject(options.adapter)) throw new TypeError('adapter must be an object with command handlers');
     this.adapter = options.adapter;
     if (!options.pinFile && options.pin === undefined) throw new TypeError('HostServer needs pinFile or pin');
@@ -243,6 +250,7 @@ export class HostServer {
       thinking: this.thinking,
       defaultModel: this.defaultModel,
       defaultThinking: this.defaultThinking,
+      sandbox: this.sandbox,
       now: this.now(),
     });
 
@@ -522,6 +530,7 @@ export class HostServer {
       thinking: this.thinking,
       defaultModel: this.defaultModel,
       defaultThinking: this.defaultThinking,
+      sandbox: this.sandbox,
       now: this.now(),
     });
   }
@@ -573,6 +582,7 @@ export class HostServer {
       defaultModel: this.defaultModel,
       defaultThinking: this.defaultThinking,
       capabilities: this.capabilities,
+      sandbox: this.sandbox,
     };
     const next = normalizeCatalogUpdate(raw, previous);
     const changed = JSON.stringify(previous) !== JSON.stringify(next);
@@ -581,6 +591,7 @@ export class HostServer {
     this.defaultModel = next.defaultModel;
     this.defaultThinking = next.defaultThinking;
     this.capabilities = next.capabilities;
+    this.sandbox = next.sandbox;
     if (!changed || !broadcast) return { changed, payload: null };
     const payload = {
       type: 'catalog',
@@ -589,6 +600,7 @@ export class HostServer {
       ...(this.defaultModel ? { defaultModel: this.defaultModel } : {}),
       ...(this.defaultThinking ? { defaultThinking: this.defaultThinking } : {}),
       capabilities: this.capabilities,
+      ...(this.sandbox ? { sandbox: this.sandbox } : {}),
     };
     for (const connection of [...this.connections]) {
       if (!connection.closed && connection.helloPending !== true) connection.ws.sendJson(payload);

@@ -27,6 +27,7 @@ object UiFixtures {
         alerts = true,
         deliveryTicks = false,
         liveFollow = true,
+        agentUpdates = true,
     )
 
     /** Pi-like host: no pin/archive, delivery ticks on. */
@@ -36,6 +37,7 @@ object UiFixtures {
         editMessage = false,
         retryMessage = false,
         deliveryTicks = true,
+        agentUpdates = false,
     )
 
     fun session(

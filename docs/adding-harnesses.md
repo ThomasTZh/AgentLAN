@@ -41,7 +41,7 @@ desktop page ┘                                         │
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
 and you do not add commands or event types: v1 has a fixed set of 16 commands,
-8 error codes, 18 capability keys and 8 event types.
+8 error codes, 20 capability keys and 9 event types.
 
 Adding a harness has two parts:
 
@@ -211,7 +211,7 @@ flags before validating parameters, so a disabled feature always fails with
 request is also malformed.
 
 Capabilities are normalised to the complete set below. Missing keys become
-`false`; unknown keys are ignored. `/info` and `hello` always contain all 18
+`false`; unknown keys are ignored. `/info` and `hello` always contain all 20
 keys.
 
 | Capability | Meaning | Implement when | v1 harnesses |
@@ -234,6 +234,8 @@ keys.
 | `alerts` | `alerts.watch` works | Your `alertsSnapshot` hook and `getSessionSummary` are ready | DSH, Pi: `true` |
 | `deliveryTicks` | `delivery` events with `sent` / `read` phases | Your harness can report prefill/generation boundaries, or approximate them (cloud) | Pi: `true` (local exact), DSH: `true` (cloud approximation) |
 | `liveFollow` | Opened sessions receive live events | You publish live events for opened sessions | DSH, Pi: `true` |
+| `sandboxPolicy` | Host reports its current read-only sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`) | You can read your harness's current execution/file/approval policy and map it to `SandboxPolicy` (section 4); never invent a policy | DSH: `true`; Pi: `false` (no sandbox/permission layer) |
+| `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `notice` transcript items with an `agentUpdate` payload (host-protocol section 8.9) | You can read your harness's durable main-session records for subagent settlements, agent/team messages or team creation cards and normalize them with `normalizeTranscriptItem` | DSH: `true`; Pi: `false` (no subagent/agent-team runtime) |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
 the actions a client offers are exactly those its host advertises through
@@ -292,6 +294,8 @@ shared capability table:
 | `alerts` | `alert subscriptions` |
 | `deliveryTicks` | `delivery ticks` |
 | `liveFollow` | `live session following` |
+| `sandboxPolicy` | `sandbox policy` |
+| `agentUpdates` | `agent updates` |
 
 Examples:
 
@@ -332,8 +336,9 @@ documented defaults and throw `TypeError` for malformed adapter data. A
 
 | Object | Normalizer | Required fields | Defaults and notes |
 | --- | --- | --- | --- |
-| `SessionSummary` | `normalizeSessionSummary` | `id`, `createdAt` | `title` defaults to `Untitled` if it is not a string (an empty string is kept), `workspaceId`/`workspaceName` become `null` when absent, `updatedAt` defaults to `createdAt`, booleans default `false`, `pendingInteractions` defaults `0`. Optional: `preview`, `model`, `thinking`. |
-| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `turn` (`{ startedAt, endedAt?, status }` on user items), `editOf`, `retryOf`, `meta`. |
+| `SessionSummary` | `normalizeSessionSummary` | `id`, `createdAt` | `title` defaults to `Untitled` if it is not a string (an empty string is kept), `workspaceId`/`workspaceName` become `null` when absent, `updatedAt` defaults to `createdAt`, booleans default `false`, `pendingInteractions` defaults `0`. Optional: `preview`, `model`, `thinking`, `sandbox` (v1.3 effective `SandboxPolicy`). |
+| `SandboxPolicy` | `normalizeSandboxPolicy` | `mode` | Optional `modeLabel`, `workspaceRoot`, `approval`, `approvalLabel`, `preset`, `presetLabel`, and host-level `presets` (`[{ id, label, description? }]`, never per session); `editable` defaults `false` and no v1.3 host sets it `true`. Sent as `hello.sandbox`/`catalog.sandbox` (host default for new sessions) and `SessionSummary.sandbox` (session effective) only when `sandboxPolicy: true`; `/info` never carries it. |
+| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `turn` (`{ startedAt, endedAt?, status }` on user items), `editOf`, `retryOf`, `meta`, and (v1.3) `agentUpdate` (the structured payload on a `notice` row). |
 | `Workspace` | `workspaceFromPath` / `normalizeWorkspace` | `path` (or `id`) | `id` equals the absolute folder path, `name` is the folder name, `known` marks a host-curated recent workspace, `exists` optional. |
 | `Attachment` | `normalizeAttachment` | `id`, `name`, `size` | `mime` defaults to `application/octet-stream`, `kind` is `image` or `file`. Optional `sha256`, `workspacePath`. |
 | `Interaction` | `normalizeInteraction` | `id`, `kind`, `createdAt` | `status` defaults to `pending`; `confirm` gets `yes`/`no` options when omitted; `choice` needs at least two options; `questions` needs at least one question; `resolution` is present once settled. |
@@ -357,7 +362,30 @@ model's `defaultThinking` if valid, else its first level, else no thinking;
 the returned session summary must already carry the normalized pair. Each
 thinking level needs `id` and `label`.
 `normalizeCatalogUpdate` applies the same model/thinking normalizers to live
-catalog updates and keeps omitted fields from the previous catalog.
+catalog updates and keeps omitted fields from the previous catalog. It also
+applies `normalizeSandboxPolicy` to an optional `catalog.sandbox` (v1.3):
+omit it to keep the previous host policy, pass `null` to clear it, and a
+`catalog` update that turns `sandboxPolicy` off clears the policy. Pass the
+host policy to `createHostServer({ sandbox })` so `hello` carries it, and keep
+every `SessionSummary` you return (plus `getSessionSummary` for alert copies
+and `session` events) current with the session's effective `sandbox`. Publish
+a permission change that happens outside a command response with
+`host.broadcastSession(sessionId, 'updated', summary)`. A host without an
+analogous policy advertises `sandboxPolicy: false` and sends no `sandbox`
+fields; the client then shows the feature as unsupported.
+Agent updates (v1.3) use the same additive pattern: when your harness records
+subagent settlements, agent/team messages or team creation cards in the main
+session log, advertise `agentUpdates: true` and append a `notice` transcript
+item (`role: "system"`, stable `id`, `text` = full expandable detail, optional
+`runId`) carrying the `agentUpdate` payload (`family`, `type`, `title` plus
+optional `label`, `summary`, `status`/`statusLabel`, `actor`, `team`, `task`,
+`members`, `tasks`, `turn`, `groupId`, `order`, `startedAt`). `normalizeAgentUpdate`
+validates that payload. Publish a full `transcript` snapshot when such a row is
+appended, and return the same rows from `sessions.open` history; do not add a
+new item `kind` or event type, and never invent rows or statuses you cannot
+read from the harness. A host without an analogous runtime advertises
+`agentUpdates: false` and sends no `agentUpdate` payloads. The normative shape,
+DSH mapping and grouping/order rules are in host-protocol section 8.9.
 
 When in doubt, look at the tables and examples in
 [`docs/host-protocol.md`](host-protocol.md) sections 7 and 8. The normalizers
@@ -388,7 +416,7 @@ event type and basic shape, then routes it:
 
 | Type | Required shape | When to publish |
 | --- | --- | --- |
-| `transcript` | `{ type, items: TranscriptItem[] }` | Full replacement snapshot when history changes outside incremental item events (session resumed, external edit, rewind). |
+| `transcript` | `{ type, items: TranscriptItem[] }` | Full replacement snapshot when history changes outside incremental item events (session resumed, external edit, rewind), and when a subagent or agent-team update row is appended with `agentUpdates: true` (v1.3). |
 | `assistant` | `{ type, itemId, runId?, item, delta, done }` | Streaming assistant prose. `item` is the complete current snapshot; `item.text` is the accumulated text; `delta` is the newly appended chunk; `done: true` on the final event with a terminal `status`. |
 | `thinking` | same as `assistant` | Streaming thinking content. |
 | `tool` | same as `assistant`, with `item.kind: "tool"` and `item.tool` | Tool call progress. Stream output in `item.text`/`delta`; set `item.tool.status` to `running`, `completed` or `error`. |
@@ -912,7 +940,7 @@ host = createHostServer({
   version: '0.1.0',
   port: Number(process.env.ACME_PORT ?? 3091),
   pinFile: defaultPinPath('acme'),
-  capabilities: { /* all 18 flags */ },
+  capabilities: { /* all 20 flags */ },
   models: [{ id: 'acme-small', label: 'Acme Small' }],
   thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
   defaultModel: 'acme-small',
@@ -1293,6 +1321,7 @@ host = createHostServer({
     alerts: true,
     deliveryTicks: false,
     liveFollow: true,
+    sandboxPolicy: false,
   },
   // Omit `logger` to use the server's redacting logger (it knows the PIN).
   adapter,
@@ -1467,6 +1496,12 @@ A new host conforms to v1 when every item holds:
       and `transcript` snapshots preserve it for reconnect/history, and `run`
       `startedAt`/terminal `endedAt` are exact; no duration is invented when
       timing is unknown.
+- [ ] Agent updates: hosts with subagent or agent-team activity advertise
+      `agentUpdates: true` and send collapsed `notice` items carrying
+      `agentUpdate` (host-protocol section 8.9) in `sessions.open` and live
+      `transcript` events with stable ids, label/title/summary/status,
+      grouping/order and timing; history, live and reconnect agree; other hosts
+      advertise `false` and send no `agentUpdate` payloads.
 - [ ] Uploads are authenticated multipart uploads with kind, size and count
       limits; Pi general files land inside the chosen workspace and carry
       `workspacePath`; uploaded bytes are not served back over HTTP.
@@ -1495,7 +1530,10 @@ A new host conforms to v1 when every item holds:
   for protocol version 2; do not overload a flag or add commands.
 - Additive optional fields are allowed within v1: senders may add fields that
   v1 receivers ignore, and receivers must ignore unknown fields. Do not change
-  the meaning of an existing field.
+  the meaning of an existing field. v1.3's `agentUpdates` capability and the
+  optional `agentUpdate` payload on `notice` transcript items follow this rule;
+  a new harness advertises `agentUpdates: false` unless it normalizes those
+  rows.
 - A v1 Android app that does not know your harness id shows a clear
   "not supported yet" message. Your host must still serve `/info`, mDNS and
   `hello` so the client can identify it.

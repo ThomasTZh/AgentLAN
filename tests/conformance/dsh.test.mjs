@@ -73,6 +73,9 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.retryMessage, false);
   assert.equal(info.body.capabilities.interactions, true);
   assert.equal(info.body.capabilities.deliveryTicks, true);
+  assert.equal(info.body.capabilities.sandboxPolicy, true);
+  assert.equal(info.body.capabilities.agentUpdates, true);
+  assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
     info: '/agentlan/v1/info',
@@ -183,6 +186,22 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.ok(hello.models.some((model) => model.id === hello.defaultModel));
   assert.equal(typeof hello.defaultThinking, 'string');
   assert.ok(hello.thinking.some((level) => level.id === hello.defaultThinking));
+  // The authenticated hello carries the read-only host sandbox policy.
+  assert.deepEqual(hello.sandbox, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: env.fixture.home,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+      { id: 'danger-full-access', label: 'Full access' },
+    ],
+    editable: false,
+  });
   assert.equal(JSON.stringify(hello).includes(env.pin), false, 'hello must never contain the PIN');
   assert.equal(ws.messages[0].type, 'hello', 'hello must precede every other message');
 
@@ -216,6 +235,229 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   const logs = env.logs.join('\n');
   assert.equal(logs.includes(env.pin), false, 'PIN must never be logged');
   assert.equal(logs.includes(sessionCookie.value), false, 'session token must never be logged');
+});
+
+// ------------------------------------------------------- sandbox policy ---
+
+test('DSH: sandbox policy is reported read-only and follows permission switches and default changes', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+
+  const listed = await client.request('sessions.list', { filter: 'all' });
+  const s1 = listed.sessions.find((session) => session.id === 's1');
+  const s2 = listed.sessions.find((session) => session.id === 's2');
+  assert.deepEqual(s1.sandbox, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: env.fixture.projectA,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    editable: false,
+  });
+  // Each summary carries its own session workspace, read-only.
+  assert.equal(s2.sandbox.workspaceRoot, env.fixture.projectB);
+  assert.equal(s2.sandbox.editable, false);
+
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(opened.session.sandbox, s1.sandbox);
+
+  // A live permission switch republishes the opened summary and reaches alert copies.
+  const watcher = await openClient(env, { alerts: true });
+  t.after(() => watcher.client.close());
+  env.fixture.setSessionPermission('s1', { preset: 'danger-full-access', mode: 'danger-full-access', approval: 'never' });
+  const updated = await waitForEvent(
+    client,
+    (message) => message.type === 'session' && message.action === 'updated' && message.sessionId === 's1',
+  );
+  assert.equal(updated.session.sandbox.mode, 'danger-full-access');
+  assert.equal(updated.session.sandbox.approval, 'never');
+  assert.equal(updated.session.sandbox.presetLabel, 'Full access');
+  assert.equal(updated.session.sandbox.editable, false);
+
+  await client.request('session.prompt', { sessionId: 's1', text: 'Alert sandbox summary' });
+  const alertRun = await waitForEvent(
+    watcher.client,
+    (message) => message.type === 'run' && message.status === 'finished',
+  );
+  assert.equal(alertRun.session.sandbox.mode, 'danger-full-access');
+  assert.equal(alertRun.session.sandbox.approval, 'never');
+
+  // A host-default change broadcasts a catalog replacement and a fresh hello.
+  env.fixture.setPermissionDefaults({ mode: 'read-only', approval: 'ask' });
+  env.fixture.emitCatalogChanged();
+  const catalog = await waitForEvent(client, (message) => message.type === 'catalog', 3000);
+  assert.equal(catalog.capabilities.sandboxPolicy, true);
+  assert.equal(catalog.sandbox.mode, 'read-only');
+  assert.equal(catalog.sandbox.preset, 'read-only');
+  assert.equal(catalog.sandbox.presetLabel, 'Read Only');
+  assert.equal(catalog.sandbox.editable, false);
+  const fresh = await openClient(env);
+  t.after(() => fresh.client.close());
+  assert.equal(fresh.client.hello.sandbox.preset, 'read-only');
+});
+
+// ------------------------------------------------------ agent updates ---
+
+test('DSH: subagent and Agent Teams updates are collapsed agentUpdate rows in live and historical sessions', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const fixture = env.fixture;
+
+  // Events recorded before any AgentLAN client opens the chat: a team card, a
+  // member report and a subagent settlement in the durable log.
+  const createArgs = {
+    name: 'hist-team',
+    description: 'Historical agent team',
+    plan: {
+      members: [{ name: 'dev', role: 'Developer' }],
+      tasks: [{ id: 't1', subject: 'Work', assignee: 'dev' }],
+    },
+  };
+  fixture.emit('s1', 'turn/start', { turn: 2 });
+  fixture.emit('s1', 'tool/call', {
+    turn: 2,
+    step: 1,
+    callId: 'call_hist_create',
+    name: 'agent_teams_create',
+    arguments: JSON.stringify(createArgs),
+  });
+  const histResult = fixture.emit('s1', 'tool/result', {
+    turn: 2,
+    step: 1,
+    message: {
+      id: 'tr_hist_create',
+      role: 'tool',
+      source: { kind: 'tool', callId: 'call_hist_create' },
+      toolCallId: 'call_hist_create',
+      content: [{ type: 'text', text: 'Team "hist-team" plan created. It is staged.' }],
+    },
+    meta: {
+      team_id: 'hist-team',
+      team_name: 'hist-team',
+      captain_session_id: 's1',
+      phase: 'staged',
+      members: [{ id: '', name: 'dev', role: 'Developer', status: 'idle' }],
+    },
+  });
+  fixture.emit('s1', 'subagent/catalog', {
+    version: 0,
+    childId: 'child-dev',
+    childCreatedAt: fixture.baseTime + 2000,
+    mode: 'continuable',
+    label: 'agent-teams:hist-team:dev',
+  });
+  const histReport = fixture.emit('s1', 'user/message', {
+    id: 'msg_hist_report',
+    role: 'user',
+    source: { kind: 'agent-teams' },
+    content: [
+      {
+        type: 'text',
+        text: 'AgentTeams message from member dev:\n\n[Source task t1, attempt_id att-1, status=completed]\nDone.',
+      },
+    ],
+  });
+  const histSettled = fixture.emit('s1', 'user/message', {
+    id: 'msg_hist_settled',
+    role: 'user',
+    source: {
+      kind: 'subagent-settled',
+      form: 'notice',
+      summary: 'Background subagent child-dev finished and will do no further work unless you send it more.',
+      senderSessionId: 'child-dev',
+    },
+    content: [
+      { type: 'text', text: 'Background subagent child-dev finished and will do no further work unless you send it more.' },
+      { type: 'text', text: 'Its closing message:\nTask t1 complete.' },
+    ],
+  });
+  fixture.emit('s1', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+
+  const viewer = await openClient(env);
+  t.after(() => viewer.client.close());
+  const opened = await viewer.client.request('sessions.open', { sessionId: 's1' });
+  const historyItems = opened.transcript.items;
+  const teamCard = historyItems.find((item) => item.id === `update_${histResult.seq}`);
+  assert.equal(teamCard.kind, 'notice');
+  assert.equal(teamCard.role, 'system');
+  assert.equal(teamCard.agentUpdate !== undefined, true);
+  assert.equal(teamCard.agentUpdate.type, 'teamCreated');
+  assert.equal(teamCard.agentUpdate.title, 'Agent team created');
+  assert.equal(teamCard.agentUpdate.label, 'hist-team');
+  assert.equal(teamCard.agentUpdate.summary, 'Historical agent team');
+  assert.equal(teamCard.agentUpdate.status, 'pending');
+  assert.equal(teamCard.agentUpdate.statusLabel, 'Staged');
+  assert.deepEqual(teamCard.agentUpdate.members, [{ name: 'dev', role: 'Developer', status: 'idle' }]);
+  assert.deepEqual(teamCard.agentUpdate.tasks, [{ id: 't1', subject: 'Work', assignee: 'dev' }]);
+  assert.equal(teamCard.agentUpdate.groupId, 'team:hist-team');
+
+  const report = historyItems.find((item) => item.id === `update_${histReport.seq}`);
+  assert.equal(report.agentUpdate.type, 'memberMessage');
+  assert.equal(report.agentUpdate.label, 'dev');
+  assert.equal(report.agentUpdate.summary, 'Done.');
+  assert.equal(report.agentUpdate.status, 'completed');
+  assert.deepEqual(report.agentUpdate.task, { id: 't1', attemptId: 'att-1', status: 'completed' });
+  assert.deepEqual(report.agentUpdate.actor, { name: 'dev', sessionId: 'child-dev' });
+  assert.equal(report.agentUpdate.team.id, 'hist-team');
+  assert.equal(report.agentUpdate.startedAt, fixture.baseTime + 2000);
+
+  const settled = historyItems.find((item) => item.id === `update_${histSettled.seq}`);
+  assert.equal(settled.agentUpdate.type, 'subagentSettled');
+  assert.equal(settled.agentUpdate.title, 'Subtask status updated');
+  assert.equal(settled.agentUpdate.label, 'dev');
+  assert.equal(settled.agentUpdate.status, 'completed');
+  assert.equal(
+    settled.agentUpdate.summary,
+    'Background subagent dev finished and will do no further work unless you send it more.',
+  );
+  assert.match(settled.text, /Its closing message:\nTask t1 complete\./);
+
+  // The three rows keep their durable order after the seeded turn items.
+  const ids = historyItems.map((item) => item.id);
+  assert.ok(ids.indexOf(teamCard.id) < ids.indexOf(report.id));
+  assert.ok(ids.indexOf(report.id) < ids.indexOf(settled.id));
+
+  // Live updates: a member message while the chat is open is published as a
+  // transcript snapshot carrying the new collapsed row.
+  fixture.emit('s1', 'turn/start', { turn: 3 });
+  const liveReport = fixture.emit('s1', 'user/message', {
+    id: 'msg_live_report',
+    role: 'user',
+    source: { kind: 'agent-teams' },
+    content: [
+      {
+        type: 'text',
+        text: 'AgentTeams message from member dev:\n\n[Source task t1, attempt_id att-2, status=in_progress]\nStill working.',
+      },
+    ],
+  });
+  const liveEvent = await waitForEvent(
+    viewer.client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === `update_${liveReport.seq}`),
+  );
+  const liveItem = liveEvent.items.find((item) => item.id === `update_${liveReport.seq}`);
+  assert.equal(liveItem.agentUpdate.type, 'memberMessage');
+  assert.equal(liveItem.agentUpdate.status, 'running');
+  assert.equal(liveItem.agentUpdate.statusLabel, 'In progress');
+  assert.equal(liveItem.agentUpdate.summary, 'Still working.');
+  assert.equal(liveItem.agentUpdate.team.id, 'hist-team');
+  assert.equal(liveItem.agentUpdate.actor.sessionId, 'child-dev');
+  fixture.emit('s1', 'turn/end', { turn: 3, reason: { kind: 'completed' } });
+
+  // A reconnect rebuilds the same rows from the durable log.
+  const fresh = await openClient(env);
+  t.after(() => fresh.client.close());
+  const reopened = await fresh.client.request('sessions.open', { sessionId: 's1' });
+  for (const itemId of [teamCard.id, report.id, settled.id, liveItem.id]) {
+    const expected = itemId === liveItem.id ? liveItem : historyItems.find((item) => item.id === itemId);
+    assert.deepEqual(reopened.transcript.items.find((item) => item.id === itemId), expected);
+  }
+  // Work-details items are still tool items; updates keep their own kind.
+  assert.equal(reopened.transcript.items.some((item) => item.agentUpdate !== undefined), true);
+  assert.equal(reopened.transcript.items.find((item) => item.id === 'tool_call_hist_create').kind, 'tool');
 });
 
 // -------------------------------------------------- guard + rate limiting ---

@@ -62,6 +62,7 @@ import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.session.ConnectionPhase
 import dev.agentlan.mobile.session.HostConnection
+import dev.agentlan.mobile.ui.KeepKeyboardClosedOnResume
 import dev.agentlan.mobile.ui.chat.ChatScreen
 import dev.agentlan.mobile.ui.connect.connectionSummary
 import dev.agentlan.mobile.ui.connect.displayEndpoint
@@ -458,6 +459,9 @@ fun ChatListScreen(
             title = { Text("Rename chat") },
             text = {
                 Column {
+                    // The dialog is its own window: returning from another app
+                    // must not reopen the keyboard on the half-typed title.
+                    KeepKeyboardClosedOnResume()
                     OutlinedTextField(
                         value = renameText,
                         onValueChange = {

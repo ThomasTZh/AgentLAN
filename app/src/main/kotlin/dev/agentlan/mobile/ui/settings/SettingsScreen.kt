@@ -22,8 +22,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.AppGraph
 import dev.agentlan.mobile.alerts.AlertSettings
+import dev.agentlan.mobile.session.ConnectionPhase
 import dev.agentlan.mobile.ui.connect.NearbyPermission
 import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
+import dev.agentlan.mobile.ui.sandbox.SandboxPolicyUi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -31,15 +34,17 @@ import kotlinx.coroutines.launch
  * and When to Collapse Work Details, persisted device-locally), notification
  * permission flow (clear explanation dialog before the system prompt, shortcut
  * to system settings), Nearby devices permission status/request/settings path,
- * per-connection alert toggles, the Background section with the Stop AgentLAN
- * action and the battery-optimization shortcut.
+ * per-connection alert toggles, the read-only sandbox-permission policy of the
+ * active host, the Background section with the Stop AgentLAN action and the
+ * battery-optimization shortcut.
  *
  * Toggling alerts updates the connection store; the alert service follows the
  * saved connections automatically. Granting notification permission triggers
  * an alert resync so pending interactions are posted immediately. Stop
  * AgentLAN runs the complete background stop through [AppGraph.stopAgentLan]
  * and closes the app task. Section order is stable: Appearance, Chat display,
- * Notifications, Nearby devices, Alerts, Background, Battery.
+ * Notifications, Nearby devices, Alerts, Sandbox permissions, Background,
+ * Battery.
  */
 @Composable
 fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
@@ -47,6 +52,11 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val settings by graph.settingsStore.state.collectAsStateWithLifecycle()
     val connectionsFile by graph.connectionStore.state.collectAsStateWithLifecycle()
+    val activeRuntime by graph.active.collectAsStateWithLifecycle()
+    val activePhaseFlow = remember(activeRuntime) {
+        activeRuntime?.phase ?: MutableStateFlow<ConnectionPhase>(ConnectionPhase.Idle)
+    }
+    val activePhase by activePhaseFlow.collectAsStateWithLifecycle()
     var refresh by remember { mutableStateOf(0) }
     var showExplanation by remember { mutableStateOf(false) }
 
@@ -95,6 +105,10 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
         showBatteryShortcut = AlertSettings.needsBatteryHint(connections, batteryIgnored),
         backgroundAlertsRunning = AlertSettings.shouldRunService(connections),
         nearbyPermissionStatus = nearbyView.status,
+        sandboxPolicy = SandboxPolicyUi.from(
+            connectionName = activeRuntime?.connection?.name ?: connectionsFile.active()?.name,
+            phase = activePhase,
+        ),
     )
     val actions = SettingsActions(
         onBack = onBack,

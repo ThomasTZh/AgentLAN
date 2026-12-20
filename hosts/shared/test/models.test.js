@@ -5,10 +5,12 @@ import {
   createHello,
   isAlertEvent,
   modelThinkingIds,
+  normalizeAgentUpdate,
   normalizeAttachment,
   normalizeCatalogUpdate,
   normalizeInteraction,
   normalizeModelOption,
+  normalizeSandboxPolicy,
   normalizeSessionSummary,
   normalizeTranscriptItem,
   normalizeTurnTiming,
@@ -406,6 +408,193 @@ test('normalizeCatalogUpdate preserves arbitrary model thinking ids, labels and 
   assert.throws(() => normalizeCatalogUpdate({ thinking: 'nope' }, previous), TypeError);
   assert.throws(() => normalizeCatalogUpdate({ defaultModel: 42 }, previous), TypeError);
   assert.throws(() => normalizeCatalogUpdate('nope', previous), TypeError);
+});
+
+test('sandbox policy objects normalize, default editable false and stay additive', () => {
+  assert.deepEqual(normalizeSandboxPolicy({ mode: 'workspace-write' }), {
+    mode: 'workspace-write',
+    editable: false,
+  });
+  const host = normalizeSandboxPolicy({
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: '/home/me/project',
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only', description: 'View files only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+      { id: 'workspace-write', label: 'Duplicate' },
+    ],
+    editable: false,
+    ignored: 'x',
+  });
+  assert.deepEqual(host, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: '/home/me/project',
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only', description: 'View files only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+    ],
+    editable: false,
+  });
+  assert.equal(host.ignored, undefined);
+  assert.equal(normalizeSandboxPolicy({ mode: 'custom-mode', editable: true }).editable, true);
+  // A preset without a label falls back to its id.
+  assert.deepEqual(normalizeSandboxPolicy({ mode: 'read-only', presets: [{ id: 'read-only' }] }).presets, [
+    { id: 'read-only', label: 'read-only' },
+  ]);
+
+  // Session summaries carry the optional sandbox object; absent/null is omitted.
+  const summary = normalizeSessionSummary({
+    id: 's1',
+    title: 'T',
+    createdAt: 1,
+    sandbox: { mode: 'read-only', approval: 'never', preset: 'custom' },
+  });
+  assert.deepEqual(summary.sandbox, { mode: 'read-only', approval: 'never', preset: 'custom', editable: false });
+  assert.equal('sandbox' in normalizeSessionSummary({ id: 's1', title: 'T', createdAt: 1 }), false);
+  assert.equal('sandbox' in normalizeSessionSummary({ id: 's1', title: 'T', createdAt: 1, sandbox: null }), false);
+
+  // hello only includes the sandbox policy when a host supplies it.
+  const hello = createHello({
+    harness: 'dsh',
+    name: 'x',
+    version: '1',
+    capabilities: { sandboxPolicy: true },
+    sandbox: { mode: 'read-only' },
+  });
+  assert.deepEqual(hello.sandbox, { mode: 'read-only', editable: false });
+  assert.equal('sandbox' in createHello({ harness: 'dsh', name: 'x', version: '1', capabilities: {} }), false);
+
+  // Malformed policy data is a host programming error, never silently accepted.
+  assert.throws(() => normalizeSandboxPolicy({}), TypeError);
+  assert.throws(() => normalizeSandboxPolicy({ mode: '' }), TypeError);
+  assert.throws(() => normalizeSandboxPolicy({ mode: 'read-only', editable: 'yes' }), TypeError);
+  assert.throws(() => normalizeSandboxPolicy({ mode: 'read-only', presets: 'nope' }), TypeError);
+  assert.throws(() => normalizeSandboxPolicy({ mode: 'read-only', presets: [{ label: 'No id' }] }), TypeError);
+  assert.throws(() => normalizeSandboxPolicy('read-only'), TypeError);
+});
+
+test('normalizeCatalogUpdate replaces, keeps and clears the host sandbox policy', () => {
+  const previous = {
+    models: [],
+    thinking: [],
+    capabilities: { sandboxPolicy: true },
+    sandbox: { mode: 'workspace-write', preset: 'workspace-write', editable: false },
+  };
+  const replaced = normalizeCatalogUpdate(
+    { sandbox: { mode: 'read-only', preset: 'read-only' }, capabilities: { sandboxPolicy: true } },
+    previous,
+  );
+  assert.deepEqual(replaced.sandbox, { mode: 'read-only', preset: 'read-only', editable: false });
+  const kept = normalizeCatalogUpdate({ models: [] }, previous);
+  assert.deepEqual(kept.sandbox, previous.sandbox);
+  const cleared = normalizeCatalogUpdate({ sandbox: null }, previous);
+  assert.equal(cleared.sandbox, undefined);
+  const disabled = normalizeCatalogUpdate({ capabilities: { sandboxPolicy: false } }, previous);
+  assert.equal(disabled.sandbox, undefined);
+  assert.equal(disabled.capabilities.sandboxPolicy, false);
+  assert.throws(() => normalizeCatalogUpdate({ sandbox: { mode: 7 } }, previous), TypeError);
+});
+
+test('agentUpdate payloads normalize only their documented additive fields', () => {
+  const minimal = normalizeAgentUpdate({
+    family: 'subagent',
+    type: 'subagentSettled',
+    title: 'Subtask status updated',
+    ignored: true,
+  });
+  assert.deepEqual(minimal, { family: 'subagent', type: 'subagentSettled', title: 'Subtask status updated' });
+
+  const full = normalizeAgentUpdate({
+    family: 'agentTeam',
+    type: 'memberMessage',
+    title: 'Agent Teams message',
+    label: 'dsh-host',
+    summary: 't1 completed (attempt 1)',
+    status: 'completed',
+    statusLabel: 'Completed',
+    actor: { name: 'dsh-host', sessionId: 'child-1' },
+    team: { id: 'sample-team', name: 'sample-team' },
+    task: { id: 't1', attemptId: 'att-1', status: 'completed' },
+    members: [{ id: 'm1', name: 'host', role: 'Host engineer', status: 'idle' }, { name: 'android' }],
+    tasks: [{ id: 'host-sandbox-permissions', subject: 'Expose sandbox', assignee: 'host' }],
+    turn: 7,
+    groupId: 'team:sample-team',
+    order: 855,
+    startedAt: 1797615292718,
+    extra: 'ignored',
+  });
+  assert.deepEqual(full, {
+    family: 'agentTeam',
+    type: 'memberMessage',
+    title: 'Agent Teams message',
+    label: 'dsh-host',
+    summary: 't1 completed (attempt 1)',
+    status: 'completed',
+    statusLabel: 'Completed',
+    actor: { name: 'dsh-host', sessionId: 'child-1' },
+    team: { id: 'sample-team', name: 'sample-team' },
+    task: { id: 't1', attemptId: 'att-1', status: 'completed' },
+    members: [{ id: 'm1', name: 'host', role: 'Host engineer', status: 'idle' }, { name: 'android' }],
+    tasks: [{ id: 'host-sandbox-permissions', subject: 'Expose sandbox', assignee: 'host' }],
+    turn: 7,
+    groupId: 'team:sample-team',
+    order: 855,
+    startedAt: 1797615292718,
+  });
+  assert.equal('extra' in full, false);
+
+  // A team object may carry only its name (for example a plan-approval notice).
+  assert.deepEqual(normalizeAgentUpdate({ family: 'agentTeam', type: 'teamNotice', title: 'Notice', team: { name: 't' } }).team, {
+    name: 't',
+  });
+
+  // Agent updates are `notice` items with the additive payload, so v1 clients
+  // that do not know `agentUpdate` keep rendering the notice text.
+  const item = normalizeTranscriptItem({
+    id: 'update_9',
+    role: 'system',
+    kind: 'notice',
+    text: 'full body',
+    createdAt: 100,
+    status: 'complete',
+    agentUpdate: minimal,
+  });
+  assert.equal(item.kind, 'notice');
+  assert.equal(item.role, 'system');
+  assert.equal(item.text, 'full body');
+  assert.deepEqual(item.agentUpdate, minimal);
+  // A malformed payload on an otherwise valid notice item still throws.
+  assert.throws(
+    () => normalizeTranscriptItem({ id: 'u', role: 'system', kind: 'notice', createdAt: 1, agentUpdate: { family: 'x' } }),
+    TypeError,
+  );
+  assert.equal('agentUpdate' in normalizeTranscriptItem({ id: 'u', role: 'system', kind: 'notice', createdAt: 1 }), false);
+
+  // Malformed payloads are host programming errors, never silently accepted.
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', title: 'x' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ type: 'x', title: 'x' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: '' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', status: '' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', actor: {} }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', team: {} }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', task: {} }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', members: 'nope' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', members: [{}] }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', tasks: [{ subject: 'no id' }] }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', turn: '7' }), TypeError);
+  assert.throws(() => normalizeAgentUpdate({ family: 'subagent', type: 'x', title: 'x', order: Infinity }), TypeError);
+  assert.throws(() => normalizeAgentUpdate('nope'), TypeError);
 });
 
 test('normalizeTurnTiming validates and preserves turn timing on user items', () => {

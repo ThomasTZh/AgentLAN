@@ -6,6 +6,7 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
+import dev.agentlan.mobile.ui.sandbox.SandboxPolicyUi
 
 /** Everything the settings screen renders; produced by [SettingsScreen]. */
 data class SettingsUiState(
@@ -24,6 +25,8 @@ data class SettingsUiState(
     val backgroundAlertsRunning: Boolean = AlertSettings.shouldRunService(connections),
     /** Nearby-devices discovery permission state (API 33+ runtime grant; not applicable below). */
     val nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
+    /** Read-only sandbox policy state of the active host connection. */
+    val sandboxPolicy: SandboxPolicyUi = SandboxPolicyUi(),
 )
 
 /** Callbacks for the settings screen. */

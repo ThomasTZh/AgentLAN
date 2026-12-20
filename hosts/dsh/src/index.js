@@ -9,6 +9,8 @@
 
 export { apply, inject, name, startDshPlugin } from './plugin.js';
 export * from './config.js';
+export * from './sandbox.js';
+export * from './agent-updates.js';
 export * from './transcript.js';
 export * from './adapter.js';
 export * from './pairing.js';

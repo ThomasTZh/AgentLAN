@@ -98,18 +98,21 @@ data class CatalogEvent(
     val defaultModel: String? = null,
     val defaultThinking: String? = null,
     val capabilities: Capabilities = Capabilities(),
+    /** Host-level default sandbox policy; omitted in a catalog clears the known policy. */
+    val sandbox: SandboxPolicy? = null,
 ) : HostEvent {
     override val sessionId: String? = null
     override val session: SessionSummary? = null
 }
 
-/** Replaces the hello catalog and capabilities with a connection-wide [CatalogEvent]. */
+/** Replaces the hello catalog, capabilities and host sandbox policy with a [CatalogEvent]. */
 fun HelloMessage.withCatalog(catalog: CatalogEvent): HelloMessage = copy(
     models = catalog.models,
     thinking = catalog.thinking,
     defaultModel = catalog.defaultModel,
     defaultThinking = catalog.defaultThinking,
     capabilities = catalog.capabilities,
+    sandbox = catalog.sandbox,
 )
 
 data class ErrorEvent(
@@ -210,12 +213,16 @@ object ProtocolMessages {
         val capabilities = runCatching {
             obj["capabilities"]?.let { ProtocolJson.decodeFromJsonElement(Capabilities.serializer(), it) }
         }.getOrNull() ?: Capabilities()
+        val sandbox = obj["sandbox"]?.let { element ->
+            runCatching { ProtocolJson.decodeFromJsonElement(SandboxPolicy.serializer(), element) }.getOrNull()
+        }
         return CatalogEvent(
             models = models,
             thinking = thinking,
             defaultModel = obj.str("defaultModel"),
             defaultThinking = obj.str("defaultThinking"),
             capabilities = capabilities,
+            sandbox = sandbox,
         )
     }
 

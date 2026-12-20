@@ -122,6 +122,8 @@ export const CAPABILITY_KEYS = Object.freeze([
   'alerts',
   'deliveryTicks',
   'liveFollow',
+  'sandboxPolicy',
+  'agentUpdates',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -144,6 +146,8 @@ export const CAPABILITY_LABELS = Object.freeze({
   alerts: 'alert subscriptions',
   deliveryTicks: 'delivery ticks',
   liveFollow: 'live session following',
+  sandboxPolicy: 'sandbox policy',
+  agentUpdates: 'agent updates',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */

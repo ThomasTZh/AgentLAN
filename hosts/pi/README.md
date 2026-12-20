@@ -267,7 +267,12 @@ the protocol.
 Pi advertises: `rename`, `delete`, `search`, `create`, `browse`, `modelPicker`,
 `thinkingPicker`, `images`, `files`, `stop`, `interactions`, `alerts`,
 `deliveryTicks`, `liveFollow` = `true`; `pin`, `archive`, `editMessage`,
-`retryMessage` = `false`. `modelPicker`/`thinkingPicker` require a non-empty
+`retryMessage`, `sandboxPolicy`, `agentUpdates` = `false`. Pi has no
+sandbox/permission policy layer, so it sends no `sandbox` object on `hello`,
+`catalog` or session summaries; clients show the feature as unsupported for a
+Pi connection. Pi has no subagent or agent-team runtime, so it sends no
+`agentUpdate` transcript rows either; clients show agent updates as
+unsupported for a Pi connection. `modelPicker`/`thinkingPicker` require a non-empty
 catalog (probe or explicit options). Thinking levels are model-driven: a Pi
 model that carries its own `thinkingLevelMap` gets exactly the levels Pi's
 `getSupportedThinkingLevels` rules allow for that model (`null` removes a

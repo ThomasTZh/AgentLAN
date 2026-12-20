@@ -241,6 +241,62 @@ test('protocol document and shared schema cover the additive per-model thinking 
   assert.equal(resolveModelThinking(model, 'medium'), 'low');
 });
 
+test('protocol document and shared schema cover the additive read-only sandbox policy', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'sandboxPolicy');
+  for (const token of ['hello.sandbox', 'catalog.sandbox', 'SessionSummary.sandbox', 'SandboxPolicy']) {
+    assert.ok(protocolDoc.includes(token), `protocol doc must mention ${token}`);
+  }
+  for (const field of ['modeLabel', 'workspaceRoot', 'approval', 'approvalLabel', 'preset', 'presetLabel', 'presets', 'editable']) {
+    assert.ok(protocolDoc.includes(`\`${field}\``), `protocol doc must document the sandbox field ${field}`);
+  }
+  assert.ok(protocolDoc.includes('### 8.8 SandboxPolicy'), 'protocol doc has the SandboxPolicy section');
+  assert.ok(protocolDoc.includes('Always `false` in v1.3'), 'protocol doc states the policy is read-only');
+  assert.ok(protocolDoc.includes('twenty capability keys'), 'protocol doc records the additive capability count');
+  assert.ok(/never in `\/info`|Never in `\/info`/.test(protocolDoc), 'protocol doc keeps sandbox paths out of /info');
+});
+
+test('protocol document and shared schema cover the additive agent update payload', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'agentUpdates');
+  includesToken(protocolDoc, 'agentUpdate');
+  assert.ok(protocolDoc.includes('### 8.9 Agent updates'), 'protocol doc has the agent updates section');
+  for (const token of [
+    'memberMessage',
+    'teamNotice',
+    'teamCreated',
+    'subagentSettled',
+    'agentMessage',
+    'teamMessage',
+    'update_<n>',
+  ]) {
+    assert.ok(protocolDoc.includes(token), `protocol doc must mention agent update token ${token}`);
+  }
+  for (const field of [
+    'family',
+    'type',
+    'title',
+    'label',
+    'summary',
+    'status',
+    'statusLabel',
+    'actor',
+    'team',
+    'task',
+    'members',
+    'tasks',
+    'turn',
+    'groupId',
+    'order',
+    'startedAt',
+  ]) {
+    assert.ok(protocolDoc.includes(`\`${field}\``), `protocol doc must document the agent update field ${field}`);
+  }
+  assert.ok(protocolDoc.includes('`kind: "notice"`'), 'agent updates stay notice rows (no new item kind)');
+  assert.ok(protocolDoc.includes('`agentUpdates: false`'), 'protocol doc defines the unsupported-host state');
+  assert.ok(protocolDoc.includes('no new command, item kind or'), 'protocol doc records the additive limits');
+});
+
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {
   const { packageJson, readme } = await loadDocs();
   assert.equal(packageJson.type, 'module');
@@ -262,6 +318,12 @@ test('shared package is dependency-free Node 22 ESM and its README documents the
     'InteractionStore',
     'host.publish',
     'publishError',
+    'normalizeSandboxPolicy',
+    'SandboxPolicy',
+    'sandboxPolicy',
+    'normalizeAgentUpdate',
+    'agentUpdate',
+    'agentUpdates',
   ]) {
     assert.ok(readme.includes(token), `hosts/shared README must document ${token}`);
   }

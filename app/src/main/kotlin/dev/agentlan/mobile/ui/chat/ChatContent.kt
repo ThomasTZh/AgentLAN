@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
@@ -58,9 +63,12 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +83,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -91,6 +102,7 @@ import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
+import kotlinx.coroutines.launch
 
 /** Callbacks for every chat-screen interaction; the container wires them to [ChatController]. */
 data class ChatActions(
@@ -133,6 +145,12 @@ data class ChatActions(
  * settled visibility rules; edit/retry/stop stay capability-gated. It also
  * renders the composer with attachments and model/thinking chips,
  * offline/read-only banners, drafts and the approval waiting banner.
+ *
+ * The transcript opens at the bottom and follows new or streamed content only
+ * while the reader is already there. Scrolled up, incoming updates leave the
+ * viewed content in place and a small Jump to latest control appears once newer
+ * content is unseen; sending a prompt always returns to the latest content (see
+ * [ChatScrollPolicy]).
  *
  * Long-press on message text uses Android's native selection through
  * [SelectionContainer]; there is no custom long-press context menu.
@@ -407,6 +425,10 @@ private fun ChatTopBar(state: ChatUiState, actions: ChatActions) {
 private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
     val layout = remember(state.items) { WorkDetailsBuilder.build(state.items) }
     var workDetailsState by remember { mutableStateOf(WorkDetailsUiState()) }
+    // Agent/team updates start collapsed and expand inline. Expansion is
+    // view-local, survives scroll/recomposition and live additions, and resets
+    // when the chat session changes; a reopened history starts collapsed.
+    var expandedAgentUpdates by remember(state.sessionId) { mutableStateOf(emptySet<String>()) }
     // View-lifetime group/member overrides plus automatic collapse on terminal
     // runs (On completion), prompt submissions (On next message) and mode changes.
     LaunchedEffect(
@@ -427,14 +449,85 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
             promptSubmitCount = state.promptSubmitCount,
         )
     }
+    val entries = layout.entries
+    val entryCount = entries.size
     val listState = rememberLazyListState()
-    val newestId = state.items.lastOrNull()?.id
-    // Jump (not animate) so a freshly loaded or deep-linked chat lands on the
-    // newest transcript entry. Keyed on the newest item only so expanding or
-    // collapsing a Work details group never jumps the transcript.
-    LaunchedEffect(newestId) {
-        if (layout.entries.isNotEmpty()) listState.scrollToItem(layout.entries.lastIndex)
+    val scope = rememberCoroutineScope()
+    val contentMarker = remember(state.items) { ChatScrollPolicy.contentMarker(state.items) }
+    // "At the bottom" is read during composition, before a content, inset or
+    // configuration change is laid out, so a reader already at the bottom
+    // follows the latest content while a scrolled-up reader keeps their place.
+    // A fully visible newest entry counts as bottom even if the 8dp content
+    // padding below it is not scrolled into view.
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            ChatScrollPolicy.isAtBottom(
+                canScrollForward = listState.canScrollForward,
+                totalItems = info.totalItemsCount,
+                lastVisibleIndex = lastVisible?.index,
+                lastVisibleEnd = lastVisible?.let { it.offset + it.size },
+                viewportEnd = info.viewportEndOffset,
+            )
+        }
     }
+    val followOnChange = ChatScrollPolicy.shouldFollowLatest(atBottom)
+    var lastSeenMarker by rememberSaveable { mutableStateOf(contentMarker) }
+    var initialScrollDone by rememberSaveable { mutableStateOf(false) }
+    var handledPromptCount by remember { mutableIntStateOf(state.promptSubmitCount) }
+    val configuration = LocalConfiguration.current
+    val containerSize = LocalWindowInfo.current.containerSize
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+
+    // A newly opened chat starts at the bottom. While following, appended and
+    // streamed content, an IME resize or a configuration change keeps the
+    // newest entry pinned to the bottom. Scrolled up, none of these changes
+    // scroll the list, so the viewed content stays exactly where it is.
+    LaunchedEffect(
+        contentMarker,
+        entryCount,
+        state.activeRun,
+        state.runOutcomes,
+        imeBottom,
+        containerSize.width,
+        containerSize.height,
+        configuration.orientation,
+        configuration.fontScale,
+    ) {
+        if (entryCount == 0) return@LaunchedEffect
+        if (!initialScrollDone) {
+            listState.scrollToItem(entryCount - 1)
+            initialScrollDone = true
+            lastSeenMarker = contentMarker
+        } else if (followOnChange) {
+            listState.scrollToItem(entryCount - 1)
+            lastSeenMarker = contentMarker
+        }
+    }
+
+    // Returning to the bottom (manual scroll or a completed Jump to latest)
+    // acknowledges the newest content and hides the jump control.
+    LaunchedEffect(atBottom, contentMarker) {
+        if (atBottom) lastSeenMarker = contentMarker
+    }
+
+    // Sending or retrying always returns to the latest content, even while
+    // scrolled up; the host's new user message then stays pinned there.
+    LaunchedEffect(state.promptSubmitCount) {
+        if (state.promptSubmitCount == handledPromptCount) return@LaunchedEffect
+        handledPromptCount = state.promptSubmitCount
+        lastSeenMarker = contentMarker
+        if (entryCount > 0) listState.scrollToItem(entryCount - 1)
+    }
+
+    val showJumpToLatest = ChatScrollPolicy.showJumpToLatest(
+        hasItems = state.items.isNotEmpty(),
+        atBottom = atBottom,
+        contentMarker = contentMarker,
+        lastSeenMarker = lastSeenMarker,
+    )
+
     if (state.items.isEmpty()) {
         Column(
             modifier = Modifier
@@ -463,87 +556,165 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
             }
         }
     } else {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("chat-transcript"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            itemsIndexed(
-                items = layout.entries,
-                key = { _, entry ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("chat-transcript"),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(
+                    items = entries,
+                    key = { _, entry ->
+                        when (entry) {
+                            is TranscriptEntry.Item -> entry.item.id
+                            is TranscriptEntry.WorkGroup -> "work-details-${entry.group.key}"
+                        }
+                    },
+                ) { _, entry ->
                     when (entry) {
-                        is TranscriptEntry.Item -> entry.item.id
-                        is TranscriptEntry.WorkGroup -> "work-details-${entry.group.key}"
-                    }
-                },
-            ) { _, entry ->
-                when (entry) {
-                    is TranscriptEntry.Item -> TranscriptItemRow(
-                        item = entry.item,
-                        state = state,
-                        actions = actions,
-                    )
-
-                    is TranscriptEntry.WorkGroup -> {
-                        val group = entry.group
-                        val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
-                        val status = WorkDetailsBuilder.groupStatus(
-                            group = group,
-                            activeRun = state.activeRun,
-                            runOutcomes = state.runOutcomes,
-                            isCurrentTurn = isCurrentTurn,
-                        )
-                        val expanded = WorkDetailsStateMachine.isGroupExpanded(
-                            state = workDetailsState,
-                            key = group.key,
-                            status = status,
-                            mode = state.workDetailsMode,
-                        )
-                        val headerText = WorkDetailsHeader.headerText(
-                            group = group,
-                            status = status,
-                            runOutcomes = state.runOutcomes,
-                            runTimings = state.runTimings,
-                        )
-                        WorkDetailsGroupRow(
-                            group = group,
-                            status = status,
-                            headerText = headerText,
-                            expanded = expanded,
-                            mode = state.workDetailsMode,
-                            uiState = workDetailsState,
+                        is TranscriptEntry.Item -> TranscriptItemRow(
+                            item = entry.item,
+                            state = state,
                             actions = actions,
-                            onToggleGroup = {
-                                workDetailsState = WorkDetailsStateMachine.toggleGroup(
-                                    state = workDetailsState,
-                                    key = group.key,
-                                    currentlyExpanded = expanded,
-                                    mode = state.workDetailsMode,
-                                )
-                            },
-                            onToggleMember = { groupKey, itemId, currentlyExpanded ->
-                                workDetailsState = WorkDetailsStateMachine.toggleMember(
-                                    state = workDetailsState,
-                                    groupKey = groupKey,
-                                    memberId = itemId,
-                                    currentlyExpanded = currentlyExpanded,
-                                    mode = state.workDetailsMode,
-                                )
+                            agentUpdateExpanded = entry.item.id in expandedAgentUpdates,
+                            onToggleAgentUpdate = { id ->
+                                expandedAgentUpdates = if (id in expandedAgentUpdates) {
+                                    expandedAgentUpdates - id
+                                } else {
+                                    expandedAgentUpdates + id
+                                }
                             },
                         )
+
+                        is TranscriptEntry.WorkGroup -> {
+                            val group = entry.group
+                            val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
+                            val status = WorkDetailsBuilder.groupStatus(
+                                group = group,
+                                activeRun = state.activeRun,
+                                runOutcomes = state.runOutcomes,
+                                isCurrentTurn = isCurrentTurn,
+                            )
+                            val expanded = WorkDetailsStateMachine.isGroupExpanded(
+                                state = workDetailsState,
+                                key = group.key,
+                                status = status,
+                                mode = state.workDetailsMode,
+                            )
+                            val headerText = WorkDetailsHeader.headerText(
+                                group = group,
+                                status = status,
+                                runOutcomes = state.runOutcomes,
+                                runTimings = state.runTimings,
+                            )
+                            WorkDetailsGroupRow(
+                                group = group,
+                                status = status,
+                                headerText = headerText,
+                                expanded = expanded,
+                                mode = state.workDetailsMode,
+                                uiState = workDetailsState,
+                                actions = actions,
+                                onToggleGroup = {
+                                    workDetailsState = WorkDetailsStateMachine.toggleGroup(
+                                        state = workDetailsState,
+                                        key = group.key,
+                                        currentlyExpanded = expanded,
+                                        mode = state.workDetailsMode,
+                                    )
+                                },
+                                onToggleMember = { groupKey, itemId, currentlyExpanded ->
+                                    workDetailsState = WorkDetailsStateMachine.toggleMember(
+                                        state = workDetailsState,
+                                        groupKey = groupKey,
+                                        memberId = itemId,
+                                        currentlyExpanded = currentlyExpanded,
+                                        mode = state.workDetailsMode,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
+            }
+            if (showJumpToLatest) {
+                JumpToLatestButton(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp),
+                    onClick = {
+                        lastSeenMarker = contentMarker
+                        scope.launch {
+                            if (entryCount > 0) listState.animateScrollToItem(entryCount - 1)
+                        }
+                    },
+                )
             }
         }
     }
 }
 
+/**
+ * Small floating control shown while the reader is scrolled up and newer
+ * content has arrived below. It scrolls to the latest entry on tap and is
+ * hidden again as soon as the list is at the bottom.
+ */
 @Composable
-private fun TranscriptItemRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
+private fun JumpToLatestButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.testTag("jump-to-latest"),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 3.dp,
+        shadowElevation = 3.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("Jump to latest", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun TranscriptItemRow(
+    item: TranscriptItem,
+    state: ChatUiState,
+    actions: ChatActions,
+    agentUpdateExpanded: Boolean = false,
+    onToggleAgentUpdate: (String) -> Unit = {},
+) {
+    val update = item.agentUpdate
     when {
+        AgentUpdateDisplay.isAgentUpdate(item, state.capabilities) && update != null ->
+            AgentUpdateRow(
+                item = item,
+                update = update,
+                expanded = agentUpdateExpanded,
+                onToggle = { onToggleAgentUpdate(item.id) },
+                actions = actions,
+            )
+
+        // Plain notices/errors, and agent-update notices on hosts that do not
+        // advertise agentUpdates, keep the existing notice rendering.
         item.kind == "notice" || item.kind == "error" -> SystemRow(item = item, state = state, actions = actions)
         item.role == "user" -> UserRow(item = item, state = state, actions = actions)
         else -> AssistantRow(item = item, state = state, actions = actions)
@@ -882,7 +1053,9 @@ private fun MessageActionButton(
         Icon(
             imageVector = imageVector,
             contentDescription = description,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier
+                .size(ChatActionSizing.ContentGlyph)
+                .testTag("$tag-glyph"),
         )
     }
 }
@@ -977,7 +1150,13 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                             colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
                             modifier = Modifier.testTag("attach-button"),
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add attachment")
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = "Add attachment",
+                                modifier = Modifier
+                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .testTag("attach-button-glyph"),
+                            )
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             val itemColors = MenuDefaults.itemColors(
@@ -1072,7 +1251,9 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_stop),
                                 contentDescription = null,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier
+                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .testTag("stop-button-glyph"),
                             )
                         }
                     }
@@ -1088,7 +1269,13 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                         if (state.composer.sending) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Filled.Send, contentDescription = "Send")
+                            Icon(
+                                Icons.Filled.Send,
+                                contentDescription = "Send",
+                                modifier = Modifier
+                                    .size(ChatActionSizing.ComposerGlyph)
+                                    .testTag("send-button-glyph"),
+                            )
                         }
                     }
                 }
@@ -1210,7 +1397,13 @@ private fun AttachmentChip(
                 ),
                 modifier = Modifier.testTag("remove-attachment-${attachment.localId}"),
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "Remove ${attachment.name}")
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Remove ${attachment.name}",
+                    modifier = Modifier
+                        .size(ChatActionSizing.ComposerGlyph)
+                        .testTag("remove-attachment-${attachment.localId}-glyph"),
+                )
             }
         }
     }

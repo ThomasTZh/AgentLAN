@@ -35,6 +35,7 @@ export const STUB_THINKING = ['off', 'low', 'high'];
 export const CAPABILITY_KEYS = Object.freeze([
   'rename', 'delete', 'pin', 'archive', 'search', 'create', 'browse', 'modelPicker', 'thinkingPicker',
   'images', 'files', 'editMessage', 'retryMessage', 'stop', 'interactions', 'alerts', 'deliveryTicks', 'liveFollow',
+  'sandboxPolicy', 'agentUpdates',
 ]);
 
 function captureLogger(logs) {

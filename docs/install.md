@@ -4,7 +4,7 @@ This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
 the Android app, how to pair a phone (including the first-run nearby-device
 permission), and how to stop and uninstall each part. The app version described
-here is **1.2** (`versionCode` 4).
+here is **1.3** (`versionCode` 5).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -12,13 +12,13 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1 and v1.1:
+What was used to develop and verify v1, v1.1, v1.2 and v1.3:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.3, v1.2 and v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
@@ -377,7 +377,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.2`, versionCode 4,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.3`, versionCode 5,
 minSdk 29, targetSdk 36).
 
 ### Install and uninstall
@@ -404,11 +404,11 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.2** (`versionCode` 4). The v1.2 GitHub Release publishes
-a signed APK named `AgentLAN-v1.2.apk` with an `AgentLAN-v1.2.apk.sha256`
-checksum file; the v1.1 and v1.0 releases and their artifacts remain available
-and unchanged. All releases are signed with the same release key, so v1.2
-installs as an update over v1.1 or v1.0. Build it from source with:
+The app version is **1.3** (`versionCode` 5). The v1.3 GitHub Release publishes
+a signed APK named `AgentLAN-v1.3.apk` with an `AgentLAN-v1.3.apk.sha256`
+checksum file; the v1.2, v1.1 and v1.0 releases and their artifacts remain
+available and unchanged. All releases are signed with the same release key, so
+v1.3 installs as an update over v1.2, v1.1 or v1.0. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -438,26 +438,26 @@ APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
 clean builds of the same source produce the same release APK
-(32,364,246 bytes; SHA-256 `27f3b5b26be0ffaa71f276e8eb461333dce6dc284ef80f3063f4ac15d2a722ad`).
+(32,495,322 bytes; SHA-256 `597afcb2bec36cf2f8071772b305504f4b03a71ea6190bf0b33f89736371f2cf`).
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.2 app uses the v1.1 theme
+switch app icons with the system theme. The v1.3 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
-section 2 with the v1.2 element mappings in [theme.md](theme.md) section 7
-(v1.0 record is section 1-6 of [theme.md](theme.md)); the launcher icon
-provenance is in [assets/icon/README.md](../assets/icon/README.md).
+section 2 with the v1.2 and v1.3 element mappings in [theme.md](theme.md)
+sections 7 and 8 (v1.0 record is section 1-6 of [theme.md](theme.md)); the
+launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md).
 
-### v1.2 app behaviour
+### v1.3 app behaviour
 
 - **Palette:** light page `#FFFFFF` with neutral near-white surfaces; dark page
   `#000000`; exact Body/Accent/Success/Error/Subtle/Muted and code tokens; the
   user bubble is neutral `primaryContainer`. From v1.2 assistant prose is
   unlabelled Markdown in Body colours (`#202124` light / `#E8EAED` dark), not
   Success. Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md);
-  current mappings and measurements: [theme.md](theme.md) section 7.
+  current mappings and measurements: [theme.md](theme.md) sections 7 and 8.
 - **Complete Markdown:** headings, ordered/unordered/nested/task lists,
   blockquotes, GFM tables with per-column alignment and horizontal scroll,
   horizontal rules, fenced code with language label, line-number gutter,
@@ -502,6 +502,38 @@ provenance is in [assets/icon/README.md](../assets/icon/README.md).
   alerts and withdraws all AgentLAN notifications; Back and Home do not stop
   them. Reopening restarts alerts. Saved connections, PINs, drafts, cache and
   settings are kept.
+- **Keyboard resume (v1.3):** the soft keyboard never opens by itself when you
+  return to the app. Leaving the foreground and coming back, or Android
+  recreating the activity, clears text-entry focus and hides the IME while the
+  chat draft, composer edit state and chat-list search text survive; tapping
+  the composer or search field opens the keyboard again. The rename dialog and
+  the connection/approval sheets follow the same rule.
+- **Chat scrolling (v1.3):** a chat opens at the newest message; while at the
+  bottom, new or streamed content, keyboard/IME changes and rotation keep the
+  newest entry pinned; once you scroll up, new content never moves the view
+  and the messages you are reading keep their exact place. A small
+  `Jump to latest` pill appears only while scrolled up with unseen newer
+  content; tapping it scrolls to the latest and hides it, as does returning
+  to the bottom. Sending a prompt always jumps to the latest.
+- **Chat action sizing (v1.3):** Copy, Edit and Retry glyphs under messages,
+  notices and Work details are 16dp; Add attachment, Send, Stop and Remove
+  attachment in the composer are 18dp; every action keeps its 48dp touch
+  target, alignment, gating and accessibility label.
+- **Sandbox permissions (v1.3):** Settings has a read-only
+  `Sandbox permissions` section (between Alerts and Background) for the active
+  host. A supported host shows `Host default for new chats on <name>`, Mode,
+  Approval, Preset, Workspace root and the host's own labels verbatim plus
+  "Read-only. Sandbox permissions are controlled by the host."; a host without
+  a sandbox layer (Pi) shows `Not supported by this host`. It updates live
+  when the host changes its policy, without reconnecting, and never offers
+  editing.
+- **Subagent and Agent Teams updates (v1.3):** when the host advertises
+  `agentUpdates` (DSH), subagent settlements, Agent Teams member reports and
+  team creation cards appear as collapsed, expandable rows inline in the chat
+  (title, `label · summary` line and status). Tapping expands the full durable
+  text plus `Members`/`Tasks` and `Copy notice`; rows start collapsed on
+  history/reconnect and live rows arrive collapsed. Hosts without the
+  capability keep plain notice cards.
 
 ### First run and pairing
 
@@ -576,13 +608,14 @@ QR pairing do not. After updating host code, run
 `bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
 both packages and triggers the live reload) or restart `dsh web` once if the
 helper does not return (that ends active DSH sessions); for Pi run
-`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.2 changes (DSH
-delivery ticks, durable turn timing, the runtime thinking catalog and live
-`catalog` broadcasts) and the v1.1 mDNS binding load only after that
-reload/restart; on the phone, discovery results are logged in redacted form by
-the app's `AgentLANDiscovery` tag; `adb logcat -s AgentLANDiscovery` helps
-compare the scan with the host diagnostic. The daily phone was unavailable for
-v1.2; device checks ran on the ASUS Android 15 testing phone.
+`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.3 changes (the DSH
+helper's read-only sandbox policy and subagent/Agent Teams update rows, and
+the shared toolkit's additive fields) and the v1.2/v1.1 host changes load only
+after that reload/restart; on the phone, discovery results are logged in
+redacted form by the app's `AgentLANDiscovery` tag;
+`adb logcat -s AgentLANDiscovery` helps compare the scan with the host
+diagnostic. The daily phone was unavailable for v1.3; device checks ran on the
+ASUS Android 15 testing phone.
 
 ### "The host refused the connection" on the phone
 
@@ -649,8 +682,8 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5 for the v1.2 record and sections 5.2
-  and 5.3 for the kept v1.1 and v1.0 records).
+  [docs/testing.md](testing.md) section 5 for the v1.3 record and sections 5.2,
+  5.3 and 5.4 for the kept v1.2, v1.1 and v1.0 records).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -661,15 +694,18 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   `app/build.gradle.kts`; the Android verification record notes the build and
   test results and APK path. No step in this guide requires a local language
   model; real Pi runs need a Pi model configured by you.
-- The v1.2 Markdown, assistant colours, delivery ticks, work-details headers,
-  dynamic thinking, live DSH/Pi connections and the v1.1 permission, background
-  stop, settings, icon and theme regressions were verified on the ASUS Android
-  15 testing phone with protocol-faithful fixture hosts plus read-only real DSH
-  and Pi connections; the daily phone was unavailable. See the root
-  [README](../README.md) and [testing.md](testing.md) section 5.1 for the
-  recorded limitations, and [verification/README.md](verification/README.md)
-  for the screenshots and measured values.
+- The v1.3 keyboard resume, chat scrolling and Jump to latest, action-symbol
+  sizing, read-only sandbox permissions and collapsed/expanded agent and team
+  update rows, live DSH/Pi read-only connections and the v1.2/v1.1
+  regressions (Markdown, assistant colours, delivery ticks, work-details
+  headers, dynamic thinking, permission, background stop, settings, icon and
+  theme) were verified on the ASUS Android 15 testing phone with
+  protocol-faithful fixture hosts plus read-only real DSH and Pi connections;
+  the daily phone was unavailable. See the root [README](../README.md) and
+  [testing.md](testing.md) section 5.1 for the recorded limitations, and
+  [verification/README.md](verification/README.md) for the screenshots and
+  measured values.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.2/4), the release signing variables and `android.includeDependencyInfoInApks=false`.
-  The release APK named in section 6 is the v1.2 artifact; the v1.0 and v1.1
-  records are in their releases.
+  (1.3/5), the release signing variables and `android.includeDependencyInfoInApks=false`.
+  The release APK named in section 6 is the v1.3 artifact; the v1.2, v1.1 and
+  v1.0 records are in their releases.

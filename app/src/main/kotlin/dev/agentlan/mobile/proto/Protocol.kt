@@ -38,6 +38,7 @@ object Protocol {
         "rename", "delete", "pin", "archive", "search", "create", "browse",
         "modelPicker", "thinkingPicker", "images", "files", "editMessage",
         "retryMessage", "stop", "interactions", "alerts", "deliveryTicks", "liveFollow",
+        "sandboxPolicy", "agentUpdates",
     )
 
     val COMMANDS: List<String> = listOf(

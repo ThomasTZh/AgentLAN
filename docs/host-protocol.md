@@ -241,7 +241,7 @@ harness behind a discovered or manually entered address.
   "harness": "dsh",
   "name": "Desk DSH",
   "version": "0.1.0",
-  "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": true },
+  "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": true, "sandboxPolicy": true },
   "auth": { "cookie": "agentlan_session", "pinLength": 6 },
   "endpoints": {
     "info": "/agentlan/v1/info",
@@ -256,7 +256,10 @@ harness behind a discovered or manually entered address.
 
 `capabilities` always contains every capability key from section 7 (booleans).
 The response contains no secrets and no session data. Clients MUST ignore
-unknown fields.
+unknown fields. `/info` is unauthenticated, so it carries the `sandboxPolicy`
+capability flag but never the `sandbox` policy object (which includes a
+workspace path); hosts send that only in the authenticated `hello`, `catalog`
+and session summaries.
 
 ### 5.2 `POST /agentlan/v1/login`
 
@@ -431,7 +434,22 @@ The first message on every WebSocket connection:
   "name": "Desk DSH",
   "version": "0.1.0",
   "serverTime": 1800000000000,
-  "capabilities": { "rename": true, "pin": true, "archive": true },
+  "capabilities": { "rename": true, "pin": true, "archive": true, "sandboxPolicy": true, "agentUpdates": true },
+  "sandbox": {
+    "mode": "workspace-write",
+    "modeLabel": "Workspace Write",
+    "workspaceRoot": "/home/me/projects/site",
+    "approval": "ask",
+    "approvalLabel": "Ask when approval is needed",
+    "preset": "workspace-write",
+    "presetLabel": "Workspace Write",
+    "presets": [
+      { "id": "read-only", "label": "Read Only" },
+      { "id": "workspace-write", "label": "Workspace Write" },
+      { "id": "danger-full-access", "label": "Full access" }
+    ],
+    "editable": false
+  },
   "models": [
     {
       "id": "deepseek-flash",
@@ -518,6 +536,20 @@ The first message on every WebSocket connection:
   name. A catalog refresh may change the derived `modelPicker` /
   `thinkingPicker` flags (for example when providers or credentials appear);
   the `catalog` event carries the complete refreshed capabilities.
+- `sandbox` (optional, additive within protocol 1, v1.3): the host's current
+  default sandbox/permission policy for new sessions, present only when
+  `capabilities.sandboxPolicy` is true. It uses the `SandboxPolicy` shape in
+  section 8.8. `/info` carries only the capability flag, never this object.
+  The `catalog` event (section 10.9) replaces it when the host default changes,
+  and every `SessionSummary.sandbox` carries the effective policy for that
+  session. Hosts without an analogous policy advertise `sandboxPolicy: false`
+  and send no `sandbox` fields.
+- `agentUpdates` (optional, additive within protocol 1, v1.3): when true the
+  host normalizes subagent and Agent Teams updates into `agentUpdate`
+  transcript items (section 8.9) carried by `sessions.open` and live
+  `transcript` events. DSH advertises `true`; Pi advertises `false` (it has no
+  subagent or agent-team runtime). The rows are ordinary transcript items, so
+  they add no command, event type or data object of their own.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
@@ -539,6 +571,8 @@ The first message on every WebSocket connection:
 | `alerts` | `alerts.watch` supported | DSH and Pi `true` |
 | `deliveryTicks` | Host emits `delivery` events with `sent`/`read` phases | Pi `true` (local exact), DSH `true` (cloud approximation); see section 10.5 |
 | `liveFollow` | Live-follow events for opened sessions | DSH and Pi `true` |
+| `sandboxPolicy` | Host reports its current read-only sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`) | DSH `true` when its sandbox-policy service is mounted; Pi `false` (no sandbox/permission layer); see section 8.8 |
+| `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `agentUpdate` transcript rows | DSH `true` (DSH subagent settlements, native agent/team messages and the Agent Teams plugin's member reports, notices and team creation cards); Pi `false` (no subagent/agent-team runtime); see section 8.9 |
 
 Each connection offers only the actions its host advertises through
 capabilities: clients MUST hide an action whose capability is `false` and MUST
@@ -600,7 +634,17 @@ available when its handler exists):
   "pendingInteractions": 0,
   "preview": "Last message preview",
   "model": "deepseek-flash",
-  "thinking": "low"
+  "thinking": "low",
+  "sandbox": {
+    "mode": "workspace-write",
+    "modeLabel": "Workspace Write",
+    "workspaceRoot": "/home/me/projects/site",
+    "approval": "ask",
+    "approvalLabel": "Ask when approval is needed",
+    "preset": "workspace-write",
+    "presetLabel": "Workspace Write",
+    "editable": false
+  }
 }
 ```
 
@@ -609,6 +653,12 @@ available when its handler exists):
 - `pinned`, `archived`, `running` default to `false`; `pendingInteractions` is
   the number of pending interactions (0 when none). `preview`, `model`,
   `thinking` are optional.
+- `sandbox` (optional, additive, v1.3): the effective read-only
+  `SandboxPolicy` for this session (section 8.8), present only when the
+  connection advertises `sandboxPolicy: true` and the host can determine the
+  policy. It is never sent when the capability is false. Hosts republish the
+  summary as a `session` `updated` event when a live permission change occurs
+  (section 10.1).
 - **Valid pair invariant:** when `thinking` is present and `model` is known,
   `thinking` MUST be one of that model's `thinking` ids from the latest
   `hello`. When the model has no levels, hosts omit `thinking`. Hosts
@@ -647,7 +697,8 @@ available when its handler exists):
 - `role`: `user`, `assistant` or `system`.
 - `kind`: `message`, `thinking`, `tool`, `notice` or `error`.
 - `text`: message body (assistant prose is Markdown), thinking text, tool
-  output/summary, or notice/error text.
+  output/summary, or notice/error text. On an `agentUpdate` row (section 8.9)
+  it is the full expandable detail body.
 - `status`: `streaming`, `complete`, `failed` or `stopped` (optional; absent
   means complete). Streaming items appear in `sessions.open` transcripts with
   their current text.
@@ -666,6 +717,11 @@ available when its handler exists):
 - `editOf`: id of the user message this message replaces (an edit).
 - `retryOf`: id of the assistant message this message regenerates (a retry).
 - `meta`: optional host-specific object; clients ignore unknown content.
+- `agentUpdate` (optional, additive within protocol 1, v1.3): the structured
+  payload carried by a collapsed subagent or Agent Teams update row. Such a row
+  uses `kind: "notice"`, `role: "system"` and this object; hosts set it only
+  when `capabilities.agentUpdates` is true (section 8.9). v1 clients that do
+  not know the payload keep rendering the notice `text`.
 - `id` is stable within a session. Transcript ordering is by `createdAt` then
   array order.
 
@@ -790,6 +846,181 @@ data is additive and uses existing timestamps plus the optional `turn` block.
   thinking text may be used as an optional one-line detail). Tool input values
   such as `command`/`cmd`, `path`, `pattern`, `query`, `url` or `question` may
   provide the detail line exactly as they arrive in `tool.input`.
+
+### 8.8 SandboxPolicy (v1.3, additive)
+
+The read-only `SandboxPolicy` object reports the current execution
+sandbox/permission policy a host applies to commands and file tools. It is
+additive within protocol 1 and appears in three places:
+
+- `hello.sandbox` (and `catalog.sandbox`, section 10.9): the host's current
+  default policy for new sessions, when `capabilities.sandboxPolicy` is true.
+- `SessionSummary.sandbox` (section 8.2): the effective policy for one session,
+  when the host can determine it.
+- Never in `/info`: that endpoint is unauthenticated and carries only the
+  capability flag.
+
+The object uses host-defined policy ids and display labels so clients render
+the host's own vocabulary (as with per-model thinking levels) instead of
+hardcoding known mode sets:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `mode` | string | yes | Host policy mode id for file effects and the commands/tools the host confines. |
+| `modeLabel` | string | no | Display label for `mode`. |
+| `workspaceRoot` | string | no | Absolute folder `workspace-write` may write under: the host fallback root in `hello`/`catalog`, the session workspace folder in a summary. |
+| `approval` | string | no | Host approval policy id. |
+| `approvalLabel` | string | no | Display label for `approval`. |
+| `preset` | string | no | Current/default permission preset id. |
+| `presetLabel` | string | no | Display label for `preset`. |
+| `presets` | array | no | Host-level only (never per session): selectable presets in host order as `{ "id", "label", "description"? }`. |
+| `editable` | boolean | yes | Whether a client may change the policy. Always `false` in v1.3; clients MUST NOT offer editing unless a host sends `true`. |
+
+- **DSH.** The object mirrors DSH's own services: `mode` is the sandbox
+  file-effect policy (`read-only`, `workspace-write`, `danger-full-access`;
+  labels `Read Only`, `Workspace Write`, `Full access`), `approval` is the
+  approval policy (`ask`, `never`; labels `Ask when approval is needed` /
+  `Auto-reject approval requests`), and `preset` is the DSH permission preset
+  (`read-only`, `workspace-write`, `danger-full-access`, `auto` = `Auto
+  review`, `custom` = `Custom`). `hello.sandbox` is the default preset a new
+  session receives plus the deployment fallback root. `SessionSummary.sandbox`
+  is the session's effective policy: its durable `sandbox/mode` and
+  `approval/policy` events (or the default knobs when it has none), the session
+  workspace as `workspaceRoot`, and the matching preset (`custom` when no
+  preset matches). DSH's sandbox vocabulary governs file effects for confined
+  commands and file tools; it does not manage network access, so no network
+  field is sent.
+- **Pi.** Pi has no analogous sandbox/permission layer: it advertises
+  `sandboxPolicy: false` and sends no `sandbox` object. A client shows a clear
+  unsupported/unavailable state for that connection instead of inventing a
+  policy.
+- **Read-only.** v1.3 exposes the current policy for display only. No host
+  advertises `editable: true`; clients MUST NOT add an edit affordance unless
+  a host later sends `true`.
+- **Live changes.** When DSH records a permission preset, sandbox mode or
+  approval change for a session, the host publishes a `session` `updated`
+  event whose summary carries the new `sandbox` to connections that opened the
+  chat. When the host default policy changes, the host publishes a `catalog`
+  event with the replacement `sandbox` (section 10.9).
+- **Unsupported vs unknown.** `sandboxPolicy: false` means the host cannot
+  report a policy at all; clients show unsupported. With the capability true, a
+  missing `hello.sandbox` or `SessionSummary.sandbox` means the host could not
+  determine that policy; clients show it as unavailable (or fall back to the
+  host policy) rather than guessing. `sessions.open` resolves the exact session
+  policy from the durable log when its list row had no hint.
+- Unknown keys and fields not listed here MUST be ignored. Labels and ids are
+  host data shown verbatim; clients gate visibility on `capabilities.sandboxPolicy`,
+  never on the harness name.
+
+### 8.9 Agent updates: subagent and Agent Teams rows (v1.3, additive)
+
+DSH web shows background agent work in the main chat as collapsed inline
+notices: a turn woken by another agent's message (`Task message received`,
+`Team message received`, `Subtask status updated`) or a context row with a
+one-line summary, expandable to the full durable text. Its Agent Teams plugin
+also renders a compact team card (team name, members and a side-panel button)
+for each successful `agent_teams_create` result; the side panel itself gets
+the full roster and task board from the plugin's state files, outside the
+session log. AgentLAN normalizes the main-session part into additive
+`agentUpdate` rows so the phone can show DSH web-style collapsed rows and
+expand them inline without the side window.
+
+- **Transport.** An agent update is a normal `TranscriptItem` with
+  `kind: "notice"`, `role: "system"`, `status: "complete"`, a stable `id`
+  (`update_<n>`), `createdAt`/`updatedAt` equal to the durable event time,
+  optional `runId` of the turn the update belongs to, `text` equal to the full
+  expandable detail body (the durable message/notice text, or the create tool
+  output), and the `agentUpdate` object below. Updates arrive in
+  `sessions.open` transcript snapshots and in live `transcript` events
+  (section 10.2) as full replacement snapshots. They add no command, event
+  type, or new `kind`, so v1 clients that do not know `agentUpdate` keep
+  showing a plain notice row.
+- **Payload.** `agentUpdate` has required `family`, `type` and `title`; every
+  other field is optional so a host sends only what it knows:
+  - `family`: producer family. Known values: `agentTeam`, `subagent`.
+  - `type`: update kind. Known values: `memberMessage`, `teamNotice`,
+    `teamCreated`, `subagentSettled`, `agentMessage`, `teamMessage`.
+  - `title`: collapsed row title supplied by the host (for example
+    `Agent Teams message` or `Subtask status updated`).
+  - `label`: primary actor/team label (member name, child label, team name,
+    sender name).
+  - `summary`: one-line collapsed summary, whitespace-collapsed and bounded by
+    the host.
+  - `status` / `statusLabel`: normalized state token and its display label.
+    Known tokens: `pending`, `running`, `completed`, `failed`, `stopped`,
+    `cancelled`; hosts may pair a token with a more specific label (`Claimed`,
+    `In progress`, `Staged`, `Approved`). Omit both when there is no state.
+  - `actor`: `{ "name"?, "sessionId"? }` for the agent behind the update (at
+    least one field).
+  - `team`: `{ "id"?, "name"? }` (at least one field).
+  - `task`: `{ "id", "attemptId"?, "status"? }`; `task.status` is the
+    harness's own task status id (DSH Agent Teams: `pending`, `claimed`,
+    `in_progress`, `completed`, `failed`, `cancelled`).
+  - `members`: `[{ "id"?, "name", "role"?, "status"? }]` team roster snapshot
+    for a team creation card.
+  - `tasks`: `[{ "id", "subject"?, "assignee"?, "status"? }]` plan task snapshot
+    for a team creation card.
+  - `turn`: host turn number the update belongs to.
+  - `groupId`: grouping key, `team:<teamId>` for team-scoped rows,
+    `subagent:<childSessionId>` for other subagent rows, or `member:<name>`
+    for an Agent Teams message whose team is not yet known.
+  - `order`: host monotonic session order (DSH event sequence) within the
+    transcript.
+  - `startedAt`: when the underlying child/team work began (child session
+    creation time or team-create call time), epoch milliseconds.
+- **DSH mapping.**
+  - Agent Teams member reports (`user/message` with `source.kind =
+    "agent-teams"` written as `AgentTeams message from member <name>:`) become
+    `memberMessage`: `label`/`actor.name` = member, `actor.sessionId` from the
+    matching `subagent/catalog` child label, `task` and `status` from the
+    `[Source task <id>, attempt_id <id>, status=<status>]` header when present,
+    `summary` = first body line, `team`/`groupId` from the session's current
+    team card or catalog label, `startedAt` = child creation time, `text` =
+    full content.
+  - Agent Teams control notices (`source.kind = "agent-teams"`, for example a
+    staged plan approval) become `teamNotice`; a plan approval carries
+    `status: "running"`, `statusLabel: "Approved"` and the team name.
+  - A successful `agent_teams_create` tool result becomes `teamCreated`:
+    `label`/`team` = the team, `summary` = team description (or member count),
+    `status`/`statusLabel` = `pending`/`Staged` or `running`/`Running`,
+    `members`/`tasks` from the result metadata and plan arguments, `text` =
+    tool output, `startedAt` = tool-call time. This is the inline equivalent of
+    DSH web's team card.
+  - `subagent-settled` (DSH runtime settlement notice; `source.summary`,
+    `source.senderSessionId`) becomes `subagentSettled`: `label` = resolved
+    child label (member name for `agent-teams:<team>:<member>` labels,
+    otherwise the native subagent label; omitted when the catalog has no
+    entry), `status` = `completed`/`failed`/`stopped` derived from the runtime
+    summary only, `summary` = `source.summary` with the child session id
+    replaced by the label, `actor.sessionId` = child, `startedAt` = child
+    creation time, `groupId` = `team:<teamId>` for a team member or
+    `subagent:<childSessionId>` otherwise, `text` = full content including the
+    closing message.
+  - Native DSH `agent-message` relays become `agentMessage` (`Task message
+    received`); native Agent Teams `team-message` peer messages become
+    `teamMessage` (`Team message received`). Both keep the durable content as
+    `text`, the sender in `actor`, and `team`/`groupId` where the source names
+    a team.
+  - Other non-human `user/message` sources (`runtime-context`, skill catalogs
+    and instructions, plan-mode notices, tool-jobs, compaction checkpoints,
+    `agent-teams-command`, ...) are not agent updates and stay out of the
+    transcript.
+- **History, live and reconnect.** `sessions.open`, live `transcript` events
+  and a reconnect rebuild the same rows from the durable log. Agent Teams
+  roster/task-board state that only the desktop plugin side panel reads from
+  its state files (beyond the main-session events) is not part of this
+  contract; inline expansion uses the update `text` and the structured fields
+  above.
+- **Grouping and order.** `createdAt` plus `order` keep rows in conversation
+  order with the existing transcript items; `turn` and `runId` tie a row to
+  its turn; `groupId` groups team-scoped or child-scoped rows; `startedAt`
+  gives the underlying work start when known. Agent update rows stay top-level
+  transcript items and are never folded into Work details groups (those
+  contain `thinking` and `tool` items only).
+- **Unsupported hosts.** A host without an analogous runtime advertises
+  `agentUpdates: false` and sends no `agentUpdate` items; clients hide or
+  explain the feature from the capability rather than guessing. Pi is such a
+  host.
 
 ---
 
@@ -1108,7 +1339,11 @@ rewind, external edit). Clients replace their local list for the session.
 User items carry the optional `turn` timing block (section 8.7) when the host
 knows it; live clients complete a running turn's end time/status from the
 terminal `run` event (section 10.4), while `sessions.open` and later snapshots
-reproduce the stored timing after reconnect.
+reproduce the stored timing after reconnect. When `capabilities.agentUpdates`
+is true, snapshots also carry subagent and Agent Teams updates as `notice`
+items with the optional `agentUpdate` payload (section 8.9); the host
+publishes a new full snapshot when such an update arrives, and a reconnect
+reproduces the same rows from durable history.
 
 ### 10.3 `assistant`, `thinking`, `tool`
 
@@ -1269,21 +1504,37 @@ reproduce the stored timing after reconnect.
   "thinking": [ /* same ThinkingOption union as hello.thinking */ ],
   "defaultModel": "acme-cloud/unseen-1",
   "defaultThinking": "zen",
-  "capabilities": { "rename": true, "thinkingPicker": true, "modelPicker": true }
+  "capabilities": { "rename": true, "thinkingPicker": true, "modelPicker": true, "sandboxPolicy": true },
+  "sandbox": {
+    "mode": "workspace-write",
+    "modeLabel": "Workspace Write",
+    "workspaceRoot": "/home/me/projects/site",
+    "approval": "ask",
+    "approvalLabel": "Ask when approval is needed",
+    "preset": "workspace-write",
+    "presetLabel": "Workspace Write",
+    "presets": [{ "id": "read-only", "label": "Read Only" }, { "id": "workspace-write", "label": "Workspace Write" }],
+    "editable": false
+  }
 }
 ```
 
 - An additive, connection-wide event sent to every connected client when the
-  host's model/thinking catalog or derived capabilities change after `hello`.
+  host's model/thinking catalog, derived capabilities or host sandbox policy
+  change after `hello`.
   It has no `sessionId`, is not an alert event and is not sent through
   `host.publish`; the shared server broadcasts it via `host.applyCatalog`
   (section 12). Existing v1 clients that do not know this event type ignore it
   and keep their previous catalog until reconnect.
 - It is a full replacement: `models`, `thinking`, `defaultModel`,
-  `defaultThinking` and `capabilities` replace the values from `hello` and any
-  earlier `catalog` event. `defaultModel`/`defaultThinking` are omitted when
-  none; `capabilities` is the complete set of capability flags. There is no
-  revision field: WebSocket order is authoritative and the last catalog wins.
+  `defaultThinking`, `capabilities` and `sandbox` replace the values from
+  `hello` and any earlier `catalog` event. `defaultModel`/`defaultThinking` are
+  omitted when none; `capabilities` is the complete set of capability flags.
+  `sandbox` is the host-level `SandboxPolicy` (section 8.8) and is present when
+  `capabilities.sandboxPolicy` is true; if the capability becomes false or the
+  host has no policy, `sandbox` is omitted and clients clear the previously
+  known host policy. There is no revision field: WebSocket order is
+  authoritative and the last catalog wins.
 - On receipt, clients replace the catalog/capabilities and re-resolve the
   current session's `model`/`thinking` strictly within the selected model's
   new `thinking` list (keep a valid level, otherwise that model's
@@ -1335,6 +1586,7 @@ const host = createHostServer({
   thinking: [ /* hello catalog */ ],
   defaultModel: 'deepseek-flash',
   defaultThinking: 'low',
+  sandbox: { /* optional host SandboxPolicy (section 8.8); sent only when capabilities.sandboxPolicy is true */ },
   logger: createLogger({ name: 'agentlan:dsh' }),
   adapter: {
     sessionsList(params, ctx) {},
@@ -1398,7 +1650,20 @@ await host.start();
   relativePath? }`.
 - `alertsSnapshot` returns pending interactions and active runs for
   `alerts.watch` snapshots. `getSessionSummary` is synchronous and used to
-  enrich alert copies and `session` events.
+  enrich alert copies and `session` events; keep its summary's `sandbox` field
+  current so those copies carry the effective policy too.
+- Sandbox policy (v1.3, section 8.8): the optional `sandbox` host option is
+  sent as `hello.sandbox` only when `capabilities.sandboxPolicy` is true (the
+  server drops it otherwise, and `/info` never includes it). Every handler
+  returning a `SessionSummary` may attach the session's effective read-only
+  `SandboxPolicy` as `sandbox`; hosts that cannot determine one omit the field.
+  `refreshCatalog`/`host.applyCatalog({ sandbox })` replaces the host-level
+  policy and broadcasts it in `catalog` (omit `sandbox` from an update to keep
+  the previous one; pass `null` to clear it). Adapters publish a permission
+  change outside a command response with
+  `host.broadcastSession(sessionId, 'updated', summary)`; hosts whose harness
+  has no analogous policy advertise `sandboxPolicy: false` and send no
+  `sandbox` fields.
 - `InteractionStore` (`hosts/shared/src/interactions.js`) tracks pending
   approvals/questions: `add(interaction, { sessionId })`,
   `answer({ sessionId, interactionId, answer, answeredBy? })`,
@@ -1411,12 +1676,32 @@ await host.start();
   folders for `workspace.browse`; `resolveWorkspace` validates a folder for
   `sessions.create`. Hosts MUST use it (or equivalent checks) so browsing and
   uploads stay inside allowed roots.
+- Agent updates (v1.3, section 8.9): adapters whose harness exposes subagent
+  or agent-team activity advertise `agentUpdates: true` and include `notice`
+  transcript items with an `agentUpdate` payload in `sessions.open` snapshots
+  and live `transcript` events; the shared server relays them unchanged and
+  adds no state. Hosts must produce the same rows from durable history and
+  live events, keep their ids/order stable, and send no `agentUpdate` payloads
+  while the capability is false. `normalizeTranscriptItem` validates and
+  normalizes the optional payload when a host uses it. Hosts without an
+  analogous runtime advertise `agentUpdates: false`.
 - DSH: keeps its web UI and adds a helper plugin/host; the loopback pairing
-  page is served through `handleHttp` and restricted to loopback peers.
+  page is served through `handleHttp` and restricted to loopback peers. It
+  advertises `sandboxPolicy: true` when DSH's `sandboxPolicy` service is
+  mounted and maps `hello.sandbox` from the default preset plus deployment
+  fallback root and `SessionSummary.sandbox` from each session's permission
+  state (see section 8.8). It advertises `agentUpdates: true` and normalizes
+  DSH subagent settlements and relayed messages, native Agent Teams messages,
+  and the Agent Teams plugin's member reports, control notices and
+  `agent_teams_create` team cards into collapsed rows (see section 8.9);
+  `capabilities.agentUpdates: false` disables the rows and the capability.
 - Pi: owns live Pi sessions (one Pi RPC child per live session, multiplexed to
   all clients), default port 7691, and a loopback-only desktop page using this
   same protocol. Pi uploads of general files go into a host-managed folder in
-  the selected workspace and are referenced by `workspacePath`.
+  the selected workspace and are referenced by `workspacePath`. Pi advertises
+  `sandboxPolicy: false` and sends no `sandbox` fields; it has no subagent or
+  agent-team runtime, advertises `agentUpdates: false` and sends no
+  `agentUpdate` payloads.
 
 ---
 
@@ -1449,6 +1734,19 @@ A host or client conforms to v1 when:
       every error uses one of the eight frozen codes.
 - [ ] Capability gating precedes parameter validation; disabled features return
       `Not supported yet: ...` messages.
+- [ ] Sandbox policy: hosts with an analogous policy advertise
+      `sandboxPolicy: true`, send a normalized read-only `SandboxPolicy` in
+      `hello.sandbox` (and `catalog.sandbox` on change), keep
+      `SessionSummary.sandbox` current in command results, `session` events and
+      alert copies, and publish a `session` `updated` event when a live
+      permission change occurs; other hosts advertise `false` and send no
+      `sandbox` fields; `/info` never carries the policy object.
+- [ ] Agent updates: hosts with subagent or agent-team activity advertise
+      `agentUpdates: true` and send collapsed `notice` items carrying
+      `agentUpdate` (section 8.9) in `sessions.open` and live `transcript`
+      events with stable ids, label/title/summary/status, grouping/order and
+      timing; history, live and reconnect agree; other hosts advertise `false`
+      and send no `agentUpdate` payloads.
 - [ ] Opened sessions receive all events; alert subscribers receive only
       interaction, terminal run and error events with a `session` summary.
 - [ ] Uploads are authenticated multipart uploads with kind, size and count
@@ -1472,5 +1770,9 @@ A host or client conforms to v1 when:
   capability/command/event set. Clients that do not know the harness show a
   clear "not supported yet" message; hosts of unknown harnesses still serve
   `/info`, mDNS and `hello` so the client can identify them.
-- The eight error codes, sixteen commands, eighteen capability keys and event
-  types in this document are frozen for v1.
+- The eight error codes, sixteen commands, twenty capability keys and nine
+  event types in this document are frozen for v1. v1.3 adds the additive
+  `sandboxPolicy` and `agentUpdates` capability keys, the `SandboxPolicy`
+  object on `hello`, `catalog` and `SessionSummary`, the `agentUpdate` payload
+  on `notice` transcript items (section 8.9), and no new command, item kind or
+  event type.

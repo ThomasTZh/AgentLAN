@@ -19,6 +19,7 @@ import {
   isPlainObject,
   modelThinkingIds,
   normalizeAttachment,
+  normalizeSandboxPolicy,
   normalizeSessionSummary,
   normalizeWorkspace,
   resolveModelThinking,
@@ -230,6 +231,21 @@ export function buildCatalogPresentation(rawCatalog) {
   };
 }
 
+/** A DSH row's optional sandbox policy; malformed policy data is ignored, never fatal. */
+function normalizeInfoSandbox(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  try {
+    return normalizeSandboxPolicy(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when two compact policy objects describe the same state. */
+function sameSandbox(left, right) {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
 /** DSH host session row consumed by the adapter (see README for the seam contract). */
 function normalizeInfoRow(raw) {
   if (!isPlainObject(raw) || typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) return null;
@@ -247,6 +263,7 @@ function normalizeInfoRow(raw) {
     archived: raw.archived === true,
     blank: raw.blank === true,
     selectedModel: isPlainObject(raw.selectedModel) ? { ...raw.selectedModel } : undefined,
+    sandbox: normalizeInfoSandbox(raw.sandbox),
   };
 }
 
@@ -271,6 +288,7 @@ export class DshAdapter {
     this.roots = this.config.roots;
     this.host = null;
     this.capabilities = null;
+    this.hostSandbox = undefined;
     this.available = {};
     this.catalog = buildCatalogPresentation(null);
     this.catalogRefreshQueue = Promise.resolve();
@@ -338,6 +356,7 @@ export class DshAdapter {
       models: this.catalog.models,
       thinking: this.catalog.thinking,
     });
+    this.hostSandbox = this.readHostSandbox();
     if (typeof this.services.subscribe === 'function') {
       this.subscription = this.services.subscribe({
         onSessionEvent: (sessionId, event) => this.handleIncomingEvent(sessionId, event),
@@ -357,7 +376,7 @@ export class DshAdapter {
     return this.describe();
   }
 
-  /** Catalogs and capabilities for constructing the shared host server. */
+  /** Catalogs, capabilities and the host sandbox policy for the shared host server. */
   describe() {
     return {
       capabilities: { ...this.capabilities },
@@ -368,7 +387,74 @@ export class DshAdapter {
       thinking: this.catalog.thinking.map((level) => ({ ...level })),
       defaultModel: this.catalog.defaultModel,
       defaultThinking: this.catalog.defaultThinking,
+      // Present only when the helper advertises sandboxPolicy; absent otherwise.
+      ...(this.hostSandbox ? { sandbox: this.hostSandbox } : {}),
     };
+  }
+
+  // ------------------------------------------------------ sandbox policy --
+
+  /** True when the helper advertises the read-only sandbox-policy capability. */
+  sandboxEnabled() {
+    return this.capabilities?.sandboxPolicy === true;
+  }
+
+  /** Read the host default policy from DSH services, or undefined when unsupported. */
+  readHostSandbox() {
+    if (!this.sandboxEnabled()) return undefined;
+    try {
+      if (typeof this.services.hostSandboxPolicy !== 'function') return undefined;
+      const raw = this.services.hostSandboxPolicy();
+      return raw ? normalizeSandboxPolicy(raw) : undefined;
+    } catch (error) {
+      this.logger.warn('DSH host sandbox policy unavailable', { message: error?.message ?? String(error) });
+      return undefined;
+    }
+  }
+
+  /**
+   * Read one session's effective policy. Live sessions resolve from DSH's
+   * services; a cold session needs its durable `events` (sessions.open reads
+   * them) or a list-row hint, so callers without either get undefined.
+   */
+  readSessionSandbox(sessionId, options = {}) {
+    if (!this.sandboxEnabled()) return undefined;
+    try {
+      const raw =
+        typeof this.services.sessionSandboxPolicy === 'function'
+          ? this.services.sessionSandboxPolicy(sessionId, options)
+          : undefined;
+      return raw ? normalizeSandboxPolicy(raw) : undefined;
+    } catch (error) {
+      this.logger.warn('DSH session sandbox policy unavailable', {
+        message: error?.message ?? String(error),
+      });
+      return undefined;
+    }
+  }
+
+  /**
+   * Update one remembered session's sandbox policy and publish the refreshed
+   * summary to open clients when it actually changed.
+   */
+  async applySessionSandbox(sessionId, sandbox) {
+    if (!sandbox) return false;
+    const info = await this.getInfo(sessionId).catch(() => null);
+    if (!info) return false;
+    if (sameSandbox(info.sandbox, sandbox)) return false;
+    info.sandbox = sandbox;
+    this.infoCache.set(sessionId, info);
+    const summary = this.summaryFromInfo(info);
+    if (summary && this.host && typeof this.host.broadcastSession === 'function') {
+      this.host.broadcastSession(sessionId, 'updated', summary);
+    }
+    return true;
+  }
+
+  /** DSH recorded a permission preset/mode/approval change for this session. */
+  async handlePermissionEvent(sessionId) {
+    const sandbox = this.readSessionSandbox(sessionId);
+    if (sandbox) await this.applySessionSandbox(sessionId, sandbox);
   }
 
   // ------------------------------------------------------------ catalogs --
@@ -406,6 +492,7 @@ export class DshAdapter {
       models: this.catalog.models,
       thinking: this.catalog.thinking,
     });
+    this.hostSandbox = this.readHostSandbox();
     const description = this.describe();
     if (this.host && typeof this.host.applyCatalog === 'function') {
       const result = this.host.applyCatalog(
@@ -417,7 +504,11 @@ export class DshAdapter {
         // A catalog change can make stored thinking levels invalid for the
         // selected model; republish every session summary we already loaded so
         // open clients see the refreshed valid pair after the catalog event.
+        // A host-default sandbox change can likewise move a session without its
+        // own permission override, so re-read the policy for live sessions.
         for (const [sessionId, info] of [...this.infoCache]) {
+          const sandbox = this.readSessionSandbox(sessionId);
+          if (sandbox) info.sandbox = sandbox;
           const summary = this.summaryFromInfo(info);
           if (summary) this.host.broadcastSession(sessionId, 'updated', summary);
         }
@@ -705,6 +796,11 @@ export class DshAdapter {
       await this.handleModelSelection(sessionId, event.data);
       return;
     }
+    if (event.type === 'permission/preset' || event.type === 'sandbox/mode' || event.type === 'approval/policy') {
+      // DSH's durable permission policy events (log-only, never transcript).
+      await this.handlePermissionEvent(sessionId);
+      return;
+    }
     if (event.type === 'user/message') {
       const reply = parseQuestionReply(event.data);
       if (reply) {
@@ -843,11 +939,20 @@ export class DshAdapter {
     return this.turnRuns.get(sessionId)?.get(turn) ?? `run_turn_${turn}`;
   }
 
+  rememberInfo(row) {
+    const info = normalizeInfoRow(row);
+    if (!info) return null;
+    // A cold list row may carry no sandbox hint (for example a `custom` preset
+    // only resolvable from the durable log). Keep the policy already learned
+    // for this session instead of dropping it on the next list refresh.
+    const existing = this.infoCache.get(info.sessionId);
+    if (!info.sandbox && existing?.sandbox) info.sandbox = existing.sandbox;
+    this.infoCache.set(info.sessionId, info);
+    return info;
+  }
+
   rememberInfos(rows) {
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const info = normalizeInfoRow(row);
-      if (info) this.infoCache.set(info.sessionId, info);
-    }
+    for (const row of Array.isArray(rows) ? rows : []) this.rememberInfo(row);
   }
 
   async getInfo(sessionId) {
@@ -910,6 +1015,8 @@ export class DshAdapter {
         pendingInteractions: this.interactions.pendingCount(info.sessionId),
         model,
         thinking,
+        // Only advertise a policy when the helper advertises the capability.
+        sandbox: this.sandboxEnabled() ? info.sandbox : undefined,
       });
     } catch (error) {
       this.logger.warn('DSH session summary failed', { message: error?.message ?? String(error) });
@@ -957,7 +1064,9 @@ export class DshAdapter {
     }
     const limit = params.limit ?? DEFAULT_LIST_LIMIT;
     const page = filtered.slice(offset, offset + limit);
-    const sessions = page.map((row) => this.summaryFromInfo(normalizeInfoRow(row))).filter(Boolean);
+    const sessions = page
+      .map((row) => this.summaryFromInfo(this.infoCache.get(row.sessionId) ?? normalizeInfoRow(row)))
+      .filter(Boolean);
     const nextOffset = offset + page.length;
     const result = { sessions };
     if (nextOffset < filtered.length) result.nextCursor = String(nextOffset);
@@ -979,7 +1088,7 @@ export class DshAdapter {
       .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
     for (const row of titleRows) {
       if (results.length >= limit) break;
-      const summary = this.summaryFromInfo(normalizeInfoRow(row));
+      const summary = this.summaryFromInfo(this.infoCache.get(row.sessionId) ?? normalizeInfoRow(row));
       if (!summary || included.has(row.sessionId)) continue;
       included.add(row.sessionId);
       results.push({ session: summary, match: 'title', snippet: row.title.slice(0, 240) });
@@ -989,7 +1098,7 @@ export class DshAdapter {
       if (!isPlainObject(hit) || typeof hit.sessionId !== 'string' || included.has(hit.sessionId)) continue;
       const row = byId.get(hit.sessionId);
       if (!row) continue;
-      const summary = this.summaryFromInfo(normalizeInfoRow(row));
+      const summary = this.summaryFromInfo(this.infoCache.get(hit.sessionId) ?? normalizeInfoRow(row));
       if (!summary) continue;
       included.add(hit.sessionId);
       results.push({
@@ -1073,6 +1182,12 @@ export class DshAdapter {
       });
       if (info) this.infoCache.set(sessionId, info);
     }
+    if (info && !info.sandbox) {
+      // A brand-new session's list row can predate its projection cache; ask
+      // the live DSH services (or the row hint) for the current policy.
+      const sandbox = this.readSessionSandbox(sessionId);
+      if (sandbox) info.sandbox = sandbox;
+    }
     return { session: this.summaryFromInfo(info) };
   }
 
@@ -1082,6 +1197,14 @@ export class DshAdapter {
     if (!info) throw new HostError('not-found', 'Chat not found.');
     const log = await this.services.readSessionEvents(sessionId);
     const events = Array.isArray(log?.events) ? log.events : [];
+
+    // A cold session's list row only carries its preset hint; the durable log
+    // read for this open resolves the exact effective policy (notably for a
+    // `custom` preset with no matching bundle). A live session resolves from
+    // DSH's services instead of the log.
+    const refinedSandbox = this.readSessionSandbox(sessionId, { events, cwd: info.cwd });
+    if (refinedSandbox) await this.applySessionSandbox(sessionId, refinedSandbox);
+
     const maxSeq = maxEventSeq(events);
     const previous = this.lastSeq.get(sessionId);
     if (previous === undefined || maxSeq > previous) this.lastSeq.set(sessionId, maxSeq);
@@ -1100,6 +1223,7 @@ export class DshAdapter {
     const state = TranscriptState.fromEvents(sessionId, events, {
       now: this.now,
       runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
+      agentUpdates: this.capabilities?.agentUpdates !== false,
     });
     this.transcripts.set(sessionId, state);
 

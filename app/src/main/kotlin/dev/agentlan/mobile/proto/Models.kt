@@ -29,6 +29,8 @@ data class Capabilities(
     val alerts: Boolean = false,
     val deliveryTicks: Boolean = false,
     val liveFollow: Boolean = false,
+    val sandboxPolicy: Boolean = false,
+    val agentUpdates: Boolean = false,
 )
 
 @Serializable
@@ -101,6 +103,34 @@ data class HelloMessage(
     val thinking: List<ThinkingOption> = emptyList(),
     val defaultModel: String? = null,
     val defaultThinking: String? = null,
+    /** Host-level default [SandboxPolicy] for new sessions; present with the capability. */
+    val sandbox: SandboxPolicy? = null,
+)
+
+/** One selectable permission preset advertised on the host-level sandbox policy. */
+@Serializable
+data class SandboxPreset(
+    val id: String = "",
+    val label: String = "",
+    val description: String? = null,
+)
+
+/**
+ * Read-only host/agent sandbox permission policy (docs/host-protocol.md 8.8).
+ * Host ids and labels are displayed verbatim; [editable] is false for all v1.3
+ * hosts and there is no setter command, so the app never offers editing.
+ */
+@Serializable
+data class SandboxPolicy(
+    val mode: String = "",
+    val modeLabel: String? = null,
+    val workspaceRoot: String? = null,
+    val approval: String? = null,
+    val approvalLabel: String? = null,
+    val preset: String? = null,
+    val presetLabel: String? = null,
+    val presets: List<SandboxPreset> = emptyList(),
+    val editable: Boolean = false,
 )
 
 @Serializable
@@ -118,6 +148,8 @@ data class SessionSummary(
     val preview: String? = null,
     val model: String? = null,
     val thinking: String? = null,
+    /** Effective read-only sandbox policy for this session, when the host reports it. */
+    val sandbox: SandboxPolicy? = null,
 )
 
 @Serializable
@@ -214,7 +246,74 @@ data class TranscriptItem(
     val editOf: String? = null,
     val retryOf: String? = null,
     val meta: JsonObject? = null,
+    /**
+     * Structured payload on a collapsed subagent or Agent Teams update notice
+     * (docs/host-protocol.md 8.9). Hosts set it only with capabilities.agentUpdates;
+     * old clients and hosts without the capability keep rendering [text].
+     */
+    val agentUpdate: AgentUpdate? = null,
 )
+
+/**
+ * Structured subagent and Agent Teams update payload carried by a `notice`
+ * transcript row (docs/host-protocol.md 8.9). Every field except [family],
+ * [type] and [title] is optional; unknown fields are ignored and all ids,
+ * labels and status labels are shown as the host supplied them.
+ */
+@Serializable
+data class AgentUpdate(
+    val family: String = "",
+    val type: String = "",
+    val title: String = "",
+    val label: String? = null,
+    val summary: String? = null,
+    val status: String? = null,
+    val statusLabel: String? = null,
+    val actor: Actor? = null,
+    val team: Team? = null,
+    val task: Task? = null,
+    val members: List<Member> = emptyList(),
+    val tasks: List<TaskItem> = emptyList(),
+    val turn: Int? = null,
+    val groupId: String? = null,
+    val order: Long? = null,
+    val startedAt: Long? = null,
+) {
+    @Serializable
+    data class Actor(
+        val name: String? = null,
+        val sessionId: String? = null,
+    )
+
+    @Serializable
+    data class Team(
+        val id: String? = null,
+        val name: String? = null,
+    )
+
+    @Serializable
+    data class Task(
+        val id: String = "",
+        val attemptId: String? = null,
+        val status: String? = null,
+    )
+
+    @Serializable
+    data class Member(
+        val id: String? = null,
+        val name: String = "",
+        val role: String? = null,
+        val status: String? = null,
+    )
+
+    @Serializable
+    data class TaskItem(
+        val id: String = "",
+        val subject: String? = null,
+        val assignee: String? = null,
+        val status: String? = null,
+    )
+}
 
 @Serializable
 data class Transcript(

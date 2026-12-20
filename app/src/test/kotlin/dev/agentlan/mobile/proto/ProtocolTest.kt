@@ -30,8 +30,10 @@ class ProtocolTest {
         )
         assertEquals(16, Protocol.COMMANDS.size)
         assertEquals(16, Protocol.COMMANDS.toSet().size)
-        assertEquals(18, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(18, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(20, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(20, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("sandboxPolicy"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("agentUpdates"))
     }
 
     @Test
@@ -62,6 +64,8 @@ class ProtocolTest {
         assertFalse(caps.retryMessage)
         assertFalse(caps.deliveryTicks)
         assertFalse(caps.liveFollow)
+        assertFalse(caps.sandboxPolicy)
+        assertFalse(caps.agentUpdates)
     }
 
     @Test
@@ -86,6 +90,8 @@ class ProtocolTest {
         assertTrue(caps.alerts)
         assertTrue(caps.deliveryTicks)
         assertTrue(caps.liveFollow)
+        assertTrue(caps.sandboxPolicy)
+        assertTrue(caps.agentUpdates)
     }
 
     @Test
@@ -158,6 +164,192 @@ class ProtocolTest {
         assertEquals(null, hello.models[0].defaultThinking)
         assertEquals(2, hello.thinking.size)
         assertEquals("low", hello.defaultThinking)
+    }
+
+    @Test
+    fun parsesReadOnlySandboxPolicyOnHelloCatalogAndSessionSummary() {
+        val helloMessage = ProtocolMessages.parseRecord(
+            """
+            {"type":"hello","protocol":1,"harness":"dsh","name":"Desk DSH","version":"1.3.0",
+             "capabilities":{"sandboxPolicy":true},
+             "sandbox":{"mode":"workspace-write","modeLabel":"Workspace Write",
+                        "workspaceRoot":"/home/me","approval":"ask",
+                        "approvalLabel":"Ask when approval is needed",
+                        "preset":"workspace-write","presetLabel":"Workspace Write",
+                        "presets":[
+                          {"id":"read-only","label":"Read Only"},
+                          {"id":"workspace-write","label":"Workspace Write","description":"Write inside the workspace"},
+                          {"id":"custom","label":"Custom"}
+                        ],
+                        "editable":false}}
+            """.trimIndent(),
+        ) as ServerMessage.Hello
+        val hello = helloMessage.hello
+        assertTrue(hello.capabilities.sandboxPolicy)
+        val hostPolicy = requireNotNull(hello.sandbox)
+        assertEquals("workspace-write", hostPolicy.mode)
+        assertEquals("Workspace Write", hostPolicy.modeLabel)
+        assertEquals("/home/me", hostPolicy.workspaceRoot)
+        assertEquals("ask", hostPolicy.approval)
+        assertEquals("Ask when approval is needed", hostPolicy.approvalLabel)
+        assertEquals("workspace-write", hostPolicy.preset)
+        assertEquals("Workspace Write", hostPolicy.presetLabel)
+        assertEquals(listOf("read-only", "workspace-write", "custom"), hostPolicy.presets.map { it.id })
+        assertEquals(listOf("Read Only", "Workspace Write", "Custom"), hostPolicy.presets.map { it.label })
+        assertEquals("Write inside the workspace", hostPolicy.presets[1].description)
+        assertFalse(hostPolicy.editable)
+
+        // Pi-shaped hello: capability false, no sandbox object -> no invented policy.
+        val piHello = (ProtocolMessages.parseRecord(
+            """{"type":"hello","protocol":1,"harness":"pi","name":"Desk Pi","capabilities":{"sandboxPolicy":false}}""",
+        ) as ServerMessage.Hello).hello
+        assertFalse(piHello.capabilities.sandboxPolicy)
+        assertNull(piHello.sandbox)
+
+        // Catalog replaces the host-level policy; an omitted sandbox clears it.
+        val catalog = ProtocolMessages.parseRecord(
+            """
+            {"type":"catalog","models":[],"thinking":[],
+             "capabilities":{"sandboxPolicy":true},
+             "sandbox":{"mode":"read-only","modeLabel":"Read Only","workspaceRoot":"/srv/agent",
+                        "approval":"never","approvalLabel":"Auto-reject approval requests",
+                        "preset":"read-only","presetLabel":"Read Only","editable":false}}
+            """.trimIndent(),
+        )
+        val catalogEvent = (catalog as ServerMessage.Event).event as CatalogEvent
+        val catalogPolicy = requireNotNull(catalogEvent.sandbox)
+        assertEquals("read-only", catalogPolicy.mode)
+        assertEquals("Read Only", catalogPolicy.modeLabel)
+        val refreshed = hello.withCatalog(catalogEvent)
+        val refreshedPolicy = requireNotNull(refreshed.sandbox)
+        assertEquals("read-only", refreshedPolicy.mode)
+        assertEquals("Read Only", refreshedPolicy.modeLabel)
+        assertEquals("/srv/agent", refreshedPolicy.workspaceRoot)
+        assertNull(refreshedPolicy.presets.firstOrNull())
+        assertTrue(refreshed.capabilities.sandboxPolicy)
+        val cleared = hello.withCatalog(CatalogEvent(capabilities = Capabilities(sandboxPolicy = true)))
+        assertNull(cleared.sandbox)
+
+        // Per-session effective policy on a session summary (presets are host-level only).
+        val session = ProtocolMessages.parseRecord(
+            """
+            {"type":"session","action":"updated","sessionId":"s1",
+             "session":{"id":"s1","title":"Read-only chat",
+                        "sandbox":{"mode":"read-only","modeLabel":"Read Only",
+                                   "workspaceRoot":"/home/me/project","approval":"never",
+                                   "approvalLabel":"Auto-reject approval requests",
+                                   "preset":"custom","presetLabel":"Custom","editable":false}}}
+            """.trimIndent(),
+        ) as ServerMessage.Event
+        val summary = (session.event as SessionEvent).summary!!
+        val sessionPolicy = requireNotNull(summary.sandbox)
+        assertEquals("read-only", sessionPolicy.mode)
+        assertEquals("Read Only", sessionPolicy.modeLabel)
+        assertEquals("/home/me/project", sessionPolicy.workspaceRoot)
+        assertEquals("never", sessionPolicy.approval)
+        assertEquals("Auto-reject approval requests", sessionPolicy.approvalLabel)
+        assertEquals("custom", sessionPolicy.preset)
+        assertEquals("Custom", sessionPolicy.presetLabel)
+        assertEquals(emptyList<SandboxPreset>(), sessionPolicy.presets)
+        assertFalse(sessionPolicy.editable)
+    }
+
+    @Test
+    fun parsesAgentUpdateNoticeRowsWithNestedSnapshotFieldsAndDefaults() {
+        val message = ProtocolMessages.parseRecord(
+            """
+            {"type":"transcript","sessionId":"s1","items":[
+              {"id":"update_1","role":"system","kind":"notice","status":"complete",
+               "createdAt":1800000000000,"updatedAt":1800000000000,"runId":"r1",
+               "text":"Agent Teams message from member Alice: plan approved\nFull closing text.",
+               "agentUpdate":{
+                 "family":"agentTeam","type":"memberMessage","title":"Agent Teams message",
+                 "label":"Alice","summary":"Plan approved","status":"running","statusLabel":"In progress",
+                 "actor":{"name":"Alice","sessionId":"child_1"},
+                 "team":{"id":"team_1","name":"Review Team"},
+                 "task":{"id":"task_1","attemptId":"attempt_1","status":"in_progress"},
+                 "members":[
+                   {"id":"m1","name":"Alice","role":"reviewer","status":"in_progress"},
+                   {"name":"Bob","role":"writer"}
+                 ],
+                 "tasks":[
+                   {"id":"task_1","subject":"Review plan","assignee":"Alice","status":"claimed"}
+                 ],
+                 "turn":1,"groupId":"team:team_1","order":7,"startedAt":1800000000000,
+                 "futureField":"ignored"
+               }}
+            ],"extra":"ignored"}
+            """.trimIndent(),
+        ) as ServerMessage.Event
+        val transcript = message.event as TranscriptEvent
+        assertEquals("s1", transcript.sessionId)
+        val item = transcript.items.single()
+        assertEquals("update_1", item.id)
+        assertEquals("system", item.role)
+        assertEquals("notice", item.kind)
+        assertEquals("complete", item.status)
+        assertEquals("r1", item.runId)
+        assertEquals(1_800_000_000_000L, item.createdAt)
+        assertEquals(1_800_000_000_000L, item.updatedAt)
+        assertTrue(item.text.startsWith("Agent Teams message from member Alice"))
+        val update = requireNotNull(item.agentUpdate)
+        assertEquals("agentTeam", update.family)
+        assertEquals("memberMessage", update.type)
+        assertEquals("Agent Teams message", update.title)
+        assertEquals("Alice", update.label)
+        assertEquals("Plan approved", update.summary)
+        assertEquals("running", update.status)
+        assertEquals("In progress", update.statusLabel)
+        assertEquals("Alice", update.actor?.name)
+        assertEquals("child_1", update.actor?.sessionId)
+        assertEquals("team_1", update.team?.id)
+        assertEquals("Review Team", update.team?.name)
+        assertEquals("task_1", update.task?.id)
+        assertEquals("attempt_1", update.task?.attemptId)
+        assertEquals("in_progress", update.task?.status)
+        assertEquals(2, update.members.size)
+        assertEquals("m1", update.members[0].id)
+        assertEquals("Alice", update.members[0].name)
+        assertEquals("reviewer", update.members[0].role)
+        assertEquals("in_progress", update.members[0].status)
+        assertEquals("Bob", update.members[1].name)
+        assertEquals(null, update.members[1].id)
+        assertEquals(1, update.tasks.size)
+        assertEquals("task_1", update.tasks[0].id)
+        assertEquals("Review plan", update.tasks[0].subject)
+        assertEquals("Alice", update.tasks[0].assignee)
+        assertEquals("claimed", update.tasks[0].status)
+        assertEquals(1, update.turn)
+        assertEquals("team:team_1", update.groupId)
+        assertEquals(7L, update.order)
+        assertEquals(1_800_000_000_000L, update.startedAt)
+
+        // Old/plain notice rows (and hosts without agentUpdates) carry no payload.
+        val plain = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"n1","role":"assistant","kind":"notice","text":"plain notice"}""",
+        )
+        assertNull(plain.agentUpdate)
+
+        // Optional fields default safely when a host sends only the required trio.
+        val minimal = ProtocolJson.decodeFromString(
+            AgentUpdate.serializer(),
+            """{"family":"subagent","type":"subagentSettled","title":"Subtask status updated"}""",
+        )
+        assertEquals("Subtask status updated", minimal.title)
+        assertNull(minimal.label)
+        assertNull(minimal.summary)
+        assertNull(minimal.status)
+        assertNull(minimal.statusLabel)
+        assertNull(minimal.actor)
+        assertNull(minimal.team)
+        assertNull(minimal.task)
+        assertTrue(minimal.members.isEmpty())
+        assertTrue(minimal.tasks.isEmpty())
+        assertNull(minimal.turn)
+        assertNull(minimal.groupId)
+        assertNull(minimal.order)
+        assertNull(minimal.startedAt)
     }
 
     @Test

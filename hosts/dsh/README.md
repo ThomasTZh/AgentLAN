@@ -29,6 +29,8 @@ chat on default port **3083**.
 | `stop`, `alerts`, `liveFollow` | `true` | Stop cancels the active DSH turn; alert subscribers get run finished/stopped/error events. |
 | `interactions` | `true` | DSH approvals become `confirm` interactions; DSH user questions become `choice`, text, editor or question batches (plan review is a generic question batch). Any attached client can answer; the first accepted answer settles the interaction. |
 | `deliveryTicks` | `true` | Cloud approximation of the Sent/Read phases; see "Delivery ticks" below. |
+| `sandboxPolicy` | `true` when DSH's `sandboxPolicy` service is mounted | Read-only current sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`); see "Sandbox permissions" below. |
+| `agentUpdates` | `true` | Collapsed main-chat subagent and Agent Teams update rows (`notice` transcript items with the additive `agentUpdate` payload); see "Agent and team updates" below. |
 
 Other DSH-specific behavior:
 
@@ -37,7 +39,8 @@ Other DSH-specific behavior:
 - **Live follow.** Open sessions receive normalized `assistant`, `thinking`,
   `tool`, `transcript`, `run` and `delivery` events. DSH durable events and
   transient `agent/assistant-stream` deltas are normalized into stable item ids
-  (`user_*`, `think_<turn>_<step>`, `asst_<turn>_<step>`, `tool_<callId>`).
+  (`user_*`, `think_<turn>_<step>`, `asst_<turn>_<step>`, `tool_<callId>`),
+  plus `update_<seq>` for collapsed subagent and Agent Teams rows.
 - **Delivery ticks (cloud approximation).** DSH does not expose a prefill
   boundary, so the helper advertises `deliveryTicks: true` and approximates the
   documented prefill transitions:
@@ -61,6 +64,66 @@ Other DSH-specific behavior:
 - **Known live-follow limitation:** if the phone opens a chat while a DSH step
   is already streaming, text produced before the open appears when that step's
   `assistant/message` commits; later steps stream live.
+- **Sandbox permissions (v1.3, read-only).** The helper reports DSH's current
+  permission policy from DSH's own services: `ctx.sandboxPolicy` owns the
+  file-effect mode (`read-only`, `workspace-write`, `danger-full-access`) and
+  workspace root, `ctx.approval` owns the approval policy (`ask`, `never`), and
+  `ctx.permissionPresets` bundles them into presets. `hello.sandbox` is the
+  host default a new session receives (the default preset's bundle plus the
+  deployment fallback root) with the selectable `presets` list;
+  `SessionSummary.sandbox` is the effective policy for that session (its
+  durable `sandbox/mode`/`approval/policy` knobs or defaults, the session
+  workspace as `workspaceRoot`, and the matching preset, `custom` when none
+  matches). Labels mirror DSH's permission UI (`Read Only`, `Workspace Write`,
+  `Full access`, `Auto review`, `Custom`). A live `sandbox/mode`,
+  `approval/policy` or `permission/preset` session event republishes the
+  opened session's summary with the new policy; a changed host default
+  (permission catalog invalidation or settings change) rebuilds
+  `hello.sandbox` and broadcasts it in `catalog`. List rows use DSH's
+  `permissions` projection hint to resolve cold sessions from their preset
+  bundle; `sessions.open` folds the durable log it already reads for a cold
+  session with no matching preset (`custom`). DSH's sandbox vocabulary governs
+  file effects for confined commands and file tools and does not manage network
+  access, so no network field is sent. `editable` is always `false`; the helper
+  never writes a permission.
+- **Agent and team updates (v1.3).** The helper folds background work in the
+  main session's durable log into collapsed `notice` transcript items carrying
+  the additive `agentUpdate` payload (protocol section 8.9), so the phone can
+  show DSH web-style expandable rows without the desktop Agent Teams side
+  panel. The rows are normal transcript items: `sessions.open` history, live
+  `transcript` snapshots and reconnect all rebuild the same ids and fields from
+  the log, and they are never folded into Work details groups.
+  - Agent Teams member reports and control notices are `user/message` records
+    with `source.kind = "agent-teams"` written by `@nanmicoder/dsh-agent-teams`
+    (the live web profile). Member mail becomes `memberMessage` with the member
+    name, `[Source task <id>, attempt_id <id>, status=<status>]` header
+    (task id/attempt/status), first-line summary, team/group id and resolved
+    child session; plan approval becomes a `teamNotice` with status
+    `running`/`Approved`.
+  - A successful `agent_teams_create` tool result becomes a `teamCreated` card
+    row: `meta` supplies `team_id`, `team_name`, `phase` and `members`; the
+    call arguments supply the team description and plan tasks; the row's `text`
+    is the full create tool output and its status is `Staged` or `Running`.
+  - `subagent/catalog` parent events record each child's label and creation
+    time. A label of the form `agent-teams:<team>:<member>` resolves later rows
+    to the member name and team; native subagent labels resolve to themselves.
+  - `subagent-settled` notices become `subagentSettled` rows (`Subtask status
+    updated`) with the resolved label, `Completed`/`Failed`/`Stopped` derived
+    from DSH's runtime summary, the closing message in expandable `text`, and
+    `startedAt` from the catalog. Native DSH `agent-message` relays and native
+    Agent Teams `team-message` peer messages become `agentMessage` and
+    `teamMessage` rows.
+  - Rows carry `turn`, `order` (event sequence), `groupId` (`team:<teamId>`,
+    `subagent:<childSessionId>`, or `member:<name>` before a team is known) and
+    `startedAt` when known. Other non-human
+    `user/message` context (runtime-context, skills, plan-mode notices,
+    tool-jobs, compaction) stays out of the transcript. Agent Teams task-board
+    state that only the plugin's state files hold is not read; inline expansion
+    uses `text` plus `members`/`tasks` on team cards.
+  - `capabilities: { agentUpdates: false }` disables the rows and the advertised
+    flag. Native DSH subagent and team sources work without the plugin; the
+    plugin's `agent-teams` message formats are parsed best-effort, with the
+    full content always preserved in `text`.
 - **Model and thinking catalogs (v1.2).** Thinking levels are fully
   model-driven and derived from DSH's authoritative runtime source, the same
   `sessionController.modelCatalog()` the DSH web picker calls
@@ -355,7 +418,7 @@ no DSH package; services are resolved from the Cordis context by name.
 
 | Seam method | DSH host service |
 | --- | --- |
-| `listSessions`, `getSession` | `ctx.sessionController.list` (summaries, running/blank/projection hints) + `ctx.sessionQuery.listSessions` (createdAt headers) + `ctx.workspaceRegistry` (`archivedSessionIds`, `pinnedSessionIds`, workspace paths) + title projection / `ctx.sessionQuery.readTitleSnapshots`; subagent sessions are filtered out. |
+| `listSessions`, `getSession` | `ctx.sessionController.list` (summaries, running/blank/projection hints) + `ctx.sessionQuery.listSessions` (createdAt headers) + `ctx.workspaceRegistry` (`archivedSessionIds`, `pinnedSessionIds`, workspace paths) + title projection / `ctx.sessionQuery.readTitleSnapshots`; subagent sessions are filtered out. Rows also carry the session `sandbox` policy from the `permissions` projection hint (cold) or the live session's DSH services. |
 | `searchSessions` | `ctx.sessionController.search` (message content; title matches are merged by the adapter). If that fails with `gateway/internal` (the shipped web profile mounts `session-query-sqlite` with `openAt: "never"`, so FTS search throws `SESSION_QUERY_SEARCH_DISABLED`), falls back to `ctx.sessionQuery.listSessions` + `ctx.sessionQuery.filterEvents` literal scans over `user/message`/`assistant/message` documents. |
 | `createSession` | `ctx.sessionController.create` with a DSH workspace id, then `rename`/`selectModel` when requested. |
 | `readSessionEvents` | `ctx.sessionQuery.readSession` (complete durable log, cold or live). |
@@ -363,16 +426,19 @@ no DSH package; services are resolved from the Cordis context by name.
 | `archiveSession`, `pinSession`, `listWorkspaces`, `resolveWorkspace` | `ctx.workspaceRegistry.list/resolveByPath/create/archiveSession/unarchiveSession/pinSession/unpinSession`; archive passes `stopActivity: true`. |
 | `browseDirectories` | `ctx.directoryPickerController.list` when `ctx.directoryPicker.capability().kind` is `browse` (or the seam is absent, as in the fake). When the composed picker serves `native` (an OS chooser on the host display that a phone cannot drive), or `list` throws `directory-picker/unavailable`, falls back to `createWorkspaceBrowser({ roots, home })` from the shared package (directories only, bounds-safe, dot-folders hidden). |
 | `saveUpload`, `buildPromptContent` | Images are staged by `writeUploadFile` under `<dataDir>/uploads/<session hash>/` and sent as DSH image prompt parts; files go through `ctx.fileUploads.uploadStream` and are sent as DSH file-receipt prompt parts. |
-| `subscribe` | Cordis events `session/event` (durable events), `agent/assistant-stream` (transient text/reasoning deltas), `agent/status` (running state). |
+| `subscribe` | Cordis events `session/event` (durable events), `agent/assistant-stream` (transient text/reasoning deltas), `agent/status` (running state); catalog-change events `llm/adapters-updated`, `settings/document-updated`, `credentials/record-updated`, `credentials/reference-updated` and `permission-presets/catalog-changed`. |
 | `subscribeInteractions` | Prepend/global Cordis waterfall listeners for `approval/request` and `user-questions/request`; returns an unsubscribe function used on stop. |
 | `cancelForwardedInteraction` | Guarded `ctx.typertGateway.pendingRemoteEvents` + `cancelRemoteEvent` (DSH 0.2.1-rc.2) to close the DSH web pending copy after an AgentLAN answer; returns `false` when the gateway or a unique exact match is unavailable. |
 | `answerContinuedQuestion` | `ctx.userQuestions.answer(agent, callId, answer)` for continued timed questions; `REPLY_QUEUED` → `interaction-closed` (`reason: "reply-queued"`), `BAD_ANSWER` → `bad-request`, `CALLER_NOT_LIVE`/`DELEGATED_CALLER` → `interaction-closed`. |
+| `hostSandboxPolicy`, `sessionSandboxPolicy` | `ctx.sandboxPolicy` (`defaultMode`, `workspaceRoot`, `resolve({ session })`, `overrideOf(session)`) + `ctx.approval` (`config.policy`, `overrideOf(session)`) + `ctx.permissionPresets` (`defaultPreset`, `catalog()`, `resolve(name)`, `current(session)`, `optionOf(name)`). A live Session comes from `ctx.agents.get(id).session` (or `ctx.sessions.get(id)`); a cold session resolves from the `permissions` projection hint or the durable `sandbox/mode`/`approval/policy`/`permission/preset` events supplied by `sessions.open`. `available.sandbox` is true only when `ctx.sandboxPolicy` is mounted. |
 
 The `DshServices` seam contract (also implemented by the test fixture in
 `test-support/fixtures.js`):
 
-- `listSessions({ signal? })` → rows `{ sessionId, title, cwd, workspaceId, workspacePath, workspaceTitle, createdAt, updatedAt, running, pinned, archived, blank, selectedModel? }`
+- `listSessions({ signal? })` → rows `{ sessionId, title, cwd, workspaceId, workspacePath, workspaceTitle, createdAt, updatedAt, running, pinned, archived, blank, selectedModel?, sandbox? }` (`sandbox` is an already-normalized `SandboxPolicy` for the session when known)
 - `getSession(sessionId, { signal? })` → row or `null`
+- `hostSandboxPolicy()` → the host default read-only `SandboxPolicy` (with `presets`) or `null` when unsupported
+- `sessionSandboxPolicy(sessionId, { events?, cwd? })` → the session's effective read-only `SandboxPolicy` or `null`; live sessions resolve from DSH services, cold sessions from the supplied durable `events` (and `cwd`)
 - `searchSessions(query)` → `[{ sessionId, snippet }]` (DSH full-text search when enabled, otherwise the literal event scan; never throws for a disabled index)
 - `createSession({ workspaceId?, cwd?, selection? })` → `{ sessionId }` (`selection` is `{ provider, model, reasoningEffort? }`)
 - `readSessionEvents(sessionId)` → `{ events: DshEvent[] }` (DSH session event log)
@@ -392,7 +458,7 @@ The `DshServices` seam contract (also implemented by the test fixture in
 - `subscribeInteractions({ onApprovalRequest, onQuestionRequest })` → unsubscribe function (each handler receives `(request, next)` and returns the DSH waterfall result)
 - `cancelForwardedInteraction({ event, request })` → boolean (best-effort close of the forwarded DSH web pending copy; never throws)
 - `answerContinuedQuestion({ sessionId, callId, answer })` → `true` when accepted, `false` when the question is no longer answerable; throws protocol `HostError`s for `REPLY_QUEUED`/`BAD_ANSWER`/`CALLER_NOT_LIVE`
-- `available` → optional booleans (`rename`, `workspace`, `browse`, `files`, `images`, `uploads`, `search`, `interactions`) used to disable capabilities whose DSH services are not mounted.
+- `available` → optional booleans (`rename`, `workspace`, `browse`, `files`, `images`, `uploads`, `search`, `interactions`, `sandbox`) used to disable capabilities whose DSH services are not mounted.
 
 Expected failures are translated in `mapDshError` (`session/not-found` →
 `not-found`, `session/agent-busy` → `busy`, workspace errors →
@@ -406,9 +472,11 @@ errors → `bad-request`); unexpected errors surface as the protocol's
 | --- | --- |
 | `src/config.js` | Defaults, env/config resolution, DSH capability defaults and availability merging. |
 | `src/transcript.js` | DSH session events + assistant stream frames → normalized transcript items and AgentLAN events. |
+| `src/agent-updates.js` | Subagent and Agent Teams main-session records → collapsed `agentUpdate` rows (member reports, team notices, team creation cards, subagent settlements, relayed agent/team messages). |
 | `src/interactions.js` | DSH approvals and user questions → normalized `confirm`/`choice`/`text`/`editor`/`questions` interactions and answers in both directions; plan-review and continued-reply parsing. |
-| `src/adapter.js` | AgentLAN host adapter over the `DshServices` seam: commands, live follow, runs, uploads, workspace boundaries, interaction lifecycle, alerts. |
+| `src/adapter.js` | AgentLAN host adapter over the `DshServices` seam: commands, live follow, runs, uploads, workspace boundaries, interaction lifecycle, alerts, read-only sandbox policy. |
 | `src/cordis-services.js` | Real DSH Cordis service binding and DSH error translation. |
+| `src/sandbox.js` | DSH sandbox/permission policy helpers shared by the Cordis binding and the test fixture: mode/approval/preset labels, durable permission-event fold, preset catalog and matching, `SandboxPolicy` builder. |
 | `src/pairing.js` | Pairing info, loopback pairing page HTML/handler, console pairing block. |
 | `src/host.js` | Composes adapter + shared AgentLAN host server + pairing page + console output. |
 | `src/plugin.js` | Cordis plugin entry (`name`, `inject`, `apply`). |
@@ -424,7 +492,9 @@ node --test
 ```
 
 No live DSH, no model and no install are needed. `test/` covers transcript
-normalization round-trips, the adapter over fixture DSH services through the
+normalization round-trips (including agentUpdate history/live parity),
+subagent and Agent Teams update normalization, the adapter over fixture DSH
+services through the
 real shared HTTP/WebSocket server, interaction normalization and the
 interaction lifecycle (approval/question kinds, concurrent answers, web
 answers, timeouts and continued questions, reconnect snapshots and capability

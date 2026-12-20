@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.LocalNetworkPolicy
 import dev.agentlan.mobile.net.PinRules
+import dev.agentlan.mobile.ui.KeepKeyboardClosedOnResume
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 
 /**
@@ -119,6 +120,9 @@ fun ManualConnectSheet(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            // The sheet is its own window; returning from another app must not
+            // reopen the keyboard on a half-typed address or PIN.
+            KeepKeyboardClosedOnResume()
             Text("Connect to a host", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(6.dp))
             Text(
@@ -285,6 +289,9 @@ fun ConnectionEditSheet(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            // The sheet is its own window; returning from another app must not
+            // reopen the keyboard on a half-edited connection.
+            KeepKeyboardClosedOnResume()
             Text("Edit connection", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(

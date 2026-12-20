@@ -662,7 +662,7 @@ v1.1 palette and its verification are in
 [v1.1-interaction-spec.md](v1.1-interaction-spec.md) and
 [verification/README.md](verification/README.md).
 
-## 7. v1.2 colour changes (current mappings)
+## 7. v1.2 colour changes
 
 v1.2 adds no tokens, surfaces or palette changes: the v1.1 light/dark tokens
 remain exactly as specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
@@ -717,3 +717,52 @@ colour in both modes. The v1.1 token exceptions still apply: light Muted
 `#80868B` is 3.68:1 on white and is used only for code line numbers/comments,
 and light `outline` is a non-text boundary. The v1.2 palette applies to the
 Android app; host pairing/desktop pages keep their existing colours.
+
+## 8. v1.3 colour changes (current mappings)
+
+v1.3 adds no tokens, surfaces or palette changes: the v1.1 light/dark tokens
+and the v1.2 mappings remain as recorded above. The agent-update rows, the
+`Jump to latest` pill and the read-only sandbox section map to existing roles;
+the launcher icon is still unchanged from v1.0.
+
+| Element | Light | Dark | Role | Why |
+| --- | --- | --- | --- | --- |
+| Agent update row title (collapsed and expanded) | `#202124` | `#E8EAED` | Body (`onSurface`) | Unboxed DSH-web-style inline row; labelMedium SemiBold. |
+| Agent update secondary line (`label · summary`), disclosure chevron, `Members`/`Tasks` headings | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Secondary information on the page; the disclosure chevron is an 18dp Subtle glyph. |
+| Agent update status: running / claimed / in progress | `#1967D2` | `#8AB4F8` | Accent (`primary`) | Same Accent as the live Work details header; 5.37:1 light / 9.96:1 dark on the page. |
+| Agent update status: completed | `#188038` | `#81C995` | Success (`extra.success`) | Success stays for real success markers, as on the Connected label and expanded Work details rows; 5.02:1 light / 10.72:1 dark on the page. |
+| Agent update status: failed | `#C5221F` | `#F28B82` | Error (`error`) | Same Error role as failed runs and error notices; 5.80:1 light / 8.79:1 dark on the page. |
+| Agent update status: neutral (Staged, Pending, Stopped, cancelled) | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Neutral state with no Accent/Success/Error meaning; 10.47:1 light / 11.61:1 dark on the page. |
+| Agent update expanded body, roster and task lines | `#202124` | `#E8EAED` | Body (`onSurface`) | Full selectable durable text; `Copy notice` uses the 16dp content glyph. |
+| `Jump to latest` pill fill | `#F8F9FA` + 3dp primary tonal elevation | `#121214` + 3dp primary tonal elevation | `surface` | Measured `#E6EDF7` in the light v1.3 capture; label Body `#202124`/`#E8EAED`. |
+| `Jump to latest` arrow | `#1967D2` | `#8AB4F8` | Accent (`primary`) | 18dp `KeyboardArrowDown` inside the 48dp-tall pill. |
+| Sandbox permissions section | `#1967D2` heading, `#F8F9FA` card, `#3C4043` labels, `#202124` values | `#8AB4F8`, `#121214`, `#BDC1C6`, `#E8EAED` | Accent / `surface` / Subtle / Body | Ordinary Settings section colours; no new status colour is added. |
+| Message and composer action glyphs | unchanged | unchanged | Body/Subtle/Accent as before | v1.3 changes glyph sizes only (16dp content, 18dp composer), not colours. |
+
+Measured on the public v1.3 screenshots
+([verification/README.md](verification/README.md)), pixel by pixel:
+
+| Sample | Light (the v1.3 app captures are light mode) |
+| --- | --- |
+| Old v1.0 mint/green palette (`#C8E3CE`, `#0B5D3B`, `#234F3B`, `#B7D4C1`, `#0B100D`, `#141C17`, `#DCF2E2`, `#0E1F14`, `#00210F`, `#57C896`) | **0 px** in all 13 v1.3 app screenshots; the launcher icon and the retained icon screenshots keep the documented icon colours. |
+| `chat-open-bottom.png` | Page `#FFFFFF` 2,068,720 px; user bubble `#E8EAED` 195,008 px; Body `#202124` 27,740 px; Subtle `#3C4043` 20,648 px; Success `#188038` 2,455 px (Connected label, Read tick and the two `Completed` agent-update statuses); chips `#F1F3F4` 47,842 px. In the agent-update rows the right-aligned status column measures `#188038` 1,389 px (`Completed`) and `#3C4043` 470 px (`Staged`); the titles and summaries are `#202124`/`#3C4043`. |
+| `agent-expanded-history.png` | Expanded row: durable text and `Members`/`Tasks` lines in Body `#202124` (25,843 px in the image) and headings/summary in Subtle `#3C4043` (21,505 px); `Completed` statuses `#188038` 2,455 px; page `#FFFFFF` 2,101,796 px. |
+| `agent-live-expanded.png` | Live expanded row: Body `#202124` 29,090 px, Subtle `#3C4043` 17,317 px, `Completed` statuses `#188038` 3,145 px. |
+| `jump-to-latest.png` | Pill fill measured `#E6EDF7` (38,065 px in the pill region: `surface` `#F8F9FA` with the 3dp primary tonal elevation), label `#202124` 2,044 px, arrow `#1967D2` 84 px. |
+| `sandbox-dsh-readonly.png` | Page `#FFFFFF` 1,064,644 px; cards `#F8F9FA` 866,606 px; section headings Accent `#1967D2` 27,158 px; Body `#202124` 18,725 px; Subtle `#3C4043` 22,687 px (labels, read-only sentence). The dark `#2A2A2A` 201,255 px is the Android `Wireless debugging connected` heads-up banner, system UI rather than AgentLAN. |
+| `sandbox-pi-unsupported.png` | Page `#FFFFFF` 1,807,753 px; cards `#F8F9FA` 624,743 px; Accent `#1967D2` 39,075 px; Body `#202124` 24,942 px (the `Not supported by this host` status is bodyMedium Medium in onSurface); Subtle `#3C4043` 26,198 px. |
+| `keyboard-search-resume.png` | Page `#FFFFFF` 2,191,774 px; connection chip and search field surfaces `#F1F3F4` 46,352 px; Accent `#1967D2` 52,086 px (New chat button, Message match, clear icon); result card `#F8F9FA` 231,085 px; Body `#202124` 4,131 px; Subtle `#3C4043` 8,019 px; Muted `#80868B` 6,728 px (timestamp). |
+
+Contrast for the v1.3 mappings follows the WCAG 2.x ratios recorded in
+[v1.1-interaction-spec.md](v1.1-interaction-spec.md) section 2: Body on page
+16.10:1 light / 17.42:1 dark; Accent on page 5.37:1 / 9.96:1; Success on page
+5.02:1 / 10.72:1; Error on page 5.80:1 / 8.79:1; Subtle on page 10.47:1 /
+11.61:1. `ThemeTest` (14 tests) still checks the v1.1 roles, contrast pairs and
+the v1.2 assistant-prose/tick roles; the v1.3 additions reuse those roles, so
+no new token test was added. The v1.1 token exceptions still apply: light
+Muted `#80868B` is 3.68:1 on white and is used only for code line
+numbers/comments, and light `outline` is a non-text boundary. The v1.1/v1.2/v1.3
+palette applies to the Android app; host pairing/desktop pages keep their
+existing colours. The system keyboard, status bar and notification shade or
+heads-up banner visible in some screenshots are Android UI, not AgentLAN
+colours.

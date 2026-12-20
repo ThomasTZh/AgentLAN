@@ -6,13 +6,15 @@ Qwen Image 2.1 Turbo deployment) and selected by the user for the app icon. No
 reference images, third-party images, text, logos, watermarks or UI copy were
 used.
 
-**v1.1 and v1.2:** the launcher icon and all assets in this directory are
-unchanged from v1.0. The icon's `#57c896` / `#0b1a14` colours are a documented
-exception to the app palette (which applies to the Android UI screens, not the
-launcher artwork). The v1.1 and v1.2 builds keep the same adaptive icon XML
-layers (`background`, `foreground`, `<monochrome>`) and the same 15 density
-PNGs; the v1.2 release check measured 0 non-gray pixels of 47,873 in the
-monochrome layers, and the v1.0 device icon verification remains the record
+**v1.1, v1.2 and v1.3:** the launcher icon and all assets in this directory
+are unchanged from v1.0. The icon's `#57c896` / `#0b1a14` colours are a
+documented exception to the app palette (which applies to the Android UI
+screens, not the launcher artwork). The v1.1, v1.2 and v1.3 builds keep the
+same adaptive icon XML layers (`background`, `foreground`, `<monochrome>`) and
+the same 15 density PNGs; the v1.3 release check measured 0 non-gray pixels of
+47,873 in the monochrome layers and the release APK's 15/15 launcher layers
+render identically to the monochrome/dark assets, and the v1.0 device icon
+verification remains the record
 (see [docs/verification/README.md](../../docs/verification/README.md)).
 
 ## Artwork

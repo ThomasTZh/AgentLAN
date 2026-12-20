@@ -48,7 +48,11 @@ unit suites, so the repository-wide pass covers everything. It is written for
   The model/thinking catalog is mutable for refresh tests:
   `fixture.setModelCatalog()` replaces it, `fixture.emitCatalogChanged()`
   notifies the host's catalog-change hook, and `selectModel` emits a
-  `model/selection` session event like DSH.
+  `model/selection` session event like DSH. The fixture also emulates DSH's
+  read-only permission policy: `fixture.setSessionPermission()` records
+  `permission/preset` + `sandbox/mode` + `approval/policy` events like
+  `/permission` and `fixture.setPermissionDefaults()` changes the host default
+  policy (then `emitCatalogChanged()` broadcasts the replacement).
 - **Pi**: `hosts/pi` `PiHost` over the stub child (`piBinary: process.execPath`,
   `piArgsPrefix: [tools/fixtures/stub-pi.mjs]`). Prompt text markers: `HOLD`
   keeps the run active until `abort`, `CONFIRM` opens an `extension_ui_request`
@@ -66,6 +70,8 @@ unit suites, so the repository-wide pass covers everything. It is written for
 | --- | --- | --- |
 | Auth/PIN | `/info` shape, no-secret checks, wrong/numeric/malformed login, cookie attributes, WS/upload/logout cookie enforcement, hello-first, PIN file `0600`/dir `0700`, no PIN/token in logs | same |
 | Hello / model catalogs | per-model `thinking` and `defaultThinking` (including a model with `thinking: []`), DeepSeek Flash mirrors runtime Off/Low/High/Max with names/order, top-level union for old clients, setModel keep/default/first/omit normalization, invalid per-model setThinking, setThinking on a no-level model rejected; live `catalog` refresh with an unseen model/novel levels, republished valid session summaries after catalog and selected-model changes, refreshed hello/info | reasoning models get the per-model Pi levels (thinkingLevelMap/explicit list or the global list) plus defaultThinking, non-reasoning models get `thinking: []`; model switch to/from a no-level model clears/defaults thinking; invalid setThinking rejected |
+| Sandbox policy (v1.3) | `sandboxPolicy: true` in `/info`/`hello` with no policy object on `/info`; read-only `hello.sandbox` host default + preset list; per-session `sandbox` on list/search/open; a live permission switch republishes the opened summary and reaches alert copies; a host-default change broadcasts `catalog.sandbox` and a fresh `hello` shows it | `sandboxPolicy: false`; no `sandbox` on `/info`, `hello` or session summaries (clear unsupported state) |
+| Agent updates (v1.3) | `agentUpdates: true`; historical `agent_teams_create` team card, Agent Teams member report and `subagent-settled` notice in `sessions.open`; live member report published as a `transcript` snapshot whose `notice` row carries `agentUpdate` with member/task/status/team/group/start and resolved child labels; reconnect reproduces identical rows | `agentUpdates: false`; no `agentUpdate` rows in `/info`, `hello` or opened transcripts (clear unsupported state) |
 | Private-LAN rejection | host with `allowLoopback:false`: HTTP `/info`, `/login` and WS upgrade `403 unauthorized` | same |
 | Rate limiting | HTTP limit `429` + `Retry-After`; login lockout by default limits (`429`, `remainingAttempts:0`, correct PIN refused while locked) | HTTP limit `429`; login lockout with explicit limits + clock advance and unlock |
 | mDNS discovery | announcement PTR/SRV/TXT/A (version=1, harness=dsh, name, port, TTL 120), PTR/SRV/TXT queries, legacy unicast reply, unrelated/malformed ignored, TTL-0 goodbye, socket closed | same (harness=pi) |

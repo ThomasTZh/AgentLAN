@@ -156,6 +156,12 @@ export class PiHost {
       alerts: true,
       deliveryTicks: true,
       liveFollow: true,
+      // Pi has no sandbox/permission policy layer: the host cannot report the
+      // current execution permissions, so the feature stays unsupported.
+      sandboxPolicy: false,
+      // Pi has no subagent or agent-team runtime: no normalized agentUpdate
+      // transcript rows are produced.
+      agentUpdates: false,
     };
 
     this.runtimeDir = typeof options.runtimeDir === 'string' && options.runtimeDir.length > 0

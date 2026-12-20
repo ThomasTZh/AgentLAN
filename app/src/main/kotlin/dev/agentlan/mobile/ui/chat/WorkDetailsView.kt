@@ -377,7 +377,9 @@ internal fun CopyIconButton(description: String, tag: String, onClick: () -> Uni
         Icon(
             painter = painterResource(R.drawable.ic_copy),
             contentDescription = description,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier
+                .size(ChatActionSizing.ContentGlyph)
+                .testTag("$tag-glyph"),
         )
     }
 }

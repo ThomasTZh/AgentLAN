@@ -37,6 +37,7 @@ import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.session.ConnectionPhase
 import dev.agentlan.mobile.session.HostConnection
+import dev.agentlan.mobile.ui.KeepKeyboardClosedOnResume
 import dev.agentlan.mobile.ui.chats.connectionUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -305,6 +306,10 @@ fun ChatScreen(
             ),
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
+            // The sheet is its own window with its own focus owner: returning
+            // from another app must not reopen the keyboard on an approval
+            // answer that was being typed before leaving.
+            KeepKeyboardClosedOnResume()
             key(activeInteraction.id) {
                 ApprovalSheetContent(
                     interaction = activeInteraction,

@@ -15,7 +15,7 @@ node --test
 | Module | Exports |
 | --- | --- |
 | `src/protocol.js` | Protocol constants, `PATHS`, `ERROR_CODES`, `CAPABILITY_KEYS`, `COMMAND_NAMES`, `HostError`, capability and parameter validation. |
-| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models (including optional per-model `thinking`/`defaultThinking` and user-item `turn` timing); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `validateInteractionAnswer`; event validation. |
+| `src/models.js` | Normalizers for sessions, transcript items, attachments, workspaces, interactions and models (including optional per-model `thinking`/`defaultThinking`, user-item `turn` timing, the additive `SandboxPolicy` and the additive `agentUpdate` payload); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `normalizeSandboxPolicy`; `normalizeAgentUpdate`; `validateInteractionAnswer`; event validation. |
 | `src/interactions.js` | `InteractionStore`: pending/settled interaction lifecycle with first-answer-wins semantics, timeouts and cancellation. |
 | `src/auth.js` | PIN file helpers (`loadOrCreatePin`, `defaultPinPath`), `AuthStore` (constant-time PIN check, per-IP lockout, session tokens), cookie helpers, `RateLimiter`. |
 | `src/network.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard` (private-LAN peer guard). |
@@ -55,7 +55,18 @@ const host = createHostServer({
     images: true, files: true,
     editMessage: true, retryMessage: false,
     stop: true, interactions: true, alerts: true,
-    deliveryTicks: false, liveFollow: true,
+    deliveryTicks: false, liveFollow: true, sandboxPolicy: true, agentUpdates: true,
+  },
+  sandbox: {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: '/home/me/project',
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [{ id: 'read-only', label: 'Read Only' }, { id: 'workspace-write', label: 'Workspace Write' }],
+    editable: false,
   },
   models: [
     {
@@ -126,6 +137,41 @@ events already carry `startedAt`/`endedAt`; the user item's `turn` block makes
 the same timing available in `sessions.open` and `transcript` snapshots after
 reconnect. Client derivation of the DSH-style header is documented in the
 protocol document; no host activity string is added.
+
+## Read-only sandbox policy
+
+Protocol 1 optionally adds the read-only `sandboxPolicy` capability and the
+`SandboxPolicy` object attached to `hello.sandbox` (host default for new
+sessions), `catalog.sandbox` (full replacement when the default changes) and
+`SessionSummary.sandbox` (effective policy for that session). See
+`docs/host-protocol.md` section 8.8. `normalizeSandboxPolicy(raw)` validates
+the object: `mode` is required, `workspaceRoot`, `approval`, `preset`, their
+display labels and the host-level `presets` list are optional host data, and
+`editable` defaults to `false`. Unknown fields are ignored. The server sends
+`sandbox` only when the capability is true: `createHostServer({ sandbox })`
+drops it otherwise, `/info` carries only the capability flag (it is
+unauthenticated and must not expose workspace paths), and
+`normalizeCatalogUpdate` clears a policy when a `catalog` update turns the
+capability off. Adapters keep every `SessionSummary` they return (and every
+summary used for alerts or `session` events) carrying the session's current
+policy; a host without an analogous policy advertises `sandboxPolicy: false`
+and sends no `sandbox` fields.
+
+## Agent updates (v1.3, additive)
+
+A host that normalizes subagent or agent-team activity advertises
+`agentUpdates: true` and includes collapsed main-chat update rows as `notice`
+transcript items (`role: "system"`, stable `id`, `text` = full expandable
+detail, optional `runId`) carrying the optional `agentUpdate` object.
+`normalizeAgentUpdate(raw)` validates the payload: `family`, `type` and
+`title` are required; `label`, `summary`, `status`, `statusLabel`, `actor`,
+`team`, `task`, `members`, `tasks`, `turn`, `groupId`, `order` and `startedAt`
+are optional; unknown fields are ignored. `normalizeTranscriptItem` validates
+it on any item. The shared server relays `sessions.open` snapshots and
+`transcript` events without inspecting item kinds, so the rows add no command,
+item kind or event type. The wire shape, DSH mapping and grouping/order rules
+are in `docs/host-protocol.md` section 8.9; hosts without an analogous runtime
+advertise `agentUpdates: false` and send no `agentUpdate` payloads.
 
 ## mDNS advertisement and LAN interface selection
 
@@ -220,8 +266,8 @@ host.publish(sessionId, { type: 'interaction', action: 'resolved', interaction }
 host.publish(sessionId, { type: 'transcript', items });
 host.publishError({ code: 'bad-request', message: 'Provider failed.', sessionId });
 
-// Model/thinking catalog or capability change (connection-wide, server managed):
-host.applyCatalog({ models, thinking, defaultModel, defaultThinking, capabilities });
+// Model/thinking catalog, capability or host sandbox-policy change (server managed):
+host.applyCatalog({ models, thinking, defaultModel, defaultThinking, capabilities, sandbox });
 // Non-command session summary update (for example a selected-model change):
 host.broadcastSession(sessionId, 'updated', summary);
 ```
@@ -232,9 +278,12 @@ run events) plus `publishError` events to `alerts.watch` subscribers with the
 session summary attached. `catalog` is not published through `publish()`;
 `applyCatalog()` validates/normalizes the full replacement, updates `/info` and
 future `hello`, and broadcasts the additive `catalog` event to every connection
-that already received `hello` when anything changed. `host.broadcastSession` is
-used internally for rename/pin/archive/delete and by adapters for non-command
-session updates such as a selected-model change.
+that already received `hello` when anything changed. `sandbox` is optional in a
+catalog update: omit it to keep the previous host policy, pass `null` to clear
+it, or pass a `SandboxPolicy` to replace it; the event carries `sandbox` when
+one is known. `host.broadcastSession` is used internally for
+rename/pin/archive/delete and by adapters for non-command session updates such
+as a selected-model change or a changed sandbox policy.
 
 ## Uploads and workspaces
 

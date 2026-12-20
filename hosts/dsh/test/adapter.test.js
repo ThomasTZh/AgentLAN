@@ -110,6 +110,24 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
     alerts: true,
     deliveryTicks: true,
     liveFollow: true,
+    sandboxPolicy: true,
+    agentUpdates: true,
+  });
+  // The host default policy for new sessions travels on the authenticated hello.
+  assert.deepEqual(hello.sandbox, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: server.fixture.home,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+      { id: 'danger-full-access', label: 'Full access' },
+    ],
+    editable: false,
   });
   assert.ok(!JSON.stringify(hello).includes(server.pin));
 
@@ -117,6 +135,8 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
   assert.equal(info.status, 200);
   assert.equal(info.body.harness, 'dsh');
   assert.equal(info.body.name, 'Test DSH');
+  assert.equal(info.body.capabilities.sandboxPolicy, true);
+  assert.equal('sandbox' in info.body, false, '/info is unauthenticated and carries no workspace paths');
   assert.equal(info.body.capabilities.delete, false);
 });
 
@@ -1670,4 +1690,397 @@ test('work-details turn timing is exact live and on reconnect for completed, fai
     endedAt: stopped.endedAt,
     status: 'stopped',
   });
+});
+
+test('session summaries expose the effective DSH sandbox policy and permission switches republish them', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const fixture = server.fixture;
+  const { client } = await openClient(server, t);
+
+  const listed = await client.request('sessions.list', {});
+  const s1 = listed.sessions.find((session) => session.id === 's1');
+  const s2 = listed.sessions.find((session) => session.id === 's2');
+  assert.deepEqual(s1.sandbox, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: fixture.projectA,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    editable: false,
+  });
+  // Each summary carries its own session workspace, read-only.
+  assert.equal(s2.sandbox.workspaceRoot, fixture.projectB);
+  assert.equal(s2.sandbox.editable, false);
+
+  const searched = await client.request('sessions.search', { query: 'first' });
+  assert.equal(searched.results[0].session.sandbox.preset, 'workspace-write');
+
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.session.sandbox.workspaceRoot, fixture.projectA);
+  assert.equal(opened.session.sandbox.mode, 'workspace-write');
+
+  // Alert copies enrich with the current summary, sandbox included.
+  const alertClient = await openClient(server, t);
+  await alertClient.client.request('alerts.watch', { enabled: true });
+
+  // DSH records a permission switch (preset + knob events); the host coalesces
+  // them into one updated summary carrying the final effective policy.
+  fixture.setSessionPermission('s1', { preset: 'danger-full-access', mode: 'danger-full-access', approval: 'never' });
+  const updated = await client.waitFor(
+    (message) => message.type === 'session' && message.action === 'updated' && message.sessionId === 's1',
+    2000,
+  );
+  assert.deepEqual(updated.session.sandbox, {
+    mode: 'danger-full-access',
+    modeLabel: 'Full access',
+    workspaceRoot: fixture.projectA,
+    approval: 'never',
+    approvalLabel: 'Auto-reject approval requests',
+    preset: 'danger-full-access',
+    presetLabel: 'Full access',
+    editable: false,
+  });
+  await sleep(30);
+  assert.equal(
+    client.messages.filter((message) => message.type === 'session' && message.action === 'updated').length,
+    1,
+    'one permission switch republishes one final summary',
+  );
+
+  // Later list results and alert copies use the refreshed policy.
+  const afterSwitch = await client.request('sessions.list', {});
+  assert.equal(afterSwitch.sessions.find((session) => session.id === 's1').sandbox.mode, 'danger-full-access');
+  server.host.publish('s1', { type: 'run', runId: 'run_policy', status: 'finished', endedAt: fixture.baseTime + 20_000 });
+  const alert = await alertClient.client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'run_policy',
+    1000,
+  );
+  assert.equal(alert.session.sandbox.mode, 'danger-full-access');
+  assert.equal(alert.session.sandbox.approval, 'never');
+
+  // A second switch updates again; host labels follow the DSH ids.
+  fixture.setSessionPermission('s1', { preset: 'read-only', mode: 'read-only', approval: 'ask' });
+  const readOnly = await client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.sandbox.mode === 'read-only',
+    2000,
+  );
+  assert.equal(readOnly.session.sandbox.presetLabel, 'Read Only');
+  assert.equal(readOnly.session.sandbox.approvalLabel, 'Ask when approval is needed');
+});
+
+test('a cold DSH session with a custom policy resolves its exact sandbox on sessions.open', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const fixture = server.fixture;
+  fixture.addSession({
+    sessionId: 's_custom',
+    title: 'Custom policy',
+    workspacePath: fixture.projectA,
+    createdAt: fixture.baseTime + 2000,
+    updatedAt: fixture.baseTime + 3000,
+    // The cold list row has no permissions projection hint: its preset cannot
+    // be resolved from the bundle table (custom knobs don't match a preset).
+    sandboxListHidden: true,
+    events: [
+      { type: 'permission/preset', seq: 0, time: fixture.baseTime + 2001, data: { preset: 'workspace-write' } },
+      { type: 'sandbox/mode', seq: 1, time: fixture.baseTime + 2002, data: { mode: 'read-only' } },
+      { type: 'approval/policy', seq: 2, time: fixture.baseTime + 2003, data: { policy: 'never' } },
+    ],
+  });
+  const { client } = await openClient(server, t);
+  const listed = await client.request('sessions.list', {});
+  const row = listed.sessions.find((session) => session.id === 's_custom');
+  assert.equal(row.sandbox, undefined, 'a cold row with no hint omits the policy');
+
+  // sessions.open folds the durable log it already reads and returns the exact policy.
+  const opened = await client.request('sessions.open', { sessionId: 's_custom' });
+  assert.deepEqual(opened.session.sandbox, {
+    mode: 'read-only',
+    modeLabel: 'Read Only',
+    workspaceRoot: fixture.projectA,
+    approval: 'never',
+    approvalLabel: 'Auto-reject approval requests',
+    preset: 'custom',
+    presetLabel: 'Custom',
+    editable: false,
+  });
+  // The learned policy survives a later list refresh even when the row has no hint.
+  const relisted = await client.request('sessions.list', {});
+  assert.equal(relisted.sessions.find((session) => session.id === 's_custom').sandbox.mode, 'read-only');
+  const searched = await client.request('sessions.search', { query: 'Custom policy' });
+  assert.equal(searched.results[0].session.sandbox.preset, 'custom');
+});
+
+test('DSH host default sandbox changes broadcast on catalog and capability can be disabled', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const fixture = server.fixture;
+  const { client, hello } = await openClient(server, t);
+  assert.equal(hello.sandbox.preset, 'workspace-write');
+
+  // The default preset changes in DSH (settings/permission catalog change).
+  fixture.setPermissionDefaults({ mode: 'read-only', approval: 'ask' });
+  fixture.emitCatalogChanged();
+  const catalog = await client.waitFor((message) => message.type === 'catalog', 3000);
+  assert.deepEqual(catalog.sandbox, {
+    mode: 'read-only',
+    modeLabel: 'Read Only',
+    workspaceRoot: fixture.home,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'read-only',
+    presetLabel: 'Read Only',
+    presets: [
+      { id: 'read-only', label: 'Read Only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+      { id: 'danger-full-access', label: 'Full access' },
+    ],
+    editable: false,
+  });
+  assert.equal(catalog.capabilities.sandboxPolicy, true);
+  // A reconnect sees the refreshed host policy in hello.
+  const reconnected = await openClient(server, t);
+  assert.equal(reconnected.hello.sandbox.preset, 'read-only');
+
+  // Config can turn the capability off; no sandbox fields are then sent.
+  const disabled = await startDshTestHost({ config: { capabilities: { sandboxPolicy: false } } });
+  t.after(() => disabled.close());
+  const off = await openClient(disabled, t);
+  assert.equal(off.hello.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in off.hello, false);
+  const offList = await off.client.request('sessions.list', {});
+  assert.ok(offList.sessions.every((session) => !('sandbox' in session)));
+  const offOpen = await off.client.request('sessions.open', { sessionId: 's1' });
+  assert.equal('sandbox' in offOpen.session, false);
+  const info = await httpRequest(disabled.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.body.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in info.body, false);
+});
+
+test('DSH agent and team updates become collapsed inline rows live and after reconnect', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const fixture = server.fixture;
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  // Turn 2 is woken by background agent/team events (no human prompt).
+  fixture.emit('s1', 'turn/start', { turn: 2 });
+  const catalog = fixture.emit('s1', 'subagent/catalog', {
+    version: 0,
+    childId: 'child-host',
+    childCreatedAt: fixture.baseTime + 2_500,
+    mode: 'continuable',
+    label: 'agent-teams:sample-team:host',
+  });
+  assert.equal(catalog.type, 'subagent/catalog');
+
+  const report = fixture.emit('s1', 'user/message', {
+    id: 'msg_agent_report',
+    role: 'user',
+    source: { kind: 'agent-teams' },
+    content: [
+      {
+        type: 'text',
+        text: 'AgentTeams message from member host:\n\n[Source task t1, attempt_id att-1, status=completed]\nt1 completed (attempt 1).\n\nDelivered the sandbox policy.',
+      },
+    ],
+  });
+  const reportEvent = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === `update_${report.seq}`),
+    2000,
+  );
+  const reportItem = reportEvent.items.find((item) => item.id === `update_${report.seq}`);
+  assert.equal(reportItem.role, 'system');
+  assert.equal(reportItem.kind, 'notice');
+  assert.equal(reportItem.role, 'system');
+  assert.equal(reportItem.agentUpdate.family, 'agentTeam');
+  assert.equal(reportItem.agentUpdate.type, 'memberMessage');
+  assert.equal(reportItem.agentUpdate.title, 'Agent Teams message');
+  assert.equal(reportItem.agentUpdate.label, 'host');
+  assert.equal(reportItem.agentUpdate.summary, 't1 completed (attempt 1).');
+  assert.equal(reportItem.agentUpdate.status, 'completed');
+  assert.equal(reportItem.agentUpdate.statusLabel, 'Completed');
+  assert.deepEqual(reportItem.agentUpdate.actor, { name: 'host', sessionId: 'child-host' });
+  assert.deepEqual(reportItem.agentUpdate.task, { id: 't1', attemptId: 'att-1', status: 'completed' });
+  assert.equal(reportItem.agentUpdate.groupId, 'team:sample-team');
+  assert.equal(reportItem.agentUpdate.order, report.seq);
+  assert.equal(reportItem.agentUpdate.turn, 2);
+  assert.equal(reportItem.agentUpdate.startedAt, fixture.baseTime + 2_500);
+  assert.match(reportItem.text, /^AgentTeams message from member host:/);
+
+  // A native subagent settlement resolves the same child label and status.
+  const settled = fixture.emit('s1', 'user/message', {
+    id: 'msg_agent_settled',
+    role: 'user',
+    source: {
+      kind: 'subagent-settled',
+      form: 'notice',
+      summary: 'Background subagent child-host finished and will do no further work unless you send it more.',
+      senderSessionId: 'child-host',
+    },
+    content: [
+      { type: 'text', text: 'Background subagent child-host finished and will do no further work unless you send it more.' },
+      { type: 'text', text: 'Its closing message:\nTask t1 complete.' },
+    ],
+  });
+  const settledEvent = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === `update_${settled.seq}`),
+    2000,
+  );
+  const settledItem = settledEvent.items.find((item) => item.id === `update_${settled.seq}`);
+  assert.equal(settledItem.agentUpdate.type, 'subagentSettled');
+  assert.equal(settledItem.agentUpdate.title, 'Subtask status updated');
+  assert.equal(settledItem.agentUpdate.label, 'host');
+  assert.equal(settledItem.agentUpdate.status, 'completed');
+  assert.equal(
+    settledItem.agentUpdate.summary,
+    'Background subagent host finished and will do no further work unless you send it more.',
+  );
+  assert.equal(settledItem.agentUpdate.actor.sessionId, 'child-host');
+  assert.equal(settledItem.agentUpdate.groupId, 'team:sample-team');
+
+  // The Agent Teams create result also yields a team card row after its tool row.
+  const call = fixture.appendToolCall('s1', {
+    turn: 2,
+    step: 1,
+    callId: 'call_team_create',
+    name: 'agent_teams_create',
+    args: {
+      name: 'sample-team',
+      description: 'Build AgentLAN v1.3',
+      plan: {
+        members: [{ name: 'host', role: 'Host protocol and harness engineer' }],
+        tasks: [{ id: 'host-agent-team-updates', subject: 'Expose agent updates', assignee: 'host' }],
+      },
+    },
+  });
+  const result = fixture.appendToolResult('s1', {
+    turn: 2,
+    step: 1,
+    callId: 'call_team_create',
+    output: 'Team "sample-team" plan created under /repo/.agent-teams/sample-team. It is staged.',
+    meta: {
+      team_id: 'sample-team',
+      team_name: 'sample-team',
+      captain_session_id: 's1',
+      phase: 'staged',
+      members: [{ id: '', name: 'host', role: 'Host protocol and harness engineer', status: 'idle' }],
+    },
+  });
+  const teamEvent = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === `update_${result.seq}`),
+    2000,
+  );
+  const teamItem = teamEvent.items.find((item) => item.id === `update_${result.seq}`);
+  assert.equal(teamItem.agentUpdate.type, 'teamCreated');
+  assert.equal(teamItem.agentUpdate.title, 'Agent team created');
+  assert.equal(teamItem.agentUpdate.label, 'sample-team');
+  assert.equal(teamItem.agentUpdate.summary, 'Build AgentLAN v1.3');
+  assert.equal(teamItem.agentUpdate.status, 'pending');
+  assert.equal(teamItem.agentUpdate.statusLabel, 'Staged');
+  assert.deepEqual(teamItem.agentUpdate.team, { id: 'sample-team', name: 'sample-team' });
+  assert.deepEqual(teamItem.agentUpdate.members, [
+    { name: 'host', role: 'Host protocol and harness engineer', status: 'idle' },
+  ]);
+  assert.deepEqual(teamItem.agentUpdate.tasks, [
+    { id: 'host-agent-team-updates', subject: 'Expose agent updates', assignee: 'host' },
+  ]);
+  assert.equal(teamItem.agentUpdate.order, result.seq);
+  assert.equal(teamItem.agentUpdate.turn, 2);
+  assert.equal(teamItem.agentUpdate.startedAt, call.time);
+  assert.match(teamItem.text, /^Team "sample-team" plan created/);
+  // The tool row itself still exists and is not an agentUpdate item.
+  const toolItem = teamEvent.items.find((item) => item.id === 'tool_call_team_create');
+  assert.equal(toolItem.kind, 'tool');
+  assert.equal(toolItem.tool.status, 'completed');
+
+  // Reconnect/reopen rebuilds the same normalized rows from the durable log.
+  const reopened = await openClient(server, t);
+  const open = await reopened.client.request('sessions.open', { sessionId: 's1' });
+  const historyItems = open.transcript.items;
+  for (const id of [`update_${report.seq}`, `update_${settled.seq}`, `update_${result.seq}`]) {
+    const liveItem = teamEvent.items.find((item) => item.id === id);
+    const historyItem = historyItems.find((item) => item.id === id);
+    assert.ok(historyItem, `history must include ${id}`);
+    assert.deepEqual(historyItem, liveItem);
+  }
+  // Updates keep conversation order relative to the other items.
+  const orderedIds = historyItems.map((item) => item.id);
+  const reportIndex = orderedIds.indexOf(`update_${report.seq}`);
+  const settledIndex = orderedIds.indexOf(`update_${settled.seq}`);
+  const toolIndex = orderedIds.indexOf('tool_call_team_create');
+  const teamIndex = orderedIds.indexOf(`update_${result.seq}`);
+  assert.ok(reportIndex >= 0 && settledIndex > reportIndex);
+  assert.ok(toolIndex > settledIndex);
+  assert.ok(teamIndex > toolIndex);
+});
+
+test('DSH agent updates follow the agentUpdates capability and ignore non-agent context', async (t) => {
+  const server = await startDshTestHost({ config: { capabilities: { agentUpdates: false } } });
+  t.after(() => server.close());
+  const fixture = server.fixture;
+  const { client, hello } = await openClient(server, t);
+  assert.equal(hello.capabilities.agentUpdates, false);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  fixture.emit('s1', 'turn/start', { turn: 2 });
+  const before = fixture.sessions.get('s1').seq;
+  fixture.emit('s1', 'user/message', {
+    id: 'msg_off_report',
+    role: 'user',
+    source: { kind: 'agent-teams' },
+    content: [{ type: 'text', text: 'AgentTeams message from member host:\n\nHidden.' }],
+  });
+  fixture.appendToolCall('s1', {
+    turn: 2,
+    step: 1,
+    callId: 'call_off_create',
+    name: 'agent_teams_create',
+    args: { name: 'off-team', description: 'Disabled capability' },
+  });
+  const result = fixture.appendToolResult('s1', {
+    turn: 2,
+    step: 1,
+    callId: 'call_off_create',
+    output: 'Team "off-team" plan created under /x. It is staged.',
+    meta: {
+      team_id: 'off-team',
+      team_name: 'off-team',
+      phase: 'staged',
+      members: [{ name: 'dev', role: 'Dev', status: 'idle' }],
+    },
+  });
+  await sleep(50);
+  assert.equal(fixture.sessions.get('s1').seq > before, true);
+
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.transcript.items.some((item) => item.agentUpdate !== undefined), false);
+  const reopened = await openClient(server, t);
+  const history = await reopened.client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(history.transcript.items.some((item) => item.agentUpdate !== undefined), false);
+
+  // With the capability on, a non-agent context message alone still creates no row.
+  const enabled = await startDshTestHost();
+  t.after(() => enabled.close());
+  const on = await openClient(enabled, t);
+  await on.client.request('sessions.open', { sessionId: 's1' });
+  enabled.fixture.emit('s1', 'turn/start', { turn: 2 });
+  enabled.fixture.emit('s1', 'user/message', {
+    id: 'msg_runtime',
+    role: 'user',
+    source: { kind: 'runtime-context', form: 'snapshot' },
+    content: [{ type: 'text', text: 'Current runtime context.' }],
+  });
+  await sleep(40);
+  const onOpen = await on.client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(onOpen.transcript.items.some((item) => item.agentUpdate !== undefined), false);
+  assert.equal(onOpen.transcript.items.some((item) => item.text === 'Current runtime context.'), false);
 });

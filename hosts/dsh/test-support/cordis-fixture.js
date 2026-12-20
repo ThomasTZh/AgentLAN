@@ -249,6 +249,45 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     return workspace;
   }
 
+  // DSH's permission model: the sandbox-policy service owns the file-effect
+  // mode + workspace root, the approval service owns ask/never, and the
+  // permission-presets service bundles the two into selectable presets. A
+  // session's durable `sandbox/mode`, `approval/policy` and `permission/preset`
+  // events are its overrides; effective = override ?? deployment default.
+  const SANDBOX_PRESETS = Object.freeze({
+    'read-only': { sandbox: 'read-only', approval: 'ask' },
+    'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+    'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+  });
+  const permissionState = { defaultMode: 'workspace-write', defaultApproval: 'ask' };
+
+  function permissionKnobs(row) {
+    const knobs = { preset: null, sandbox: null, approval: null };
+    for (const event of row.events) {
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      if (event.type === 'permission/preset' && typeof data.preset === 'string') knobs.preset = data.preset;
+      else if (event.type === 'sandbox/mode' && typeof data.mode === 'string') knobs.sandbox = data.mode;
+      else if (event.type === 'approval/policy' && typeof data.policy === 'string') knobs.approval = data.policy;
+    }
+    return knobs;
+  }
+
+  function derivePreset(knobs) {
+    const sandbox = knobs.sandbox ?? permissionState.defaultMode;
+    const approval = knobs.approval ?? permissionState.defaultApproval;
+    const matches = (spec) => spec.sandbox === sandbox && spec.approval === approval;
+    if (knobs.preset !== null) {
+      const spec = SANDBOX_PRESETS[knobs.preset];
+      if (spec && matches(spec)) return knobs.preset;
+    }
+    for (const [name, spec] of Object.entries(SANDBOX_PRESETS)) if (matches(spec)) return name;
+    return 'custom';
+  }
+
+  function rowPermissionValue(row) {
+    return derivePreset(permissionKnobs(row));
+  }
+
   function addSession({ id, title, cwd, createdAt = baseTime, updatedAt = baseTime, running = false, origin, parentSession, events = [], modelSelection, blank = false } = {}) {
     sessionSeq += 1;
     const sessionId = id ?? `dsh_s_${sessionSeq}`;
@@ -283,7 +322,13 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     sessions.set(sessionId, row);
     const workspace = workspaceByPath.get(resolvedCwd);
     if (workspace) workspace.sessionIds.push(sessionId);
-    agentsMap.set(sessionId, { id: sessionId, session: { id: sessionId }, status: running ? 'running' : 'idle' });
+    agentsMap.set(sessionId, {
+      id: sessionId,
+      // A live DSH Agent borrows its Session object; the sandbox/approval
+      // services read the session's immutable header cwd.
+      session: { id: sessionId, header: { id: sessionId, cwd: resolvedCwd } },
+      status: running ? 'running' : 'idle',
+    });
     return row;
   }
 
@@ -403,7 +448,11 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
         const values = {};
         // dsh_s1 carries a string title projection; dsh_s2 intentionally omits it.
         if (row.sessionId === 'dsh_s1') values.title = row.title;
-        if (row.sessionId !== 'dsh_sub') values.modelSelection = selectionValue(row);
+        if (row.sessionId !== 'dsh_sub') {
+          values.modelSelection = selectionValue(row);
+          // The live web profile registers the `permissions` wire projection.
+          values.permissions = { currentValue: rowPermissionValue(row) };
+        }
         const item = {
           sessionId: row.sessionId,
           updatedAt: row.updatedAt,
@@ -704,7 +753,75 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     },
   };
 
-  const approval = {};
+  const sandboxPolicy = {
+    get defaultMode() {
+      return permissionState.defaultMode;
+    },
+    get workspaceRoot() {
+      return home;
+    },
+    resolve(request = {}) {
+      const session = request && typeof request === 'object' ? request.session : undefined;
+      const row = session ? sessions.get(session.id) : undefined;
+      const override = row ? permissionKnobs(row).sandbox : undefined;
+      const mode = request.mode ?? override ?? permissionState.defaultMode;
+      const cwd =
+        session && session.header && typeof session.header.cwd === 'string' && session.header.cwd.length > 0
+          ? session.header.cwd
+          : undefined;
+      return { mode, workspaceRoot: cwd ?? home, ...(session ? { sessionId: session.id } : {}) };
+    },
+    overrideOf(session) {
+      const row = session ? sessions.get(session.id) : undefined;
+      if (!row) return undefined;
+      return permissionKnobs(row).sandbox ?? undefined;
+    },
+  };
+
+  const approval = {
+    get config() {
+      return { policy: permissionState.defaultApproval };
+    },
+    overrideOf(session) {
+      const row = session ? sessions.get(session.id) : undefined;
+      if (!row) return undefined;
+      return permissionKnobs(row).approval ?? undefined;
+    },
+  };
+
+  const permissionPresets = {
+    get defaultPreset() {
+      return derivePreset({ preset: null, sandbox: null, approval: null });
+    },
+    get names() {
+      return Object.keys(SANDBOX_PRESETS);
+    },
+    catalog() {
+      return {
+        options: this.names.map((name) => ({ value: name, name })),
+        defaultOptions: this.names.map((name) => ({ value: name, name })),
+        defaultPreset: this.defaultPreset,
+      };
+    },
+    resolve(name) {
+      const spec = SANDBOX_PRESETS[name];
+      if (!spec) throw new Error(`permission: unknown preset "${name}" (known: ${this.names.join(', ')})`);
+      return { ...spec };
+    },
+    optionOf(name) {
+      if (name === 'custom') {
+        return { value: 'custom', name: 'Custom', description: 'Current sandbox and approval settings do not match a preset.' };
+      }
+      this.resolve(name);
+      return { value: name, name };
+    },
+    current(session) {
+      const row = session ? sessions.get(session.id) : undefined;
+      if (!row) throw new Error('permission: session is not known to the fake projection');
+      return rowPermissionValue(row);
+    },
+  };
+
   const userQuestions = {
     answer(agent, callId, answer) {
       calls.continuedAnswers.push({ sessionId: agent?.id, callId, answer: clone(answer) });
@@ -738,6 +855,8 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     sessionTitle,
     agentDefaultModel,
     approval,
+    sandboxPolicy,
+    permissionPresets,
     userQuestions,
     typertGateway,
   };
@@ -812,6 +931,28 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     emitAssistantStream,
     setModelCatalog(next) {
       modelCatalog = clone(next ?? FAKE_MODEL_CATALOG);
+    },
+    setPermissionDefaults({ mode, approval: defaultApproval } = {}) {
+      if (typeof mode === 'string' && mode.length > 0) permissionState.defaultMode = mode;
+      if (typeof defaultApproval === 'string' && defaultApproval.length > 0) permissionState.defaultApproval = defaultApproval;
+    },
+    /** Simulate a cold/persisted session with no attached DSH Agent or Session. */
+    detachAgent(sessionId) {
+      agentsMap.delete(sessionId);
+    },
+    /** Re-attach a live DSH Agent/Session for a fixture session. */
+    attachAgent(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) return;
+      agentsMap.set(sessionId, {
+        id: sessionId,
+        session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
+        status: row.running ? 'running' : 'idle',
+      });
+    },
+    permissionOf(sessionId) {
+      const row = sessions.get(sessionId);
+      return row ? { ...permissionKnobs(row), preset: rowPermissionValue(row) } : undefined;
     },
     emitCordisEvent(eventName, ...args) {
       emit(eventName, ...args);

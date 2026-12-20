@@ -375,7 +375,13 @@ Alert notifications are intentionally minimal and private
 - **In transit:** everything on the LAN link is plain HTTP/WebSocket in v1:
   login PIN, session cookie, chat text, uploads and transcripts. There is no
   transport encryption and no certificate verification. This is the main
-  residual risk (section 7).
+  residual risk (section 7). The v1.3 read-only sandbox policy includes a host
+  workspace path; it is sent only on the authenticated WebSocket (`hello`,
+  `catalog` and session summaries), never in the unauthenticated `/info`
+  response (which carries only the `sandboxPolicy` capability flag). Agent
+  update rows carry background agent/team report text, closing messages and
+  team metadata in `sessions.open` and `transcript` snapshots on the
+  authenticated WebSocket only; `/info` carries only the `agentUpdates` flag.
 - **On the host:** the PIN file is mode `0600` in a `0700` directory; uploads
   are mode `0600` in `0700` directories. The Pi launcher keeps its runtime state
   under `~/.config/agentlan/pi/run` (directory `0700`): `host.json` (mode

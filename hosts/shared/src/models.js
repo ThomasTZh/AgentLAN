@@ -121,6 +121,54 @@ export function normalizeThinkingOption(raw) {
   };
 }
 
+/** Normalize one host permission preset entry inside `sandbox.presets`. */
+function normalizeSandboxPresetList(raw, name = 'sandbox.presets') {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new TypeError(`${name} must be an array`);
+  const presets = [];
+  const seen = new Set();
+  raw.forEach((preset, index) => {
+    if (!isPlainObject(preset)) throw new TypeError(`${name}[${index}] must be an object`);
+    const id = requireString(preset.id, `${name}[${index}].id`);
+    if (seen.has(id)) return;
+    seen.add(id);
+    presets.push(
+      compact({
+        id,
+        label: typeof preset.label === 'string' && preset.label.length > 0 ? preset.label : id,
+        description: optionalStringValue(preset.description, `${name}[${index}].description`),
+      }),
+    );
+  });
+  return presets;
+}
+
+/**
+ * Normalize the additive `SandboxPolicy` object sent as `hello.sandbox`,
+ * `catalog.sandbox` and `SessionSummary.sandbox` (protocol 1, additive).
+ *
+ * `mode` is the required host policy id. Labels, the workspace root, the
+ * approval policy and the permission preset are optional host-provided values
+ * that clients display verbatim. `editable` is always present and defaults to
+ * `false`: v1.3 hosts expose the current policy read-only.
+ */
+export function normalizeSandboxPolicy(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('sandbox must be an object');
+  const editable = raw.editable === undefined || raw.editable === null ? false : raw.editable;
+  if (typeof editable !== 'boolean') throw new TypeError('sandbox.editable must be true or false');
+  return compact({
+    mode: requireString(raw.mode, 'sandbox.mode'),
+    modeLabel: optionalStringValue(raw.modeLabel, 'sandbox.modeLabel'),
+    workspaceRoot: optionalStringValue(raw.workspaceRoot, 'sandbox.workspaceRoot'),
+    approval: optionalStringValue(raw.approval, 'sandbox.approval'),
+    approvalLabel: optionalStringValue(raw.approvalLabel, 'sandbox.approvalLabel'),
+    preset: optionalStringValue(raw.preset, 'sandbox.preset'),
+    presetLabel: optionalStringValue(raw.presetLabel, 'sandbox.presetLabel'),
+    presets: normalizeSandboxPresetList(raw.presets),
+    editable,
+  });
+}
+
 /** Valid thinking level ids for a model entry, in display order. */
 export function modelThinkingIds(model) {
   if (!isPlainObject(model) || !Array.isArray(model.thinking)) return [];
@@ -156,6 +204,7 @@ export function createHello({
   thinking = [],
   defaultModel,
   defaultThinking,
+  sandbox,
   now = Date.now(),
 }) {
   const hello = {
@@ -171,6 +220,7 @@ export function createHello({
   };
   if (typeof defaultModel === 'string' && defaultModel.length > 0) hello.defaultModel = defaultModel;
   if (typeof defaultThinking === 'string' && defaultThinking.length > 0) hello.defaultThinking = defaultThinking;
+  if (sandbox !== undefined && sandbox !== null) hello.sandbox = normalizeSandboxPolicy(sandbox);
   return hello;
 }
 
@@ -202,12 +252,21 @@ export function normalizeCatalogUpdate(raw = {}, previous = {}) {
     return typeof fallback === 'string' && fallback.length > 0 ? fallback : undefined;
   };
   const capabilitiesRaw = raw.capabilities === undefined ? prev.capabilities : raw.capabilities;
+  const capabilities = normalizeCapabilities(capabilitiesRaw);
+  let sandbox;
+  if (Object.hasOwn(raw, 'sandbox')) {
+    sandbox = raw.sandbox === undefined || raw.sandbox === null ? undefined : normalizeSandboxPolicy(raw.sandbox);
+  } else {
+    sandbox = prev.sandbox === undefined || prev.sandbox === null ? undefined : normalizeSandboxPolicy(prev.sandbox);
+  }
   return {
     models: modelsRaw.map(normalizeModelOption),
     thinking: thinkingRaw.map(normalizeThinkingOption),
     defaultModel: readDefault('defaultModel'),
     defaultThinking: readDefault('defaultThinking'),
-    capabilities: normalizeCapabilities(capabilitiesRaw),
+    capabilities,
+    // A host that stops advertising the capability stops reporting its policy.
+    sandbox: capabilities.sandboxPolicy ? sandbox : undefined,
   };
 }
 
@@ -260,6 +319,7 @@ export function normalizeSessionSummary(raw) {
     preview: optionalStringValue(raw.preview, 'session.preview'),
     model: optionalStringValue(raw.model, 'session.model'),
     thinking: optionalStringValue(raw.thinking, 'session.thinking'),
+    sandbox: raw.sandbox === undefined || raw.sandbox === null ? undefined : normalizeSandboxPolicy(raw.sandbox),
   });
 }
 
@@ -326,7 +386,95 @@ export function normalizeTurnTiming(raw) {
   return compact({ startedAt, endedAt, status });
 }
 
-/** Normalize a transcript item (message, thinking, tool, notice or error). */
+/**
+ * Normalize the additive `agentUpdate` payload carried by an `agentUpdate`
+ * transcript item (protocol 1, additive, v1.3). `family`, `type` and `title`
+ * are required host-provided values; every label, summary, status, actor,
+ * team, task, member/task list, timing and grouping field is optional so a
+ * host sends only what it knows. Unknown fields are ignored.
+ */
+export function normalizeAgentUpdate(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('item.agentUpdate must be an object');
+  const optionalText = (value, name) => (value === undefined || value === null ? undefined : requireString(value, name));
+  let actor;
+  if (raw.actor !== undefined && raw.actor !== null) {
+    if (!isPlainObject(raw.actor)) throw new TypeError('item.agentUpdate.actor must be an object');
+    actor = compact({
+      name: optionalStringValue(raw.actor.name, 'item.agentUpdate.actor.name'),
+      sessionId: optionalStringValue(raw.actor.sessionId, 'item.agentUpdate.actor.sessionId'),
+    });
+    if (Object.keys(actor).length === 0) throw new TypeError('item.agentUpdate.actor needs a name or sessionId');
+  }
+  let team;
+  if (raw.team !== undefined && raw.team !== null) {
+    if (!isPlainObject(raw.team)) throw new TypeError('item.agentUpdate.team must be an object');
+    team = compact({
+      id: optionalStringValue(raw.team.id, 'item.agentUpdate.team.id'),
+      name: optionalStringValue(raw.team.name, 'item.agentUpdate.team.name'),
+    });
+    if (Object.keys(team).length === 0) throw new TypeError('item.agentUpdate.team needs an id or name');
+  }
+  let task;
+  if (raw.task !== undefined && raw.task !== null) {
+    if (!isPlainObject(raw.task)) throw new TypeError('item.agentUpdate.task must be an object');
+    task = compact({
+      id: requireString(raw.task.id, 'item.agentUpdate.task.id'),
+      attemptId: optionalStringValue(raw.task.attemptId, 'item.agentUpdate.task.attemptId'),
+      status: optionalStringValue(raw.task.status, 'item.agentUpdate.task.status'),
+    });
+  }
+  let members;
+  if (raw.members !== undefined && raw.members !== null) {
+    if (!Array.isArray(raw.members)) throw new TypeError('item.agentUpdate.members must be an array');
+    members = raw.members.map((member, index) => {
+      if (!isPlainObject(member)) throw new TypeError(`item.agentUpdate.members[${index}] must be an object`);
+      return compact({
+        id: optionalStringValue(member.id, `item.agentUpdate.members[${index}].id`),
+        name: requireString(member.name, `item.agentUpdate.members[${index}].name`),
+        role: optionalStringValue(member.role, `item.agentUpdate.members[${index}].role`),
+        status: optionalStringValue(member.status, `item.agentUpdate.members[${index}].status`),
+      });
+    });
+  }
+  let tasks;
+  if (raw.tasks !== undefined && raw.tasks !== null) {
+    if (!Array.isArray(raw.tasks)) throw new TypeError('item.agentUpdate.tasks must be an array');
+    tasks = raw.tasks.map((entry, index) => {
+      if (!isPlainObject(entry)) throw new TypeError(`item.agentUpdate.tasks[${index}] must be an object`);
+      return compact({
+        id: requireString(entry.id, `item.agentUpdate.tasks[${index}].id`),
+        subject: optionalStringValue(entry.subject, `item.agentUpdate.tasks[${index}].subject`),
+        assignee: optionalStringValue(entry.assignee, `item.agentUpdate.tasks[${index}].assignee`),
+        status: optionalStringValue(entry.status, `item.agentUpdate.tasks[${index}].status`),
+      });
+    });
+  }
+  const optionalNumber = (value, name) => {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`${name} must be a finite number`);
+    return value;
+  };
+  return compact({
+    family: requireString(raw.family, 'item.agentUpdate.family'),
+    type: requireString(raw.type, 'item.agentUpdate.type'),
+    title: requireString(raw.title, 'item.agentUpdate.title'),
+    label: optionalStringValue(raw.label, 'item.agentUpdate.label'),
+    summary: optionalStringValue(raw.summary, 'item.agentUpdate.summary'),
+    status: optionalText(raw.status, 'item.agentUpdate.status'),
+    statusLabel: optionalText(raw.statusLabel, 'item.agentUpdate.statusLabel'),
+    actor,
+    team,
+    task,
+    members,
+    tasks,
+    turn: optionalNumber(raw.turn, 'item.agentUpdate.turn'),
+    groupId: optionalStringValue(raw.groupId, 'item.agentUpdate.groupId'),
+    order: optionalNumber(raw.order, 'item.agentUpdate.order'),
+    startedAt: optionalNumber(raw.startedAt, 'item.agentUpdate.startedAt'),
+  });
+}
+
+/** Normalize a transcript item (message, thinking, tool, notice, error or agentUpdate). */
 export function normalizeTranscriptItem(raw) {
   if (!isPlainObject(raw)) throw new TypeError('transcript item must be an object');
   if (!ROLES.includes(raw.role)) throw new TypeError(`item.role must be one of: ${ROLES.join(', ')}`);
@@ -339,6 +487,11 @@ export function normalizeTranscriptItem(raw) {
     if (!Array.isArray(raw.attachments)) throw new TypeError('item.attachments must be an array');
     attachments = raw.attachments.map(normalizeAttachment);
   }
+  // Additive optional payload: an agent update is a `notice` item carrying
+  // this object (section 8.9), so v1 clients that do not know it keep showing
+  // the notice text.
+  const agentUpdate =
+    raw.agentUpdate === undefined || raw.agentUpdate === null ? undefined : normalizeAgentUpdate(raw.agentUpdate);
   return compact({
     id: requireString(raw.id, 'item.id'),
     role: raw.role,
@@ -355,6 +508,7 @@ export function normalizeTranscriptItem(raw) {
     turn: raw.turn === undefined || raw.turn === null ? undefined : normalizeTurnTiming(raw.turn),
     editOf: optionalStringValue(raw.editOf, 'item.editOf'),
     retryOf: optionalStringValue(raw.retryOf, 'item.retryOf'),
+    agentUpdate,
     meta: isPlainObject(raw.meta) ? raw.meta : undefined,
   });
 }

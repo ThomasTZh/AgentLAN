@@ -465,3 +465,311 @@ test('turn timing is attached to user items from durable turn start/end events',
   ]);
   assert.equal(noEndTime.snapshot()[0].turn, undefined);
 });
+
+// ----------------------------------------------------- agent updates (v1.3) --
+
+function agentMessageEvent(seq, source, content, { id = `agent_${seq}` } = {}) {
+  return ev('user/message', seq, {
+    id,
+    role: 'user',
+    source,
+    content: Array.isArray(content) ? content : [{ type: 'text', text: content }],
+  });
+}
+
+function catalogEvent(seq, { childId, label, childCreatedAt = T0 + seq * 100, mode = 'continuable' }) {
+  return ev('subagent/catalog', seq, { version: 0, childId, childCreatedAt, mode, label });
+}
+
+function teamCreateEvents(
+  callSeq,
+  resultSeq,
+  { callId = 'call_create', teamId = 'sample-team', teamName = 'sample-team', phase = 'staged', members, description = 'Ship AgentLAN v1.3', output, isError = false, meta } = {},
+) {
+  const planMembers = members ?? [
+    { name: 'host', role: 'Host protocol and harness engineer' },
+    { name: 'android', role: 'Android app engineer' },
+  ];
+  const planTasks = [{ id: 'host-agent-team-updates', subject: 'Expose agent updates', assignee: 'host' }];
+  const args = JSON.stringify({
+    name: teamName,
+    description,
+    approval: 'required',
+    plan: { members: planMembers, tasks: planTasks },
+  });
+  return [
+    toolCall(callSeq, { turn: 1, step: 1, callId, name: 'agent_teams_create', args }),
+    ev('tool/result', resultSeq, {
+      turn: 1,
+      step: 1,
+      message: {
+        id: `tr_${callId}`,
+        role: 'tool',
+        source: { kind: 'tool', callId },
+        toolCallId: callId,
+        ...(isError ? { isError: true } : {}),
+        content: [
+          {
+            type: 'text',
+            text:
+              output ??
+              `Team "${teamName}" plan created under /repo/.agent-teams/${teamId}. It is staged: finish the roster and DAG, then wait for the user to edit and approve it.`,
+          },
+        ],
+      },
+      ...(isError
+        ? {}
+        : {
+            meta: meta ?? {
+              team_id: teamId,
+              team_name: teamName,
+              captain_session_id: 'sess_1',
+              phase,
+              members: planMembers.map((member) => ({ id: '', name: member.name, role: member.role, status: 'idle' })),
+            },
+          }),
+    }),
+  ];
+}
+
+test('subagent and Agent Teams events normalize into collapsed agentUpdate rows in history and live', () => {
+  const events = [
+    turnStart(0, 1),
+    userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'Start the team' }),
+    ...teamCreateEvents(2, 3),
+    assistantMessage(4, { turn: 1, step: 1, text: 'Plan created.' }),
+    turnEnd(5, 1),
+    catalogEvent(6, { childId: 'child-host', label: 'agent-teams:sample-team:host' }),
+    catalogEvent(7, { childId: 'child-native', label: 'Research the docs' }),
+    turnStart(8, 2),
+    agentMessageEvent(
+      9,
+      { kind: 'agent-teams' },
+      'AgentTeams message from member host:\n\n[Source task t1, attempt_id att-1, status=completed]\nt1 completed (attempt 1).\n\nDelivered the sandbox policy.',
+    ),
+    agentMessageEvent(
+      10,
+      {
+        kind: 'subagent-settled',
+        form: 'notice',
+        summary: 'Background subagent child-host finished and will do no further work unless you send it more.',
+        senderSessionId: 'child-host',
+      },
+      'Background subagent child-host finished and will do no further work unless you send it more.\nIts closing message:\nTask t1 complete.',
+    ),
+    agentMessageEvent(
+      11,
+      { kind: 'agent-teams' },
+      'The user approved the staged AgentTeams plan "sample-team" from the pre-run review UI.\nApproval has committed.',
+    ),
+    agentMessageEvent(12, { kind: 'agent-message', form: 'relay', senderSessionId: 'child-native' }, 'Docs research notes.'),
+    agentMessageEvent(
+      13,
+      { kind: 'team-message', teamId: 'native-team', messageId: 'tm_1', senderId: 'child-host', senderName: 'host' },
+      'Please check the release notes.',
+    ),
+    agentMessageEvent(
+      14,
+      {
+        kind: 'subagent-settled',
+        form: 'notice',
+        summary: 'Background subagent child-native failed before it finished.',
+        senderSessionId: 'child-native',
+      },
+      'Background subagent child-native failed before it finished.\nIt left no closing message.',
+    ),
+    // Non-agent injected context stays out of the transcript.
+    agentMessageEvent(15, { kind: 'runtime-context', form: 'snapshot' }, 'Current runtime context.'),
+    assistantMessage(16, { turn: 2, step: 1, text: 'Coordinated.' }),
+    turnEnd(17, 2),
+  ];
+  const options = { runIdForTurn: (turn) => `run_turn_${turn}` };
+  const history = TranscriptState.fromEvents('s1', events, options);
+  const items = history.snapshot();
+
+  const updates = items.filter((item) => item.agentUpdate !== undefined);
+  assert.deepEqual(updates.map((item) => item.agentUpdate.type), [
+    'teamCreated',
+    'memberMessage',
+    'subagentSettled',
+    'teamNotice',
+    'agentMessage',
+    'teamMessage',
+    'subagentSettled',
+  ]);
+  // Update rows are system items outside the human/assistant messages.
+  assert.ok(updates.every((item) => item.role === 'system' && item.kind === 'notice' && item.status === 'complete'));
+  assert.ok(updates.every((item) => item.id.startsWith('update_')));
+  // The non-agent runtime-context message produced no row.
+  assert.equal(items.some((item) => item.text.includes('Current runtime context')), false);
+
+  const [teamCreated, member, settled, approval, agentMsg, teamMsg, failed] = updates;
+  assert.equal(teamCreated.id, 'update_3');
+  assert.equal(teamCreated.runId, 'run_turn_1');
+  assert.deepEqual(teamCreated.agentUpdate, {
+    family: 'agentTeam',
+    type: 'teamCreated',
+    title: 'Agent team created',
+    label: 'sample-team',
+    summary: 'Ship AgentLAN v1.3',
+    status: 'pending',
+    statusLabel: 'Staged',
+    team: { id: 'sample-team', name: 'sample-team' },
+    members: [
+      { name: 'host', role: 'Host protocol and harness engineer', status: 'idle' },
+      { name: 'android', role: 'Android app engineer', status: 'idle' },
+    ],
+    tasks: [{ id: 'host-agent-team-updates', subject: 'Expose agent updates', assignee: 'host' }],
+    turn: 1,
+    groupId: 'team:sample-team',
+    order: 3,
+    startedAt: T0 + 200,
+  });
+  assert.match(teamCreated.text, /^Team "sample-team" plan created/);
+
+  assert.equal(member.id, 'update_9');
+  assert.equal(member.runId, 'run_turn_2');
+  assert.deepEqual(member.agentUpdate, {
+    family: 'agentTeam',
+    type: 'memberMessage',
+    title: 'Agent Teams message',
+    label: 'host',
+    summary: 't1 completed (attempt 1).',
+    status: 'completed',
+    statusLabel: 'Completed',
+    actor: { name: 'host', sessionId: 'child-host' },
+    team: { id: 'sample-team', name: 'sample-team' },
+    task: { id: 't1', attemptId: 'att-1', status: 'completed' },
+    turn: 2,
+    groupId: 'team:sample-team',
+    order: 9,
+    startedAt: T0 + 600,
+  });
+  assert.match(member.text, /^AgentTeams message from member host:/);
+
+  assert.equal(settled.id, 'update_10');
+  assert.deepEqual(settled.agentUpdate, {
+    family: 'subagent',
+    type: 'subagentSettled',
+    title: 'Subtask status updated',
+    label: 'host',
+    summary: 'Background subagent host finished and will do no further work unless you send it more.',
+    status: 'completed',
+    statusLabel: 'Completed',
+    actor: { name: 'host', sessionId: 'child-host' },
+    team: { id: 'sample-team', name: 'sample-team' },
+    turn: 2,
+    groupId: 'team:sample-team',
+    order: 10,
+    startedAt: T0 + 600,
+  });
+  assert.match(settled.text, /Its closing message:\nTask t1 complete\./);
+
+  assert.deepEqual(approval.agentUpdate, {
+    family: 'agentTeam',
+    type: 'teamNotice',
+    title: 'Agent Teams notice',
+    label: 'sample-team',
+    summary: 'The user approved the staged AgentTeams plan "sample-team" from the pre-run review UI.',
+    status: 'running',
+    statusLabel: 'Approved',
+    team: { name: 'sample-team' },
+    turn: 2,
+    groupId: 'team:sample-team',
+    order: 11,
+  });
+
+  assert.deepEqual(agentMsg.agentUpdate, {
+    family: 'subagent',
+    type: 'agentMessage',
+    title: 'Task message received',
+    label: 'Research the docs',
+    summary: 'Docs research notes.',
+    actor: { name: 'Research the docs', sessionId: 'child-native' },
+    turn: 2,
+    groupId: 'subagent:child-native',
+    order: 12,
+    startedAt: T0 + 700,
+  });
+
+  assert.deepEqual(teamMsg.agentUpdate, {
+    family: 'agentTeam',
+    type: 'teamMessage',
+    title: 'Team message received',
+    label: 'host',
+    summary: 'Please check the release notes.',
+    actor: { name: 'host', sessionId: 'child-host' },
+    team: { id: 'native-team' },
+    turn: 2,
+    groupId: 'team:native-team',
+    order: 13,
+  });
+
+  assert.equal(failed.agentUpdate.status, 'failed');
+  assert.equal(failed.agentUpdate.statusLabel, 'Failed');
+  assert.equal(failed.agentUpdate.label, 'Research the docs');
+  assert.equal(failed.agentUpdate.summary, 'Background subagent Research the docs failed before it finished.');
+
+  // Live ingestion produces the same snapshot as history and emits transcript
+  // snapshots for message updates and the team card.
+  const live = new TranscriptState('s1', options);
+  const emitted = [];
+  for (const event of events) emitted.push(...live.ingestDurable(event, { live: true }));
+  assert.deepEqual(live.snapshot(), items);
+  const transcriptEvents = emitted.filter((event) => event.type === 'transcript');
+  assert.equal(
+    transcriptEvents.some((event) => event.items.some((item) => item.id === 'update_3')),
+    true,
+  );
+  assert.equal(
+    transcriptEvents.some((event) => event.items.some((item) => item.id === 'update_9')),
+    true,
+  );
+  assert.equal(emitted.some((event) => event.type === 'tool' && event.itemId === 'tool_call_create'), true);
+});
+
+test('agent updates are omitted when the capability is disabled or the update is not useful', () => {
+  const events = [
+    turnStart(0, 1),
+    userMessage(1, { id: 'msg_u1', rpcId: 'req_1', text: 'Hello' }),
+    ...teamCreateEvents(2, 3, { isError: true }),
+    agentMessageEvent(
+      4,
+      { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent c1 was stopped before it finished.', senderSessionId: 'c1' },
+      'Background subagent c1 was stopped before it finished.',
+    ),
+    agentMessageEvent(5, { kind: 'agent-teams' }, 'AgentTeams message from member dev:\n\nNo source task.'),
+    turnEnd(6, 1),
+  ];
+  const disabled = TranscriptState.fromEvents('s1', events, { agentUpdates: false });
+  assert.equal(disabled.snapshot().some((item) => item.agentUpdate !== undefined), false);
+  assert.equal(disabled.snapshot().filter((item) => item.kind === 'message').length, 1);
+
+  const enabled = TranscriptState.fromEvents('s1', events);
+  const updates = enabled.snapshot().filter((item) => item.agentUpdate !== undefined);
+  // An errored create produces no team card.
+  assert.equal(updates.some((item) => item.agentUpdate.type === 'teamCreated'), false);
+  // The stopped settlement is reported as stopped, not completed.
+  const stopped = updates.find((item) => item.agentUpdate.type === 'subagentSettled');
+  assert.equal(stopped.agentUpdate.status, 'stopped');
+  assert.equal(stopped.agentUpdate.statusLabel, 'Stopped');
+  assert.equal(stopped.agentUpdate.label, undefined);
+  assert.equal(stopped.agentUpdate.actor.sessionId, 'c1');
+  // A member message without a source-task header still yields a row, without status/task.
+  const member = updates.find((item) => item.agentUpdate.type === 'memberMessage');
+  assert.equal(member.agentUpdate.label, 'dev');
+  assert.equal(member.agentUpdate.summary, 'No source task.');
+  assert.equal(member.agentUpdate.status, undefined);
+  assert.equal(member.agentUpdate.task, undefined);
+  assert.equal(member.agentUpdate.groupId, 'member:dev');
+
+  // A successful create without a session catalog still produces the card.
+  const noCatalog = TranscriptState.fromEvents('s2', [
+    turnStart(0, 1),
+    ...teamCreateEvents(1, 2, { phase: 'running', teamId: 'auto-team', teamName: 'Auto Team' }),
+  ]);
+  const card = noCatalog.snapshot().find((item) => item.agentUpdate !== undefined);
+  assert.equal(card.agentUpdate.status, 'running');
+  assert.equal(card.agentUpdate.statusLabel, 'Running');
+  assert.equal(card.agentUpdate.label, 'Auto Team');
+});

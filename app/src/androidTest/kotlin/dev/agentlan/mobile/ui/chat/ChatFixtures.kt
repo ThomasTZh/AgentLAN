@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.chat
 import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.proto.AgentUpdate
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.Interaction
@@ -82,6 +83,30 @@ object ChatFixtures {
 
     fun error(id: String = "e1", text: String = "Provider failed", createdAt: Long = 6) =
         TranscriptItem(id = id, role = "assistant", kind = "error", text = text, createdAt = createdAt)
+
+    fun agentUpdate(
+        id: String = "update_1",
+        text: String = "Full update details",
+        update: AgentUpdate = AgentUpdate(
+            family = "agentTeam",
+            type = "memberMessage",
+            title = "Agent Teams message",
+            label = "Alice",
+            summary = "Plan approved",
+            status = "running",
+        ),
+        createdAt: Long = 15,
+        runId: String? = null,
+    ) = TranscriptItem(
+        id = id,
+        role = "system",
+        kind = "notice",
+        text = text,
+        status = "complete",
+        createdAt = createdAt,
+        runId = runId,
+        agentUpdate = update,
+    )
 
     fun interaction(
         id: String = "i1",

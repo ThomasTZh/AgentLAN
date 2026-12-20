@@ -13,20 +13,24 @@ const packageUrl = new URL('../package.json', import.meta.url);
 const patchUrl = new URL('../cordis.patch.yml', import.meta.url);
 const servicesUrl = new URL('../src/cordis-services.js', import.meta.url);
 const adapterUrl = new URL('../src/adapter.js', import.meta.url);
+const sandboxUrl = new URL('../src/sandbox.js', import.meta.url);
+const agentUpdatesUrl = new URL('../src/agent-updates.js', import.meta.url);
 const pluginUrl = new URL('../src/plugin.js', import.meta.url);
 const hostUrl = new URL('../src/host.js', import.meta.url);
 
 async function load() {
-  const [readme, packageJson, patch, services, adapter, plugin, host] = await Promise.all([
+  const [readme, packageJson, patch, services, adapter, sandbox, agentUpdates, plugin, host] = await Promise.all([
     readFile(readmeUrl, 'utf8'),
     readFile(packageUrl, 'utf8').then((text) => JSON.parse(text)),
     readFile(patchUrl, 'utf8'),
     readFile(servicesUrl, 'utf8'),
     readFile(adapterUrl, 'utf8'),
+    readFile(sandboxUrl, 'utf8'),
+    readFile(agentUpdatesUrl, 'utf8'),
     readFile(pluginUrl, 'utf8'),
     readFile(hostUrl, 'utf8'),
   ]);
-  return { readme, packageJson, patch, services, adapter, plugin, host };
+  return { readme, packageJson, patch, services, adapter, sandbox, agentUpdates, plugin, host };
 }
 
 test('package is a dependency-free DSH bundle for the AgentLAN host', async () => {
@@ -69,6 +73,13 @@ test('plugin entry exports the Cordis contract and binds the real DSH services',
     "readService(ctx, 'sessionQuery')",
     "readService(ctx, 'agentDefaultModel')",
     "readService(ctx, 'agents')",
+    "readService(ctx, 'sandboxPolicy')",
+    "readService(ctx, 'permissionPresets')",
+    "readService(ctx, 'approval')",
+    "readService(ctx, 'sessions')",
+    'hostSandboxPolicy,',
+    'sessionSandboxPolicy,',
+    "'permission-presets/catalog-changed'",
     "'session/event'",
     "'agent/assistant-stream'",
     "'agent/status'",
@@ -88,9 +99,33 @@ test('plugin entry exports the Cordis contract and binds the real DSH services',
   assert.match(adapter, /hostAdapter = \{/);
   assert.match(host, /createHostServer\(/);
   assert.match(host, /adapter: adapter\.hostAdapter/);
+  assert.match(host, /sandbox: description\.sandbox/);
   assert.match(host, /createPairingHttpHandler/);
   assert.match(host, /renderConsolePairing/);
   assert.equal(DSH_HARNESS, 'dsh');
+});
+
+test('sandbox helpers map DSH permission events and read-only product labels', async () => {
+  const { sandbox } = await load();
+  for (const token of [
+    "'permission/preset'",
+    "'sandbox/mode'",
+    "'approval/policy'",
+    'buildSandboxPolicy',
+    'matchSandboxPreset',
+    'sandboxPresetOptions',
+    'sandboxKnobsFromEvents',
+    "'Read Only'",
+    "'Workspace Write'",
+    "'Full access'",
+    "'Auto review'",
+    "'Custom'",
+    "'Ask when approval is needed'",
+    "'Auto-reject approval requests'",
+    'policy.editable = false',
+  ]) {
+    assert.ok(sandbox.includes(token), `sandbox.js must include ${token}`);
+  }
 });
 
 test('README documents the DSH helper install, configuration, pairing and limitations accurately', async () => {
@@ -128,6 +163,17 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'editMessage',
     'retryMessage',
     'deliveryTicks',
+    'sandboxPolicy',
+    'agentUpdates',
+    'agentUpdate',
+    'agent_teams_create',
+    'subagent-settled',
+    'subagent/catalog',
+    'src/agent-updates.js',
+    'permissionPresets',
+    'hostSandboxPolicy',
+    'sessionSandboxPolicy',
+    'src/sandbox.js',
     'No queue or steer',
     'DSH keeps its web UI',
     'Confirmed',
@@ -139,12 +185,40 @@ test('README documents the DSH helper install, configuration, pairing and limita
     '| `editMessage`, `retryMessage` | `false` |',
     '| `stop`, `alerts`, `liveFollow` | `true` |',
     '| `deliveryTicks` | `true` |',
+    "| `sandboxPolicy` | `true` when DSH's `sandboxPolicy` service is mounted |",
+    '| `agentUpdates` | `true` |',
   ]) {
     assert.ok(readme.includes(row), `README must document capability row ${row}`);
   }
   for (const token of required.filter((entry) => entry !== 'Confirmed')) {
     assert.ok(readme.includes(token), `hosts/dsh README must include: ${token}`);
   }
+});
+
+test('DSH agent update normalization covers subagent and Agent Teams main-session records', async () => {
+  const { agentUpdates, adapter, packageJson } = await load();
+  for (const token of [
+    "'agent-teams'",
+    'subagent/catalog',
+    "'subagent-settled'",
+    "'agent-message'",
+    "'team-message'",
+    'agent_teams_create',
+    'subagentSettled',
+    'agentMessage',
+    'teamMessage',
+    'teamNotice',
+    'teamCreated',
+    'memberMessage',
+    'kind: \'notice\'',
+    'agentUpdate',
+    'subject:',
+    'startedAt',
+  ]) {
+    assert.ok(agentUpdates.includes(token), `agent-updates.js must include ${token}`);
+  }
+  assert.match(adapter, /agentUpdates: this\.capabilities\?\.agentUpdates !== false/);
+  assert.equal(packageJson.exports['./agent-updates'], './src/agent-updates.js');
 });
 
 test('DSH capability defaults cover every shared capability key', () => {
@@ -154,6 +228,8 @@ test('DSH capability defaults cover every shared capability key', () => {
   assert.equal(DSH_DEFAULT_CAPABILITIES.retryMessage, false);
   assert.equal(DSH_DEFAULT_CAPABILITIES.interactions, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.deliveryTicks, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.sandboxPolicy, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.agentUpdates, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.rename, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.pin, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.archive, true);

@@ -1,3 +1,5 @@
+import { AgentUpdates } from './agent-updates.js';
+
 /**
  * Normalized AgentLAN transcript built from DSH session events.
  *
@@ -14,6 +16,7 @@
  *   think_<turn>_<step>      reasoning/thinking of one assistant step
  *   asst_<turn>_<step>       assistant text of one assistant step
  *   tool_<callId>            one tool call and its result
+ *   update_<seq>             subagent/agent-team update rows (agentUpdate)
  */
 
 function compact(object) {
@@ -151,9 +154,9 @@ export function itemStatusForTurnEnd(reason) {
 export class TranscriptState {
   /**
    * @param {string} sessionId
-   * @param {{ now?: () => number, runIdForTurn?: (turn: number) => string }} [options]
+   * @param {{ now?: () => number, runIdForTurn?: (turn: number) => string, agentUpdates?: boolean }} [options]
    */
-  constructor(sessionId, { now = Date.now, runIdForTurn } = {}) {
+  constructor(sessionId, { now = Date.now, runIdForTurn, agentUpdates } = {}) {
     if (typeof sessionId !== 'string' || sessionId.length === 0) throw new TypeError('sessionId is required');
     this.sessionId = sessionId;
     this.now = now;
@@ -165,6 +168,8 @@ export class TranscriptState {
     this.turns = new Map();
     this.lastSeq = -1;
     this.currentTurn = null;
+    // Subagent/Agent Teams main-chat normalization (protocol 1 additive, v1.3).
+    this.agentUpdates = agentUpdates === false ? null : new AgentUpdates();
   }
 
   /** Build a transcript from a complete durable event log (cold or live). */
@@ -303,6 +308,9 @@ export class TranscriptState {
         const events = this.finalizeTurn(data?.turn, itemStatusForTurnEnd(data?.reason));
         return live ? events : [];
       }
+      case 'subagent/catalog':
+        if (this.agentUpdates) this.agentUpdates.recordCatalog(event);
+        return [];
       case 'user/message':
         return this.handleUserMessage(event, live);
       case 'assistant/message':
@@ -321,7 +329,7 @@ export class TranscriptState {
   handleUserMessage(event, emit = true) {
     const message = event.data;
     if (!message || typeof message !== 'object' || message.role !== 'user') return [];
-    if (message.source?.kind !== 'user') return [];
+    if (message.source?.kind !== 'user') return this.handleAgentUpdateMessage(event, emit);
     const id = userItemIdForEvent(event);
     if (this.items.has(id)) return [];
     const text = joinTextBlocks(message.content);
@@ -340,6 +348,26 @@ export class TranscriptState {
     });
     this.touch(item);
     if (turn !== null) this.turnOfItem.set(id, turn);
+    return emit ? [{ type: 'transcript', sessionId: this.sessionId, items: this.snapshot() }] : [];
+  }
+
+  /**
+   * A non-human `user/message` (Agent Teams report/notice, subagent
+   * settlement or relayed agent message) becomes a collapsed `agentUpdate`
+   * transcript row. Other non-user sources (runtime context, skill catalogs,
+   * plan-mode notices, ...) stay out of the transcript.
+   */
+  handleAgentUpdateMessage(event, emit = true) {
+    if (!this.agentUpdates) return [];
+    const turn = this.currentTurn;
+    const item = this.agentUpdates.userMessageUpdate(event, {
+      turn,
+      runId: turn === null ? undefined : this.runIdForTurn(turn),
+      time: this.now(),
+    });
+    if (!item || this.items.has(item.id)) return [];
+    this.touch(item);
+    if (turn !== null) this.turnOfItem.set(item.id, turn);
     return emit ? [{ type: 'transcript', sessionId: this.sessionId, items: this.snapshot() }] : [];
   }
 
@@ -516,7 +544,27 @@ export class TranscriptState {
     if (Number.isFinite(turn)) this.turnOfItem.set(id, turn);
     const previousText = existing?.text ?? '';
     const delta = output.startsWith(previousText) ? output.slice(previousText.length) : output;
-    return emit ? [{ type: 'tool', sessionId: this.sessionId, itemId: id, runId: item.runId, item, delta, done: true }] : [];
+    const events = emit
+      ? [{ type: 'tool', sessionId: this.sessionId, itemId: id, runId: item.runId, item, delta, done: true }]
+      : [];
+    // A successful Agent Teams team creation also becomes an inline main-chat
+    // team card row (DSH web renders the same tool result as its team card).
+    if (this.agentUpdates && tool.name === 'agent_teams_create') {
+      const update = this.agentUpdates.toolResultUpdate(event, {
+        input: existing?.tool?.input,
+        output,
+        isError,
+        turn,
+        runId: item.runId,
+        time,
+        startedAt: existing?.createdAt,
+      });
+      if (update && !this.items.has(update.id)) {
+        this.touch(update);
+        if (emit) events.push({ type: 'transcript', sessionId: this.sessionId, items: this.snapshot() });
+      }
+    }
+    return events;
   }
 
   /**

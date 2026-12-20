@@ -119,6 +119,8 @@ test('DSH default capabilities match the implemented core and the shared key set
   assert.equal(caps.alerts, true);
   assert.equal(caps.deliveryTicks, true);
   assert.equal(caps.liveFollow, true);
+  assert.equal(caps.sandboxPolicy, true);
+  assert.equal(caps.agentUpdates, true);
   for (const value of Object.values(caps)) assert.equal(typeof value, 'boolean');
 });
 
@@ -133,9 +135,11 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(all.archive, true);
   assert.equal(all.modelPicker, true);
   assert.equal(all.thinkingPicker, true);
+  assert.equal(all.sandboxPolicy, true);
+  assert.equal(all.agentUpdates, true);
 
   const limited = computeDshCapabilities({
-    available: { rename: false, workspace: false, browse: false, files: false, images: false, search: false, interactions: false },
+    available: { rename: false, workspace: false, browse: false, files: false, images: false, search: false, interactions: false, sandbox: false },
     models: [],
     thinking: [],
   });
@@ -151,10 +155,11 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(limited.delete, false);
   assert.equal(limited.interactions, false);
   assert.equal(limited.alerts, true);
+  assert.equal(limited.sandboxPolicy, false);
 
   const overridden = computeDshCapabilities({
     available: {},
-    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, unknownFlag: true },
+    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, sandboxPolicy: false, agentUpdates: false, unknownFlag: true },
     models: [],
     thinking: [{ id: 'low', label: 'Low' }],
   });
@@ -163,5 +168,7 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(overridden.deliveryTicks, true);
   assert.equal(overridden.modelPicker, false);
   assert.equal(overridden.thinkingPicker, true);
+  assert.equal(overridden.sandboxPolicy, false, 'explicit config can disable the sandbox policy capability');
+  assert.equal(overridden.agentUpdates, false, 'explicit config can disable agent updates');
   assert.ok(!('unknownFlag' in overridden));
 });

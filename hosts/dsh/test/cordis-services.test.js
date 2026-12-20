@@ -61,6 +61,7 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
     uploads: true,
     search: true,
     interactions: true,
+    sandbox: true,
   });
 
   fixture.archivedSessions.push('dsh_s1');
@@ -77,6 +78,17 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
   assert.equal(cold.archived, false);
   assert.equal(cold.selectedModel.model, 'deepseek-pro');
   assert.equal(cold.selectedModel.reasoningEffort, 'high');
+  // Cold rows resolve their policy from the `permissions` projection hint.
+  assert.deepEqual(cold.sandbox, {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: fixture.projectB,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    editable: false,
+  });
 
   const live = rows[1];
   assert.equal(live.title, 'DSH first chat'); // string title projection
@@ -87,6 +99,8 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
   assert.equal(live.pinned, false);
   assert.equal(live.running, false);
   assert.equal(live.selectedModel.model, 'deepseek-flash');
+  assert.equal(live.sandbox.mode, 'workspace-write');
+  assert.equal(live.sandbox.workspaceRoot, fixture.projectA);
 
   const found = await services.getSession('dsh_s1');
   assert.equal(found.sessionId, 'dsh_s1');
@@ -97,6 +111,105 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
   fixture.setRunning('dsh_s1', true);
   const running = (await services.listSessions()).find((row) => row.sessionId === 'dsh_s1');
   assert.equal(running.running, true);
+});
+
+test('sandbox policy reads DSH mode, approval and presets read-only for host and sessions', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.equal(services.available.sandbox, true);
+
+  assert.deepEqual(services.hostSandboxPolicy(), {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: fixture.home,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+      { id: 'danger-full-access', label: 'Full access' },
+    ],
+    editable: false,
+  });
+
+  // Live session: mode/approval/preset come from the attached DSH Session.
+  fixture.appendEvent('dsh_s1', 'permission/preset', { preset: 'read-only' });
+  fixture.appendEvent('dsh_s1', 'sandbox/mode', { mode: 'read-only' });
+  fixture.appendEvent('dsh_s1', 'approval/policy', { policy: 'ask' });
+  assert.deepEqual(services.sessionSandboxPolicy('dsh_s1'), {
+    mode: 'read-only',
+    modeLabel: 'Read Only',
+    workspaceRoot: fixture.projectA,
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'read-only',
+    presetLabel: 'Read Only',
+    editable: false,
+  });
+  const row = (await services.listSessions()).find((entry) => entry.sessionId === 'dsh_s1');
+  assert.equal(row.sandbox.mode, 'read-only');
+  assert.equal(row.sandbox.preset, 'read-only');
+
+  // Knobs that match no configured preset derive `custom`.
+  fixture.appendEvent('dsh_s1', 'approval/policy', { policy: 'never' });
+  const custom = services.sessionSandboxPolicy('dsh_s1');
+  assert.equal(custom.preset, 'custom');
+  assert.equal(custom.presetLabel, 'Custom');
+  assert.equal(custom.mode, 'read-only');
+  assert.equal(custom.approval, 'never');
+
+  // Cold session (no attached DSH Session): exact only from the durable events
+  // that sessions.open supplies; without them the policy is unknown.
+  fixture.detachAgent('dsh_s2');
+  assert.equal(services.sessionSandboxPolicy('dsh_s2'), null);
+  assert.equal(services.sessionSandboxPolicy('dsh_s2', { events: [], cwd: fixture.projectB }).preset, 'workspace-write');
+  const cold = services.sessionSandboxPolicy('cold_custom', {
+    cwd: fixture.projectB,
+    events: [
+      { type: 'permission/preset', data: { preset: 'workspace-write' } },
+      { type: 'sandbox/mode', data: { mode: 'read-only' } },
+      { type: 'approval/policy', data: { policy: 'never' } },
+    ],
+  });
+  assert.deepEqual(cold, {
+    mode: 'read-only',
+    modeLabel: 'Read Only',
+    workspaceRoot: fixture.projectB,
+    approval: 'never',
+    approvalLabel: 'Auto-reject approval requests',
+    preset: 'custom',
+    presetLabel: 'Custom',
+    editable: false,
+  });
+  // A cold row whose knobs match no preset has only a `custom` hint: no mode
+  // is derivable from the bundle table, so the row omits the policy until open.
+  fixture.appendEvent('dsh_s2', 'permission/preset', { preset: 'workspace-write' });
+  fixture.appendEvent('dsh_s2', 'sandbox/mode', { mode: 'read-only' });
+  fixture.appendEvent('dsh_s2', 'approval/policy', { policy: 'never' });
+  const coldRows = await services.listSessions();
+  const coldRow = coldRows.find((entry) => entry.sessionId === 'dsh_s2');
+  assert.equal(coldRow.sandbox, undefined, 'a cold custom row has no mode to report from its hint');
+
+  // Deployment default changes flow into the host policy.
+  fixture.setPermissionDefaults({ mode: 'read-only', approval: 'ask' });
+  const host = services.hostSandboxPolicy();
+  assert.equal(host.mode, 'read-only');
+  assert.equal(host.preset, 'read-only');
+  assert.equal(host.presetLabel, 'Read Only');
+});
+
+test('sandbox capability is unsupported when the DSH sandbox-policy service is absent', async (t) => {
+  const fixture = await createFakeDshCordis({ omit: ['sandboxPolicy'] });
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.equal(services.available.sandbox, false);
+  assert.equal(services.hostSandboxPolicy(), null);
+  assert.equal(services.sessionSandboxPolicy('dsh_s1'), null);
+  const rows = await services.listSessions();
+  assert.ok(rows.every((row) => !('sandbox' in row)));
 });
 
 test('session search, creation, history, prompts, stop and model commands map DSH controller calls', async (t) => {

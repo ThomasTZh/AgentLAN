@@ -22,6 +22,12 @@ import {
   normalizeAttachment,
   writeUploadFile,
 } from '../../shared/src/index.js';
+import {
+  buildSandboxPolicy,
+  matchSandboxPreset,
+  sandboxKnobsFromEvents,
+  sandboxPresetOptions,
+} from './sandbox.js';
 
 // DSH's shipped web profile mounts session-query-sqlite with openAt "never", so
 // full-text search is disabled and sessionController.search fails with
@@ -281,6 +287,218 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     );
   }
 
+  // ------------------------------------------------------ sandbox policy --
+
+  /** The attached Session for a session id (Agent registry, then the session store). */
+  function liveSessionOf(sessionId) {
+    const agents = readService(ctx, 'agents');
+    try {
+      const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
+      if (agent && agent.session && typeof agent.session === 'object') return agent.session;
+    } catch {
+      // fall through to the session store
+    }
+    const sessions = readService(ctx, 'sessions');
+    try {
+      if (sessions && typeof sessions.get === 'function') return sessions.get(sessionId);
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+
+  /** Host default policy for new sessions (DSH default preset + fallback root). */
+  function hostSandboxPolicy() {
+    const policyService = readService(ctx, 'sandboxPolicy');
+    if (!policyService || typeof policyService !== 'object') return null;
+    const presetsService = readService(ctx, 'permissionPresets');
+    const approvalService = readService(ctx, 'approval');
+    let mode =
+      typeof policyService.defaultMode === 'string' && policyService.defaultMode.length > 0
+        ? policyService.defaultMode
+        : undefined;
+    let approval =
+      approvalService && approvalService.config && typeof approvalService.config.policy === 'string'
+        ? approvalService.config.policy
+        : undefined;
+    let preset;
+    let presets;
+    if (presetsService && typeof presetsService === 'object') {
+      presets = sandboxPresetOptions(presetsService);
+      try {
+        if (typeof presetsService.defaultPreset === 'string' && presetsService.defaultPreset.length > 0) {
+          preset = presetsService.defaultPreset;
+        }
+      } catch {
+        preset = undefined;
+      }
+      if (preset === undefined) {
+        try {
+          const catalog = typeof presetsService.catalog === 'function' ? presetsService.catalog() : undefined;
+          if (catalog && typeof catalog.defaultPreset === 'string' && catalog.defaultPreset.length > 0) {
+            preset = catalog.defaultPreset;
+          }
+        } catch {
+          preset = undefined;
+        }
+      }
+      if (preset !== undefined) {
+        try {
+          const spec = typeof presetsService.resolve === 'function' ? presetsService.resolve(preset) : undefined;
+          if (spec && typeof spec.sandbox === 'string' && spec.sandbox.length > 0) mode = spec.sandbox;
+          if (spec && typeof spec.approval === 'string' && spec.approval.length > 0) approval = spec.approval;
+        } catch {
+          // keep the deployment fallback knobs
+        }
+      }
+    }
+    const workspaceRoot =
+      typeof policyService.workspaceRoot === 'string' && policyService.workspaceRoot.length > 0
+        ? policyService.workspaceRoot
+        : undefined;
+    return buildSandboxPolicy({
+      mode,
+      workspaceRoot,
+      approval,
+      preset,
+      presets,
+      presetsService,
+    });
+  }
+
+  /** Effective policy for one attached live Session, from DSH's own services. */
+  function sandboxPolicyFromLiveSession(live) {
+    const policyService = readService(ctx, 'sandboxPolicy');
+    if (!policyService || typeof policyService !== 'object') return null;
+    const presetsService = readService(ctx, 'permissionPresets');
+    const approvalService = readService(ctx, 'approval');
+    let mode;
+    let workspaceRoot;
+    try {
+      const resolved = typeof policyService.resolve === 'function' ? policyService.resolve({ session: live }) : undefined;
+      if (resolved && typeof resolved.mode === 'string' && resolved.mode.length > 0) mode = resolved.mode;
+      if (resolved && typeof resolved.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0) {
+        workspaceRoot = resolved.workspaceRoot;
+      }
+    } catch {
+      mode = undefined;
+    }
+    if (mode === undefined) {
+      try {
+        if (typeof policyService.overrideOf === 'function') mode = policyService.overrideOf(live);
+      } catch {
+        mode = undefined;
+      }
+      if (mode === undefined && typeof policyService.defaultMode === 'string' && policyService.defaultMode.length > 0) {
+        mode = policyService.defaultMode;
+      }
+    }
+    if (workspaceRoot === undefined) {
+      const cwd =
+        live && live.header && typeof live.header.cwd === 'string' && live.header.cwd.length > 0 ? live.header.cwd : undefined;
+      workspaceRoot = cwd ?? (typeof policyService.workspaceRoot === 'string' ? policyService.workspaceRoot : undefined);
+    }
+    let approval;
+    try {
+      if (approvalService && typeof approvalService.overrideOf === 'function') approval = approvalService.overrideOf(live);
+    } catch {
+      approval = undefined;
+    }
+    if (
+      approval === undefined &&
+      approvalService &&
+      approvalService.config &&
+      typeof approvalService.config.policy === 'string'
+    ) {
+      approval = approvalService.config.policy;
+    }
+    let preset;
+    try {
+      if (presetsService && typeof presetsService.current === 'function') preset = presetsService.current(live);
+    } catch {
+      preset = undefined;
+    }
+    return buildSandboxPolicy({ mode, workspaceRoot, approval, preset, presetsService });
+  }
+
+  /**
+   * Policy for a cold session from the list row's `permissions` projection
+   * hint: exact when the preset resolves to its knob bundle, otherwise unknown
+   * (a `custom` session needs its durable log, which sessions.open supplies).
+   */
+  function sandboxPolicyFromPresetHint(preset, cwd) {
+    const policyService = readService(ctx, 'sandboxPolicy');
+    if (!policyService || typeof policyService !== 'object') return null;
+    const presetsService = readService(ctx, 'permissionPresets');
+    if (!presetsService || typeof presetsService.resolve !== 'function') return null;
+    let spec;
+    try {
+      spec = presetsService.resolve(preset);
+    } catch {
+      return null;
+    }
+    if (!spec || typeof spec.sandbox !== 'string' || spec.sandbox.length === 0) return null;
+    const workspaceRoot =
+      typeof cwd === 'string' && cwd.length > 0
+        ? cwd
+        : typeof policyService.workspaceRoot === 'string' && policyService.workspaceRoot.length > 0
+          ? policyService.workspaceRoot
+          : undefined;
+    return buildSandboxPolicy({
+      mode: spec.sandbox,
+      workspaceRoot,
+      approval: typeof spec.approval === 'string' ? spec.approval : undefined,
+      preset,
+      presetsService,
+    });
+  }
+
+  /** One listed/looked-up DSH session row's effective sandbox policy, or null. */
+  function listedSessionSandbox(sessionId, hint = {}) {
+    const live = liveSessionOf(sessionId);
+    if (live) return sandboxPolicyFromLiveSession(live);
+    if (typeof hint.preset === 'string' && hint.preset.length > 0) return sandboxPolicyFromPresetHint(hint.preset, hint.cwd);
+    return null;
+  }
+
+  /**
+   * Effective sandbox policy for one session. A live Session is read from
+   * DSH's services; a cold session is resolved from its complete durable event
+   * log when the caller supplies `events` (sessions.open already reads it).
+   */
+  function sessionSandboxPolicy(sessionId, { events, cwd } = {}) {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+    const live = liveSessionOf(sessionId);
+    if (live) return sandboxPolicyFromLiveSession(live);
+    const policyService = readService(ctx, 'sandboxPolicy');
+    if (!policyService || typeof policyService !== 'object') return null;
+    if (!Array.isArray(events)) return null;
+    const presetsService = readService(ctx, 'permissionPresets');
+    const approvalService = readService(ctx, 'approval');
+    const knobs = sandboxKnobsFromEvents(events) ?? {};
+    const mode =
+      knobs.mode ??
+      (typeof policyService.defaultMode === 'string' && policyService.defaultMode.length > 0
+        ? policyService.defaultMode
+        : undefined);
+    const approval =
+      knobs.approval ??
+      (approvalService && approvalService.config && typeof approvalService.config.policy === 'string'
+        ? approvalService.config.policy
+        : undefined);
+    const preset =
+      presetsService && typeof presetsService === 'object'
+        ? matchSandboxPreset(presetsService, mode, approval, knobs.preset)
+        : knobs.preset;
+    const workspaceRoot =
+      typeof cwd === 'string' && cwd.length > 0
+        ? cwd
+        : typeof policyService.workspaceRoot === 'string' && policyService.workspaceRoot.length > 0
+          ? policyService.workspaceRoot
+          : undefined;
+    return buildSandboxPolicy({ mode, workspaceRoot, approval, preset, presetsService });
+  }
+
   const available = {
     rename: Boolean(readService(ctx, 'sessionTitle')) && Boolean(readService(ctx, 'sessionController')),
     workspace: Boolean(readService(ctx, 'workspaceRegistry')),
@@ -291,6 +509,9 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     search: searchCapability(),
     interactions:
       typeof ctx.on === 'function' && Boolean(readService(ctx, 'approval') || readService(ctx, 'userQuestions')),
+    // DSH's sandbox-policy service is the single owner of the file-effect
+    // policy; approval and preset services add their own fields when mounted.
+    sandbox: Boolean(readService(ctx, 'sandboxPolicy')),
   };
 
   async function listSessions({ signal } = {}) {
@@ -354,6 +575,14 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
       const workspace = cwd ? workspaceByPath.get(cwd) : undefined;
       const selectedModel =
         selectionFromProjection(item.projections?.values?.modelSelection) ?? defaultSelection;
+      const permissions = item.projections?.values?.permissions;
+      const sandbox = listedSessionSandbox(item.sessionId, {
+        cwd,
+        preset:
+          permissions && typeof permissions === 'object' && typeof permissions.currentValue === 'string'
+            ? permissions.currentValue
+            : undefined,
+      });
       rows.push({
         sessionId: item.sessionId,
         title: titles.get(item.sessionId) ?? '',
@@ -368,6 +597,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
         archived: archived.has(item.sessionId),
         blank: item.blank === true,
         selectedModel,
+        ...(sandbox ? { sandbox } : {}),
       });
     }
     return rows;
@@ -865,12 +1095,15 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     }
     if (typeof handlers.onCatalogChanged === 'function') {
       // The same host events that make the DSH web model picker reload its
-      // catalog (see dsh-client-ui-model-selection ModelDirectoryResolver).
+      // catalog (see dsh-client-ui-model-selection ModelDirectoryResolver),
+      // plus the permission catalog invalidation so a changed default preset
+      // reaches hello/catalog.
       for (const name of [
         'llm/adapters-updated',
         'settings/document-updated',
         'credentials/record-updated',
         'credentials/reference-updated',
+        'permission-presets/catalog-changed',
       ]) {
         register(name, () => {
           try {
@@ -916,5 +1149,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     subscribeInteractions,
     cancelForwardedInteraction,
     answerContinuedQuestion,
+    hostSandboxPolicy,
+    sessionSandboxPolicy,
   };
 }

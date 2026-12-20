@@ -59,6 +59,8 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         alerts: info.body.capabilities.alerts,
         deliveryTicks: info.body.capabilities.deliveryTicks,
         liveFollow: info.body.capabilities.liveFollow,
+        sandboxPolicy: info.body.capabilities.sandboxPolicy,
+        agentUpdates: info.body.capabilities.agentUpdates,
       },
       {
         rename: true,
@@ -79,8 +81,11 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         alerts: true,
         deliveryTicks: true,
         liveFollow: true,
+        sandboxPolicy: false,
+        agentUpdates: false,
       },
     );
+    assert.equal('sandbox' in info.body, false, 'Pi reports no sandbox policy');
     assert.equal(info.text.includes(TEST_PIN), false);
     assert.equal(info.text.includes('agentlan_session='), false);
   } finally {
@@ -155,6 +160,11 @@ test('hello advertises Pi models, thinking levels and defaults', async () => {
     assert.equal(hello.hello, undefined);
     assert.equal(hello.defaultModel, 'stub/stub-model');
     assert.equal(hello.defaultThinking, 'low');
+    // Pi has no sandbox/permission layer: the capability is false and no policy is sent.
+    assert.equal(hello.capabilities.sandboxPolicy, false);
+    assert.equal('sandbox' in hello, false);
+    // Pi has no subagent or agent-team runtime: no normalized agentUpdate rows.
+    assert.equal(hello.capabilities.agentUpdates, false);
     await ws.close();
   } finally {
     await t.cleanup();

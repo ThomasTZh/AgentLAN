@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.chat
 import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.proto.AgentUpdate
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.TurnTiming
@@ -100,6 +101,48 @@ class WorkDetailsTest {
         val none = WorkDetailsBuilder.build(listOf(user("u1"), assistant("a1"), notice("n1")))
         assertTrue(none.groups.isEmpty())
         assertEquals(listOf("u1", "a1", "n1"), none.entries.map { (it as TranscriptEntry.Item).item.id })
+    }
+
+    @Test
+    fun agentUpdateNoticeRowsStayTopLevelAndAreNeverWorkItems() {
+        val updateNotice = TranscriptItem(
+            id = "update_1",
+            role = "system",
+            kind = "notice",
+            text = "Team created\nMembers and tasks follow",
+            status = "complete",
+            agentUpdate = AgentUpdate(
+                family = "agentTeam",
+                type = "teamCreated",
+                title = "Agent team created",
+                label = "Review Team",
+            ),
+        )
+        assertFalse(WorkDetailsBuilder.isWorkItem(updateNotice))
+
+        val layout = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1"),
+                updateNotice,
+                notice("n1"),
+                tool("t1"),
+                assistant("a1"),
+            ),
+        )
+        // Work details still contain only thinking/tool; the agent update stays
+        // a top-level item in its original relative position.
+        assertEquals(1, layout.groups.size)
+        assertEquals(listOf("th1", "t1"), layout.groups.single().items.map { it.id })
+        assertTrue(layout.entries[1] is TranscriptEntry.WorkGroup)
+        assertEquals(
+            listOf("update_1", "n1", "a1"),
+            layout.entries.subList(2, 5).map { (it as TranscriptEntry.Item).item.id },
+        )
+        assertTrue(
+            layout.entries.filterIsInstance<TranscriptEntry.Item>()
+                .any { it.item.id == "update_1" && it.item.agentUpdate?.type == "teamCreated" },
+        )
     }
 
     @Test

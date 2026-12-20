@@ -11,7 +11,14 @@ import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HostError, createUploadId } from '../../shared/src/index.js';
-import { createDshHost, decodeDshModelId, encodeDshModelId } from '../src/index.js';
+import {
+  buildSandboxPolicy,
+  createDshHost,
+  decodeDshModelId,
+  encodeDshModelId,
+  sandboxKnobsFromEvents,
+  sandboxPresetOptions,
+} from '../src/index.js';
 
 export { decodeDshModelId, encodeDshModelId };
 
@@ -115,6 +122,72 @@ export async function createDshFixture({ keep = false } = {}) {
   const webPending = [];
   const webState = { mode: 'pending' };
 
+  // DSH's permission model in miniature (see hosts/dsh/src/sandbox.js): the
+  // sandbox-policy service owns the file-effect mode + workspace root, the
+  // approval service owns ask/never, and permission-presets bundles both. A
+  // session's durable sandbox/mode + approval/policy + permission/preset
+  // events are its overrides; effective = override ?? deployment default.
+  const SANDBOX_PRESETS = Object.freeze({
+    'read-only': { sandbox: 'read-only', approval: 'ask' },
+    'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+    'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+  });
+  const permissionState = { defaultMode: 'workspace-write', defaultApproval: 'ask' };
+
+  function derivePreset(knobs) {
+    const sandbox = knobs.mode ?? permissionState.defaultMode;
+    const approval = knobs.approval ?? permissionState.defaultApproval;
+    const matches = (spec) => spec.sandbox === sandbox && spec.approval === approval;
+    if (typeof knobs.preset === 'string') {
+      const spec = SANDBOX_PRESETS[knobs.preset];
+      if (spec && matches(spec)) return knobs.preset;
+    }
+    for (const [name, spec] of Object.entries(SANDBOX_PRESETS)) if (matches(spec)) return name;
+    return 'custom';
+  }
+
+  const fakePresets = {
+    catalog() {
+      const names = Object.keys(SANDBOX_PRESETS);
+      return {
+        options: names.map((name) => ({ value: name, name })),
+        defaultOptions: names.map((name) => ({ value: name, name })),
+        defaultPreset: derivePreset({}),
+      };
+    },
+    resolve(name) {
+      const spec = SANDBOX_PRESETS[name];
+      if (!spec) throw new Error(`permission: unknown preset "${name}"`);
+      return { ...spec };
+    },
+    optionOf(name) {
+      if (name === 'custom') return { value: 'custom', name: 'Custom' };
+      this.resolve(name);
+      return { value: name, name };
+    },
+  };
+
+  function sandboxFromEvents(events, cwd) {
+    const knobs = sandboxKnobsFromEvents(events) ?? {};
+    const mode = knobs.mode ?? permissionState.defaultMode;
+    const approval = knobs.approval ?? permissionState.defaultApproval;
+    const preset = derivePreset({ ...knobs, mode, approval });
+    return buildSandboxPolicy({ mode, workspaceRoot: cwd, approval, preset, presetsService: fakePresets });
+  }
+
+  function hostSandboxPolicy() {
+    const preset = derivePreset({});
+    const spec = SANDBOX_PRESETS[preset] ?? { sandbox: permissionState.defaultMode, approval: permissionState.defaultApproval };
+    return buildSandboxPolicy({
+      mode: spec.sandbox,
+      workspaceRoot: home,
+      approval: spec.approval,
+      preset,
+      presets: sandboxPresetOptions(fakePresets),
+      presetsService: fakePresets,
+    });
+  }
+
   function fakeWebNext(eventName, request) {
     if (webState.mode === 'unavailable') {
       if (eventName === 'approval/request') return Promise.resolve('unavailable');
@@ -165,7 +238,7 @@ export async function createDshFixture({ keep = false } = {}) {
     return workspace;
   }
 
-  function addSession({ sessionId, title, workspacePath, createdAt, updatedAt, events } = {}) {
+  function addSession({ sessionId, title, workspacePath, createdAt, updatedAt, events, sandboxListHidden = false } = {}) {
     sessionSeq += 1;
     const id = sessionId ?? `s_${sessionSeq}`;
     const resolvedPath = path.resolve(workspacePath ?? projectA);
@@ -187,6 +260,9 @@ export async function createDshFixture({ keep = false } = {}) {
       events: Array.isArray(events) ? [...events] : [],
       seq: -1,
       time: baseTime,
+      // Mimics a cold list row whose projection cache has no permission hint
+      // (the effective policy is only known from the durable log on open).
+      sandboxListHidden: sandboxListHidden === true,
     };
     for (const event of row.events) {
       if (typeof event.seq === 'number' && event.seq > row.seq) row.seq = event.seq;
@@ -264,7 +340,17 @@ export async function createDshFixture({ keep = false } = {}) {
   }
 
   const services = {
-    available: { rename: true, workspace: true, browse: true, files: true, images: true, uploads: true, search: true, interactions: true },
+    available: {
+      rename: true,
+      workspace: true,
+      browse: true,
+      files: true,
+      images: true,
+      uploads: true,
+      search: true,
+      interactions: true,
+      sandbox: true,
+    },
 
     async listSessions() {
       calls.listSessions += 1;
@@ -282,7 +368,20 @@ export async function createDshFixture({ keep = false } = {}) {
         archived: row.archived,
         blank: row.blank,
         selectedModel: row.selectedModel ? { ...row.selectedModel } : undefined,
+        ...(row.sandboxListHidden ? {} : { sandbox: sandboxFromEvents(row.events, row.cwd) }),
       }));
+    },
+
+    hostSandboxPolicy() {
+      return hostSandboxPolicy();
+    },
+
+    sessionSandboxPolicy(sessionId, { events, cwd } = {}) {
+      const row = sessions.get(sessionId);
+      const log = Array.isArray(events) ? events : row?.events;
+      const root = typeof cwd === 'string' && cwd.length > 0 ? cwd : row?.cwd;
+      if (!Array.isArray(log)) return null;
+      return sandboxFromEvents(log, root);
     },
 
     async getSession(sessionId) {
@@ -537,11 +636,36 @@ export async function createDshFixture({ keep = false } = {}) {
     emit,
     emitStream,
     setRunning,
+    addSession,
     setModelCatalog(next) {
       modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);
     },
     getModelCatalog() {
       return cloneCatalog(modelCatalog);
+    },
+    /** Change the deployment sandbox/approval defaults (host default policy). */
+    setPermissionDefaults({ mode, approval } = {}) {
+      if (typeof mode === 'string' && mode.length > 0) permissionState.defaultMode = mode;
+      if (typeof approval === 'string' && approval.length > 0) permissionState.defaultApproval = approval;
+    },
+    /** The fake host default policy, matching services.hostSandboxPolicy(). */
+    hostSandboxPolicy() {
+      return hostSandboxPolicy();
+    },
+    /** A session's current effective policy, matching its SessionSummary.sandbox. */
+    sessionSandbox(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new Error(`fixture: unknown session ${sessionId}`);
+      return sandboxFromEvents(row.events, row.cwd);
+    },
+    /** Append a DSH permission switch: preset + knob events, like /permission. */
+    setSessionPermission(sessionId, { preset, mode, approval } = {}) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new Error(`fixture: unknown session ${sessionId}`);
+      if (typeof preset === 'string') emit(sessionId, 'permission/preset', { preset });
+      if (typeof mode === 'string') emit(sessionId, 'sandbox/mode', { mode });
+      if (typeof approval === 'string') emit(sessionId, 'approval/policy', { policy: approval });
+      return sandboxFromEvents(row.events, row.cwd);
     },
     emitCatalogChanged() {
       for (const handler of [...subscribers]) {
@@ -597,17 +721,19 @@ export async function createDshFixture({ keep = false } = {}) {
     appendToolCall(sessionId, { turn, step, callId, name, args = '{}' } = {}) {
       return emit(sessionId, 'tool/call', { turn, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
     },
-    appendToolResult(sessionId, { turn, step, callId, output = '', isError = false } = {}) {
+    appendToolResult(sessionId, { turn, step, callId, output = '', isError = false, meta } = {}) {
       return emit(sessionId, 'tool/result', {
         turn,
         step,
         message: {
           id: `msg_tool_${callId}`,
           role: 'tool',
+          source: { kind: 'tool', callId },
           toolCallId: callId,
           ...(isError ? { isError: true } : {}),
           content: [{ type: 'text', text: output }],
         },
+        ...(meta !== undefined ? { meta } : {}),
       });
     },
     appendAttempt(sessionId, { turn, step, stream = [] } = {}) {

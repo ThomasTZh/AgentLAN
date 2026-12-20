@@ -419,6 +419,102 @@ test('hello advertises protocol, capabilities, catalogs and clock', async (t) =>
   assert.ok(!serialized.includes(cookie));
 });
 
+test('hello carries the host sandbox policy only when advertised and /info never exposes it', async (t) => {
+  const sandbox = {
+    mode: 'workspace-write',
+    modeLabel: 'Workspace Write',
+    workspaceRoot: '/home/test/project',
+    approval: 'ask',
+    approvalLabel: 'Ask when approval is needed',
+    preset: 'workspace-write',
+    presetLabel: 'Workspace Write',
+    presets: [
+      { id: 'read-only', label: 'Read Only' },
+      { id: 'workspace-write', label: 'Workspace Write' },
+    ],
+    editable: false,
+  };
+  const server = await startTestServer({ capabilities: { sandboxPolicy: true }, sandbox });
+  t.after(() => server.close());
+  const info = await httpRequest(server.baseUrl, '/agentlan/v1/info');
+  assert.equal(info.body.capabilities.sandboxPolicy, true);
+  assert.equal('sandbox' in info.body, false, '/info is unauthenticated and carries no workspace paths');
+  const { cookie } = await login(server.baseUrl, server.pin);
+  const client = await connectWs(server.wsUrl, cookie);
+  t.after(() => client.close());
+  const hello = await client.waitFor((message) => message.type === 'hello');
+  assert.equal(hello.capabilities.sandboxPolicy, true);
+  assert.deepEqual(hello.sandbox, sandbox);
+
+  // A policy supplied without the capability is never sent on hello.
+  const plain = await startTestServer({ sandbox });
+  t.after(() => plain.close());
+  const plainAuth = await login(plain.baseUrl, plain.pin);
+  const plainClient = await connectWs(plain.wsUrl, plainAuth.cookie);
+  t.after(() => plainClient.close());
+  const plainHello = await plainClient.waitFor((message) => message.type === 'hello');
+  assert.equal(plainHello.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in plainHello, false);
+  assert.equal('sandbox' in (await httpRequest(plain.baseUrl, '/agentlan/v1/info')).body, false);
+  // A malformed policy with the capability on fails at construction.
+  await assert.rejects(() => startTestServer({ capabilities: { sandboxPolicy: true }, sandbox: { mode: '' } }), TypeError);
+});
+
+test('sandbox policies flow through session summaries, alerts and catalog updates', async (t) => {
+  const adapter = createFakeAdapter();
+  for (const session of adapter.sessions.values()) {
+    session.sandbox = { mode: 'read-only', preset: 'read-only', editable: false };
+  }
+  const server = await startTestServer({
+    adapter,
+    capabilities: { sandboxPolicy: true, alerts: true },
+    sandbox: { mode: 'workspace-write', preset: 'workspace-write', editable: false },
+  });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const expectedSessionPolicy = { mode: 'read-only', preset: 'read-only', editable: false };
+  const listed = await client.request('sessions.list', {});
+  assert.deepEqual(listed.sessions.find((session) => session.id === 's1').sandbox, expectedSessionPolicy);
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.deepEqual(opened.session.sandbox, expectedSessionPolicy);
+
+  // Alert copies enrich with the normalized session summary, sandbox included.
+  const alertClient = await openClient(server, t);
+  await alertClient.client.request('alerts.watch', { enabled: true });
+  server.host.publish('s1', { type: 'run', runId: 'r1', status: 'finished', endedAt: 2000 });
+  const runAlert = await alertClient.client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'r1',
+    1000,
+  );
+  assert.deepEqual(runAlert.session.sandbox, expectedSessionPolicy);
+
+  // A catalog update replaces the host policy; disabling the capability clears it.
+  const replaced = server.host.applyCatalog({
+    sandbox: { mode: 'danger-full-access', preset: 'danger-full-access', approval: 'never' },
+    capabilities: { ...server.host.capabilities, sandboxPolicy: true },
+  });
+  assert.equal(replaced.changed, true);
+  assert.equal(replaced.payload.sandbox.approval, 'never');
+  const catalogEvent = await client.waitFor((message) => message.type === 'catalog', 1000);
+  assert.deepEqual(catalogEvent.sandbox, {
+    mode: 'danger-full-access',
+    approval: 'never',
+    preset: 'danger-full-access',
+    editable: false,
+  });
+  const cleared = server.host.applyCatalog({
+    capabilities: { ...server.host.capabilities, sandboxPolicy: false },
+  });
+  assert.equal(cleared.changed, true);
+  assert.equal('sandbox' in cleared.payload, false);
+  assert.equal(server.host.sandbox, undefined);
+  const reconnected = await connectWs(server.wsUrl, (await login(server.baseUrl, server.pin)).cookie);
+  t.after(() => reconnected.close());
+  const hello = await reconnected.waitFor((message) => message.type === 'hello');
+  assert.equal(hello.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in hello, false);
+});
+
 test('command round-trips cover sessions, workspaces, prompt, stop and interactions', async (t) => {
   const server = await startTestServer();
   t.after(() => server.close());

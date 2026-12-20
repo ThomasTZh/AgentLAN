@@ -81,6 +81,11 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(info.body.capabilities.alerts, true);
   assert.equal(info.body.capabilities.deliveryTicks, true);
   assert.equal(info.body.capabilities.liveFollow, true);
+  // Pi has no sandbox/permission layer: the capability is false and no policy is sent.
+  assert.equal(info.body.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in info.body, false);
+  // Pi has no subagent/agent-team runtime: no normalized agentUpdate rows.
+  assert.equal(info.body.capabilities.agentUpdates, false);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
   assert.ok(info.body.upload.maxFileBytes > 0);
@@ -175,6 +180,9 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(hello.defaultModel, 'stub/stub-model');
   assert.ok(hello.models.some((model) => model.id === hello.defaultModel));
   assert.equal(hello.defaultThinking, 'low');
+  assert.equal(hello.capabilities.sandboxPolicy, false);
+  assert.equal('sandbox' in hello, false, 'Pi sends no sandbox policy on hello');
+  assert.equal(hello.capabilities.agentUpdates, false);
   assert.equal(JSON.stringify(hello).includes(env.pin), false, 'hello must never contain the PIN');
   assert.equal(ws.messages[0].type, 'hello');
 
@@ -571,6 +579,7 @@ test('Pi: sessions.search covers derived titles and message content; rename, del
     assert.equal(typeof session.archived, 'boolean');
     assert.equal(typeof session.running, 'boolean');
     assert.equal(typeof session.pendingInteractions, 'number');
+    assert.equal('sandbox' in session, false, 'Pi session summaries carry no sandbox policy');
   }
   assert.deepEqual((await client.request('sessions.list', { filter: 'archived' })).sessions, []);
   assert.deepEqual((await client.request('sessions.list', { filter: 'pinned' })).sessions, []);
@@ -717,6 +726,7 @@ test('Pi: sessions.open + live events, delivery ticks, normalized items and aler
   assert.ok(reopened.transcript.items.some((item) => item.role === 'user' && item.text === 'Hello live'));
   assert.ok(reopened.transcript.items.some((item) => item.role === 'assistant' && item.kind === 'message' && item.text === 'Done.'));
   assert.ok(reopened.transcript.items.some((item) => item.kind === 'tool' && item.tool?.name === 'bash'));
+  assert.equal(reopened.transcript.items.some((item) => item.agentUpdate !== undefined), false);
   assert.equal(reopened.activeRun, null);
   assert.deepEqual(reopened.transcript.items.find((item) => item.id === prompted.userItemId).turn, {
     startedAt: runStarted.startedAt,

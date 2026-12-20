@@ -93,8 +93,12 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.deliveryTicks, true);
   assert.equal(caps.archive, false);
   assert.equal(caps.rename, false);
+  // The v1.3 additive sandbox-policy and agent-update flags are part of the set.
+  assert.equal(caps.sandboxPolicy, false);
+  assert.equal(caps.agentUpdates, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
+  assert.equal(CAPABILITY_KEYS.length, 20);
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -110,6 +114,8 @@ test('HostError enforces the frozen error code list and serializes', () => {
   const unsupported = notSupportedError('archive');
   assert.equal(unsupported.code, 'not-supported');
   assert.match(unsupported.message, /^Not supported yet: archiving chats\.$/);
+  assert.equal(notSupportedError('sandboxPolicy').message, 'Not supported yet: sandbox policy.');
+  assert.equal(notSupportedError('agentUpdates').message, 'Not supported yet: agent updates.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {

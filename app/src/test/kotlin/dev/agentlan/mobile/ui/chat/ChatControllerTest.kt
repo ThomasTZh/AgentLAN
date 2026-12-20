@@ -5,6 +5,7 @@ import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.proto.ActiveRun
+import dev.agentlan.mobile.proto.AgentUpdate
 import dev.agentlan.mobile.proto.Attachment
 import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.DeliveryEvent
@@ -421,6 +422,96 @@ class ChatControllerTest {
         val cached = cache.loadTranscript("c1", "s1")!!
         assertEquals(listOf("u1", "a1"), cached.items.map { it.id })
         assertEquals(20L, cached.items.first { it.id == "u1" }.delivery!!.readAt)
+    }
+
+    @Test
+    fun transcriptSnapshotsKeepAgentUpdateRowsForHistoryAndLiveAdditions() = runBlocking {
+        val controller = controller()
+        online(controller)
+        val created = TranscriptItem(
+            id = "update_1",
+            role = "system",
+            kind = "notice",
+            text = "Team created\nDetails",
+            status = "complete",
+            createdAt = 15,
+            agentUpdate = AgentUpdate(
+                family = "agentTeam",
+                type = "teamCreated",
+                title = "Agent team created",
+                label = "Review Team",
+                status = "pending",
+                statusLabel = "Staged",
+            ),
+        )
+        val member = TranscriptItem(
+            id = "update_2",
+            role = "system",
+            kind = "notice",
+            text = "Member report",
+            status = "complete",
+            createdAt = 25,
+            agentUpdate = AgentUpdate(
+                family = "agentTeam",
+                type = "memberMessage",
+                title = "Agent Teams message",
+                label = "Alice",
+                summary = "Plan approved",
+                status = "running",
+            ),
+        )
+
+        // sessions.open / history snapshot: rows keep order and payload, and the
+        // offline cache round-trips the structured update.
+        controller.onHostEvent(
+            TranscriptEvent(
+                sessionId = "s1",
+                items = listOf(
+                    userItem(id = "u1", createdAt = 10),
+                    created,
+                    assistantItem(id = "a1", createdAt = 20),
+                ),
+            ),
+        )
+        assertEquals(listOf("u1", "update_1", "a1"), controller.state.value.items.map { it.id })
+        val firstUpdate = controller.state.value.items[1]
+        assertEquals("notice", firstUpdate.kind)
+        assertEquals("system", firstUpdate.role)
+        assertEquals("teamCreated", firstUpdate.agentUpdate?.type)
+        assertEquals("Review Team", firstUpdate.agentUpdate?.label)
+        assertEquals("Staged", firstUpdate.agentUpdate?.statusLabel)
+        val cached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(listOf("u1", "update_1", "a1"), cached.items.map { it.id })
+        assertEquals("teamCreated", cached.items[1].agentUpdate?.type)
+        assertEquals("Team created\nDetails", cached.items[1].text)
+
+        // Live full transcript snapshot: a new agent update is added in order
+        // and the existing row keeps its stable id, text and payload.
+        controller.onHostEvent(
+            TranscriptEvent(
+                sessionId = "s1",
+                items = listOf(
+                    userItem(id = "u1", createdAt = 10),
+                    created,
+                    assistantItem(id = "a1", createdAt = 20),
+                    member,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf("u1", "update_1", "a1", "update_2"),
+            controller.state.value.items.map { it.id },
+        )
+        assertEquals("memberMessage", controller.state.value.items.last().agentUpdate?.type)
+        assertEquals("Plan approved", controller.state.value.items.last().agentUpdate?.summary)
+        assertEquals("Team created\nDetails", controller.state.value.items[1].text)
+        val liveCached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(
+            listOf("u1", "update_1", "a1", "update_2"),
+            liveCached.items.map { it.id },
+        )
+        assertEquals("memberMessage", liveCached.items.last().agentUpdate?.type)
+        assertEquals("Alice", liveCached.items.last().agentUpdate?.label)
     }
 
     @Test

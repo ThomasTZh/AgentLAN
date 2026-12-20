@@ -212,9 +212,88 @@ export async function createFakeDshServices({ keep = false } = {}) {
     }
   }
 
+  // DSH's read-only permission policy in miniature: deployment defaults,
+  // bundled presets and the durable per-session override events. The protocol
+  // labels match DSH's permission UI.
+  const SANDBOX_PRESETS = Object.freeze({
+    'read-only': { sandbox: 'read-only', approval: 'ask' },
+    'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+    'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+  });
+  const SANDBOX_LABELS = Object.freeze({
+    'read-only': 'Read Only',
+    'workspace-write': 'Workspace Write',
+    'danger-full-access': 'Full access',
+  });
+  const APPROVAL_LABELS = Object.freeze({
+    ask: 'Ask when approval is needed',
+    never: 'Auto-reject approval requests',
+  });
+  const permissionState = { defaultMode: 'workspace-write', defaultApproval: 'ask' };
+
+  function permissionKnobsOf(events) {
+    const knobs = { preset: null, mode: undefined, approval: undefined };
+    for (const event of events) {
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      if (event.type === 'permission/preset' && typeof data.preset === 'string') knobs.preset = data.preset;
+      else if (event.type === 'sandbox/mode' && typeof data.mode === 'string') knobs.mode = data.mode;
+      else if (event.type === 'approval/policy' && typeof data.policy === 'string') knobs.approval = data.policy;
+    }
+    return knobs;
+  }
+
+  function derivePreset(knobs) {
+    const sandbox = knobs.mode ?? permissionState.defaultMode;
+    const approval = knobs.approval ?? permissionState.defaultApproval;
+    const matches = (spec) => spec.sandbox === sandbox && spec.approval === approval;
+    if (knobs.preset !== null && SANDBOX_PRESETS[knobs.preset] && matches(SANDBOX_PRESETS[knobs.preset])) return knobs.preset;
+    for (const [name, spec] of Object.entries(SANDBOX_PRESETS)) if (matches(spec)) return name;
+    return 'custom';
+  }
+
+  function presetLabel(preset) {
+    if (preset === 'custom') return 'Custom';
+    if (preset === 'auto') return 'Auto review';
+    return SANDBOX_LABELS[preset] ?? preset;
+  }
+
+  function buildSandbox({ mode, workspaceRoot, approval, preset, presets }) {
+    return {
+      mode,
+      modeLabel: SANDBOX_LABELS[mode] ?? mode,
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(approval ? { approval, approvalLabel: APPROVAL_LABELS[approval] ?? approval } : {}),
+      ...(preset ? { preset, presetLabel: presetLabel(preset) } : {}),
+      ...(presets ? { presets } : {}),
+      editable: false,
+    };
+  }
+
+  function sandboxForEvents(events, cwd) {
+    const knobs = permissionKnobsOf(events);
+    const mode = knobs.mode ?? permissionState.defaultMode;
+    const approval = knobs.approval ?? permissionState.defaultApproval;
+    return buildSandbox({ mode, workspaceRoot: cwd, approval, preset: derivePreset({ ...knobs, mode, approval }) });
+  }
+
+  function hostSandbox() {
+    const preset = derivePreset({});
+    const spec = SANDBOX_PRESETS[preset] ?? {
+      sandbox: permissionState.defaultMode,
+      approval: permissionState.defaultApproval,
+    };
+    return buildSandbox({
+      mode: spec.sandbox,
+      workspaceRoot: home,
+      approval: spec.approval,
+      preset,
+      presets: Object.keys(SANDBOX_PRESETS).map((name) => ({ id: name, label: SANDBOX_LABELS[name] ?? name })),
+    });
+  }
+
   function publicRow(row) {
-    const { events: _events, seq: _seq, time: _time, ...rest } = row;
-    return { ...rest };
+    const { events = [], seq: _seq, time: _time, ...rest } = row;
+    return { ...rest, sandbox: sandboxForEvents(events, row.cwd) };
   }
 
   function addSession({ sessionId, title = '', workspacePath = projectA, createdAt, updatedAt, pinned = false, archived = false, events = [] } = {}) {
@@ -352,6 +431,7 @@ export async function createFakeDshServices({ keep = false } = {}) {
       uploads: true,
       search: true,
       interactions: true,
+      sandbox: true,
     },
 
     async listSessions() {
@@ -362,6 +442,18 @@ export async function createFakeDshServices({ keep = false } = {}) {
     async getSession(sessionId) {
       const row = sessions.get(sessionId);
       return row ? publicRow(row) : null;
+    },
+
+    hostSandboxPolicy() {
+      return hostSandbox();
+    },
+
+    sessionSandboxPolicy(sessionId, { events, cwd } = {}) {
+      const row = sessions.get(sessionId);
+      const log = Array.isArray(events) ? events : row?.events;
+      const root = typeof cwd === 'string' && cwd.length > 0 ? cwd : row?.cwd;
+      if (!Array.isArray(log)) return null;
+      return sandboxForEvents(log, root);
     },
 
     async searchSessions(query) {
@@ -646,17 +738,19 @@ export async function createFakeDshServices({ keep = false } = {}) {
     return emit(sessionId, 'tool/call', { turn, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
   }
 
-  function appendToolResult(sessionId, { turn, step, callId, output = '', isError = false } = {}) {
+  function appendToolResult(sessionId, { turn, step, callId, output = '', isError = false, meta } = {}) {
     return emit(sessionId, 'tool/result', {
       turn,
       step,
       message: {
         id: `msg_tool_${callId}`,
         role: 'tool',
+        source: { kind: 'tool', callId },
         toolCallId: callId,
         ...(isError ? { isError: true } : {}),
         content: [{ type: 'text', text: output }],
       },
+      ...(meta !== undefined ? { meta } : {}),
     });
   }
 
@@ -729,6 +823,22 @@ export async function createFakeDshServices({ keep = false } = {}) {
     },
     getModelCatalog() {
       return cloneCatalog(modelCatalog);
+    },
+    /** Change the deployment sandbox/approval defaults (host default policy). */
+    setPermissionDefaults({ mode, approval } = {}) {
+      if (typeof mode === 'string' && mode.length > 0) permissionState.defaultMode = mode;
+      if (typeof approval === 'string' && approval.length > 0) permissionState.defaultApproval = approval;
+    },
+    /** Record a DSH permission switch: preset + knob events, like /permission. */
+    setSessionPermission(sessionId, { preset, mode, approval } = {}) {
+      rowOf(sessionId);
+      if (typeof preset === 'string') emit(sessionId, 'permission/preset', { preset });
+      if (typeof mode === 'string') emit(sessionId, 'sandbox/mode', { mode });
+      if (typeof approval === 'string') emit(sessionId, 'approval/policy', { policy: approval });
+      return sandboxForEvents(rowOf(sessionId).events, rowOf(sessionId).cwd);
+    },
+    hostSandboxPolicy() {
+      return hostSandbox();
     },
     emitCatalogChanged,
     beginTurn,

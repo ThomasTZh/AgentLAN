@@ -30,6 +30,16 @@ export const DSH_HOST_VERSION = '0.1.0';
  *   helper emits the documented approximation. `sent` when DSH starts an
  *   assistant stream attempt (the engine request is issued) and `read` when
  *   the first model output chunk arrives.
+ * - `sandboxPolicy` is true: DSH's `ctx.sandboxPolicy` is the single owner of
+ *   the deployment fallback and per-session file policy (`read-only`,
+ *   `workspace-write`, `danger-full-access`); the helper reports it read-only.
+ *   `available.sandbox === false` disables the capability when that service is
+ *   not mounted.
+ * - `agentUpdates` is true: the helper normalizes DSH subagent settlements,
+ *   native agent/team messages and Agent Teams member reports plus team
+ *   creation cards into collapsed `agentUpdate` transcript rows (v1.3,
+ *   additive). No DSH service is required; DSH records these events in the
+ *   main session log.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -50,6 +60,8 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   alerts: true,
   deliveryTicks: true,
   liveFollow: true,
+  sandboxPolicy: true,
+  agentUpdates: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */
@@ -156,6 +168,9 @@ export function computeDshCapabilities({ available, capabilities, models, thinki
     base.files = false;
   }
   if (avail.interactions === false) base.interactions = false;
+  // DSH's sandbox-policy service is the single owner of the session/agent file
+  // policy; without it the helper cannot report a current policy.
+  if (avail.sandbox === false) base.sandboxPolicy = false;
   const merged = { ...base, ...(isPlainObject(capabilities) ? capabilities : {}) };
   if (!Array.isArray(models) || models.length === 0) merged.modelPicker = false;
   if (!Array.isArray(thinking) || thinking.length === 0) merged.thinkingPicker = false;

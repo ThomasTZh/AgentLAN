@@ -74,10 +74,11 @@ private enum class SettingsPicker { WORK_DETAILS, COLLAPSE_TIMING }
  * Pure settings screen: theme override, Chat display (Work details and When to
  * Collapse Work Details rows with DSH option pickers), notification permission
  * state with a clear explanation path, Nearby devices permission
- * status/actions, per-connection alert toggles, the Background section (alert
- * status and Stop AgentLAN), battery-optimization shortcut when needed and a
- * neutral privacy footer. No Android APIs are used here so states and callbacks
- * are covered by Compose UI tests.
+ * status/actions, per-connection alert toggles, the read-only sandbox policy of
+ * the active host, the Background section (alert status and Stop AgentLAN),
+ * battery-optimization shortcut when needed and a neutral privacy footer. No
+ * Android APIs are used here so states and callbacks are covered by Compose UI
+ * tests.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -271,6 +272,9 @@ fun SettingsContent(
                     )
                 }
             }
+
+            SectionHeader("Sandbox permissions")
+            SandboxPolicyContent(ui = state.sandboxPolicy)
 
             SectionHeader("Background")
             Text(
