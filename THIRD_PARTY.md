@@ -103,7 +103,7 @@ repository. Versions are pinned in `gradle/libs.versions.toml`.
 | `androidx.core:core-ktx` | 1.17.0 | Apache License 2.0 | https://developer.android.com/jetpack/androidx/releases/core |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Apache License 2.0 | https://github.com/Kotlin/kotlinx.coroutines |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json` | 1.9.0 | Apache License 2.0 | https://github.com/Kotlin/kotlinx.serialization |
-| `com.squareup.okhttp3:okhttp` (HTTP/WebSocket client) and its transitive `com.squareup.okio` dependency | 4.12.0 (Okio resolved transitively) | Apache License 2.0 | https://square.github.io/okhttp/ , https://square.github.io/okio/ |
+| `com.squareup.okhttp3:okhttp` (HTTP/WebSocket client) and its transitive `com.squareup.okio` dependency | 4.12.0 (Okio resolved transitively) | Apache License 2.0 | https://lysine.dev/okhttp/ , https://lysine.dev/okio/ |
 | AndroidX Camera: `androidx.camera:camera-camera2`, `androidx.camera:camera-lifecycle`, `androidx.camera:camera-view` | 1.6.2 | Apache License 2.0 | https://developer.android.com/jetpack/androidx/releases/camera |
 | ZXing core (`com.google.zxing:core`, QR scanning) | 3.5.4 | Apache License 2.0 | https://github.com/zxing/zxing |
 | Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`, resolved from the Kotlin plugin) | 2.4.20 | Apache License 2.0 | https://kotlinlang.org/ |

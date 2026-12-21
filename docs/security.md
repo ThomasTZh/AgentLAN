@@ -103,7 +103,7 @@ user's behalf.
 
 **Nearby-device permission (Android 13+).** The manifest declares
 `android.permission.NEARBY_WIFI_DEVICES` with
-`android:usesPermissionFlags="neverForLocation"`, `CHANGE_WIFI_MULTICAST` for
+`android:usesPermissionFlags="neverForLocation"`, `CHANGE_WIFI_MULTICAST_STATE` for
 the multicast lock used while browsing, and `ACCESS_LOCAL_NETWORK` with
 `tools:targetApi="37"` for a future target API. No location permission is
 requested or used, and the app never reads or records location. The permission
