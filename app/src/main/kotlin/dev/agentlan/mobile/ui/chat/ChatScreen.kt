@@ -259,6 +259,7 @@ fun ChatScreen(
             }
         },
         onComposerTextChange = { controller.updateComposerText(it) },
+        onAutocompleteRequest = { query -> controller.autocomplete(query) },
         onSend = {
             scope.launch {
                 val error = controller.send()

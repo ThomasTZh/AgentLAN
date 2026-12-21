@@ -263,6 +263,43 @@ class CodeHighlighterTest {
     }
 
     @Test
+    fun highlightLinesKeepsOneEntryPerLogicalSourceLine() {
+        val longLine = "val veryLongLine = foo(" + (1..40).joinToString(", ") + ")"
+        val code = "val a = 1\n\n$longLine\n"
+        val lines = CodeHighlighter.highlightLines(code, "kotlin", palette)
+        // One entry per \n-separated logical line, including the blank line and
+        // the empty line after the trailing newline: a long line is never split
+        // here (wrapping is a layout concern, not a source-line concern).
+        assertEquals(
+            listOf("val a = 1", "", longLine, ""),
+            lines.map { it.text },
+        )
+        val longStyles = styled(lines[2])
+        assertTrue(longStyles.contains("val" to palette.keyword))
+        assertTrue(longStyles.contains("veryLongLine" to palette.variable))
+        assertTrue(longStyles.contains("foo" to palette.function))
+        assertEquals("blank line stays an empty entry", "", lines[1].text)
+        assertTrue("blank line has no token colours", lines[1].spanStyles.isEmpty())
+        assertEquals("trailing newline keeps its empty row", "", lines[3].text)
+    }
+
+    @Test
+    fun highlightLinesPreservesPlainAndDiffLineColours() {
+        val plain = CodeHighlighter.highlightLines("plain line\nsecond", null, palette)
+        assertEquals(listOf("plain line", "second"), plain.map { it.text })
+        for (line in plain) {
+            assertTrue(line.spanStyles.isNotEmpty())
+            assertTrue(line.spanStyles.all { it.item.color == palette.punctuation })
+        }
+
+        val diff = CodeHighlighter.highlightLines("@@ -1 +1 @@\n-old\n+new", "diff", palette)
+        assertEquals(listOf("@@ -1 +1 @@", "-old", "+new"), diff.map { it.text })
+        assertEquals(palette.accent, styled(diff[0]).single().second)
+        assertEquals(palette.error, styled(diff[1]).single().second)
+        assertEquals(palette.success, styled(diff[2]).single().second)
+    }
+
+    @Test
     fun unifiedDiffDetectionRequiresGitHeaderOrFileHeadersWithAHunk() {
         assertTrue(
             CodeHighlighter.isUnifiedDiff(

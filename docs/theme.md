@@ -819,7 +819,7 @@ applies to the Android app; host pairing/desktop pages keep their existing
 colours. The system keyboard, status bar and notification shade or heads-up
 banner visible in some screenshots are Android UI, not AgentLAN colours.
 
-## 10. v1.5 colour and control changes (current mappings)
+## 10. v1.5 colour and control changes (v1.5 mappings, kept)
 
 v1.5 changes the user bubble and the delivery ticks and adds the
 user-navigation arrows and the Work details separator. It reuses existing
@@ -871,3 +871,28 @@ and light `outline` is a non-text boundary. The v1.1-v1.5 palette applies to
 the Android app; host pairing/desktop pages keep their existing colours. The
 system keyboard, status bar and notification shade or heads-up banner visible
 in some screenshots are Android UI, not AgentLAN colours.
+
+## 11. v1.5.1 control changes (current mappings)
+
+v1.5.1 adds no colour tokens and changes no existing role. The composer
+autocomplete menu, its status rows and its candidate rows reuse `surface`
+(tonal elevation 3dp, 14dp corner radius) with a 1dp `outlineVariant` border,
+candidate names in `onSurface`, descriptions and status text in
+`onSurfaceVariant`, and the selected candidate row on `surfaceVariant` with
+`onSurface` text and SemiBold weight; no new colour is defined. The
+`Expand`/`Collapse` toggle is a standard `TextButton` (`primary` content,
+48dp target) placed above the composer; the expanded input keeps the existing
+`surface` composer card and its 26dp radius. The code-block per-line gutter
+and code rows keep the existing code background, syntax palette, Muted gutter
+and `outlineVariant` card border. The menu's 216dp list cap and 14dp/8dp
+candidate padding, the 75% expanded-height cap with its compact-height floor,
+and the per-line row layout are geometry only. Contrast: the menu pairs
+`onSurface`/`onSurfaceVariant` with the existing `surface`/`surfaceVariant`
+and `outlineVariant` boundary recorded in section 2 (v1.1 palette), so no new
+contrast pair is introduced and the documented Muted/outline exceptions are
+unchanged. `ThemeTest` (16) and `ThemeContentColorTest` (2) continue to assert
+the unchanged tokens. The v1.5.1 public screenshots use the same dark-mode
+tokens as v1.5; the v1.5 measured values remain in the v1.5 record (kept in
+repository history). The v1.1-v1.5.1 palette applies to the Android app; host
+pairing/desktop pages keep their existing colours, and the system keyboard,
+status bar and notification shade visible in some screenshots are Android UI.

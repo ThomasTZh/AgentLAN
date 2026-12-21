@@ -618,6 +618,23 @@ The first message on every WebSocket connection:
   rich fields keep the original `optionId`/`text` shape; clients MUST hide the
   custom-answer and multi-select affordances unless the capability is advertised
   and the interaction/question carries the matching field.
+- `autocomplete` (optional, additive within protocol 1, v1.5.1): when true the
+  host serves `session.autocomplete` (section 9.13), the prompt-capable `/`
+  candidates of the harness message input (shape in section 8.10). DSH
+  advertises `true` when its `sessionSkillCatalog` service is mounted and lists
+  the session's user-invocable skills, the same catalog DSH web's `skills/list`
+  serves (`/name` insertion). DSH host commands (`/compact`, `/plan`, `/goal`,
+  ...) are NOT candidates: they execute only through DSH's own command RPC and
+  `session.prompt` would send one to the model as literal text. Pi advertises
+  `true` and lists what its `get_commands` RPC reports: prompt templates,
+  extension commands and skills (`skill:<name>` insertion). Pi's built-in TUI
+  commands (`/model`, `/hotkeys`, ...) are excluded because they cannot run
+  through a prompt, the same reason `get_commands` omits them. Hosts without
+  the capability advertise `false` (older hosts may omit the key, which is
+  read as `false`) and reject the command; clients MUST NOT send
+  `session.autocomplete` unless the connection advertises `autocomplete: true`.
+  Tool-name completion and `@` file/session references are not part of
+  v1.5.1.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
@@ -643,6 +660,7 @@ The first message on every WebSocket connection:
 | `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `agentUpdate` transcript rows | DSH `true` (DSH subagent settlements, native agent/team messages and the Agent Teams plugin's member reports, notices and team creation cards); Pi `false` (no subagent/agent-team runtime); see section 8.9 |
 | `fileDownload` | `GET /agentlan/v1/download` streams any regular file readable by the host account to an authenticated LAN client | DSH and Pi advertise `true`; authenticated endpoint with LAN peer guard, absolute-path validation and streamed bytes; see section 5.5 |
 | `questionCustomAnswers` | Option-based question interactions may advertise `allowCustom`/`multiSelect` and accept `custom` typed answers plus `selected` option ids | DSH `true`; Pi `false` (no ask-questions batch/custom option row); additive fields and answer shapes in section 8.6 |
+| `autocomplete` | `session.autocomplete` lists `/` skill/command candidates for the message composer | DSH `true` when the session skill catalog is mounted (user-invocable skills only); Pi `true` (prompt templates, extension commands, skills); v1.5.1 additive; see sections 8.10 and 9.13 |
 
 Each connection offers only the actions its host advertises through
 capabilities: clients MUST hide an action whose capability is `false` and MUST
@@ -668,6 +686,7 @@ available when its handler exists):
 | `session.stop` | `stop` |
 | `session.setModel` | `modelPicker` |
 | `session.setThinking` | `thinkingPicker` |
+| `session.autocomplete` | `autocomplete` |
 | `workspace.list` | none |
 | `workspace.browse` | `browse` |
 | `interactions.answer` | `interactions` |
@@ -1145,6 +1164,60 @@ expand them inline without the side window.
   explain the feature from the capability rather than guessing. Pi is such a
   host.
 
+### 8.10 Autocomplete candidates (v1.5.1, additive)
+
+`session.autocomplete` (section 9.13) returns the candidates for the message
+composer's `/` trigger. One candidate is:
+
+```json
+{
+  "kind": "skill",
+  "name": "code-review",
+  "description": "Review the changes since a fixed point.",
+  "insertText": "/code-review "
+}
+```
+
+- `kind` is a display hint: `skill` for a skill invocation (`/name` on DSH,
+  `/skill:name` on Pi) and `command` for a harness command or prompt template.
+  Future hosts may add kinds; clients MUST render an unknown kind as a generic
+  candidate instead of dropping it.
+- `name` is required and is the exact token name after the trigger as the
+  harness menu shows it: the skill name on DSH; `skill:<name>` for a Pi skill;
+  the command name for a Pi extension command or prompt template.
+- `description` is optional and carries the harness's menu annotation where it
+  has one: DSH prefixes `user-only · ` for a skill with
+  `modelInvocable: false` (DSH web's user-only marker); Pi prefixes the source
+  tag its TUI autocomplete adds (`[u]`, `[p]`, `[t]`, `[u:npm:<source>]`, ...;
+  non-npm package sources collapse to their scope tag).
+- `insertText` is required and is the complete text the client puts in place of
+  the active `/` token: the leading `/`, the name and a trailing space
+  (`"/code-review "`, `"/skill:pdf-tools "`). The client replaces the `/` plus
+  the typed query with this text; the candidate `name` alone is not enough,
+  because Pi skills insert `skill:` and every candidate reserves a trailing
+  space for arguments.
+
+The result of `session.autocomplete`:
+
+```json
+{
+  "sessionId": "s1",
+  "trigger": "/",
+  "candidates": [
+    { "kind": "skill", "name": "brainstorm", "description": "Expand and refine ideas.", "insertText": "/brainstorm " }
+  ]
+}
+```
+
+- `trigger` is `/` for v1.5.1. `candidates` is in the host's display or rank
+  order; an empty array means no match or an empty catalog, not an error.
+- DSH candidates are user-invocable skills only; DSH host commands and Pi's
+  built-in TUI commands never appear because they cannot execute through
+  `session.prompt`. Tool-name completion is not offered by either harness
+  message input and is not part of this object.
+- The object adds no transcript item kind, event type or error code; only
+  `session.autocomplete` and the `autocomplete` capability key are new.
+
 ---
 
 ## 9. Commands
@@ -1168,6 +1241,7 @@ not exist. Unknown extra params are ignored.
 | `session.stop` | `sessionId` | `{ sessionId, stopped, runId? }` |
 | `session.setModel` | `sessionId`, `model` | `{ session }` |
 | `session.setThinking` | `sessionId`, `thinking` | `{ session }` |
+| `session.autocomplete` | `sessionId`, `query?` | `{ sessionId, trigger, candidates }` |
 | `workspace.list` | none | `{ workspaces }` |
 | `workspace.browse` | `path?` | `{ path, parent, entries, truncated? }` |
 | `interactions.answer` | `sessionId`, `interactionId`, `answer` | `{ sessionId, interactionId, status, answer }` |
@@ -1250,6 +1324,14 @@ not exist. Unknown extra params are ignored.
   (section 8.7); it does not invent delivery or timing state it does not know.
   `pendingInteractions` lists unanswered interactions for the session;
   `activeRun` is `{ runId, startedAt }` or `null`.
+- Reopening or first opening a session during an active streaming step keeps
+  every in-flight `thinking`/`assistant` item the host has observed: the
+  snapshot carries its current text, `status: "streaming"` and original
+  `createdAt`, and live chunks for the same attempt continue to update the same
+  item after the open. An open MUST NOT reset observed live stream state so
+  work details vanish until the step settles. A host that only started after an
+  attempt's stream began cannot recover its pre-start text; that step appears
+  when it settles durably and later steps stream live.
 - A successful open also subscribes the connection to live events for that
   session (section 10). The subscription ends when the connection closes or
   the session is deleted. Multiple sessions may be open on one connection.
@@ -1357,14 +1439,61 @@ not exist. Unknown extra params are ignored.
   `Unknown thinking level for this model: <id>` for a level valid elsewhere
   but not for the current model.
 
-### 9.13 `workspace.list`
+### 9.13 `session.autocomplete`
+
+- Capability: `autocomplete` (section 7).
+- Params: `sessionId` (required); `query` (optional, 0-256 characters). `query`
+  is the raw text typed after the `/` trigger with no leading slash; an omitted
+  or empty query asks for the full catalog. Hosts do not trim or rewrite it; a
+  query containing whitespace returns no candidates, because whitespace ends a
+  live `/` token in both harness message inputs.
+- Result: `{ "sessionId": "...", "trigger": "/", "candidates": [...] }`
+  (section 8.10).
+- Matching: with an empty query, candidates are the session's full catalog in
+  the harness's display order: DSH skills in host order (sorted by name); Pi
+  prompt templates, then extension commands, then skills. With a query, hosts
+  filter and rank case-insensitively the way the harness's `/` menu does: an
+  ordered subsequence of the candidate name, with prefix hits before other
+  DSH hits, and Pi skills matched by their bare name first and then by their
+  full `skill:name`. Non-matching candidates are omitted; no match is an empty
+  `candidates` array, never an error.
+- Scope and side effects: candidates are session-scoped (DSH: the session's
+  cwd and agent preset; Pi: the session workspace's prompt templates,
+  extensions and skills). The host MUST NOT open a session, activate a cold
+  agent, prompt a model or change session state for this command. DSH reads the
+  same session-addressed skill catalog DSH web's `skills/list` uses; a failed
+  catalog read yields an empty candidate list like DSH web's silent
+  skills-group drop, while an unknown session returns `not-found`. Pi's first
+  request asks a live child for `get_commands`; for a cold session it uses a
+  short-lived `pi --mode rpc --no-session` probe in the workspace (never a
+  prompt). Either result is cached briefly between keystrokes; a failed or
+  unsupported probe yields an empty candidate list. DSH advertises the
+  capability only when its `sessionSkillCatalog` service (and thus a skill
+  source) is mounted.
+- Trigger and insertion (client contract): the composer opens candidates when
+  the message input starts with `/` at position 0 and the caret is in that
+  first token; the query is the text between `/` and the caret, and whitespace
+  or a newline ends the menu. Selecting a candidate replaces the leading
+  `/query` span with `insertText` (including its trailing space) and places the
+  caret after it, preserving the rest of the draft. This matches Pi TUI's
+  slash-command context and keeps DSH skill tokens at the start of the message;
+  DSH web additionally opens its `/` menu after punctuation, which the host
+  accepts as a query but the v1.5.1 client does not detect.
+- Limits: `/` is the only trigger in v1.5.1. `@` file/session references and
+  tool-name completion are not served.
+- Errors: `not-supported` (capability false or no adapter), `not-found` (unknown
+  session), `bad-request` (invalid params). Clients MUST gate the request on the
+  `autocomplete` capability so older hosts (whose shared server answers
+  `Unknown command: session.autocomplete`) are never called.
+
+### 9.14 `workspace.list`
 
 - Params: none (an object may be sent and is ignored).
 - Result: `{ "workspaces": [Workspace...] }`: host-curated known workspaces
   (recent projects/folders) offered for a new chat. Each entry is an existing
   folder; hosts SHOULD keep the list short and stable.
 
-### 9.14 `workspace.browse`
+### 9.15 `workspace.browse`
 
 - Params: `path` optional (absolute path, `~` or `~/...`; omitted starts at
   the host's home directory or first allowed root).
@@ -1390,7 +1519,7 @@ not exist. Unknown extra params are ignored.
     `sessions.create` as `workspaceId`.
 - Errors: `workspace-invalid`, `not-found`, `not-supported`.
 
-### 9.15 `interactions.answer`
+### 9.16 `interactions.answer`
 
 - Params: `sessionId`, `interactionId`, `answer` (section 8.6).
 - Result: `{ "sessionId": "s1", "interactionId": "i7", "status": "answered", "answer": { ... } }`.
@@ -1408,7 +1537,7 @@ not exist. Unknown extra params are ignored.
   `validateInteractionAnswer`.
 - Errors: `not-found`, `interaction-closed`, `bad-request`, `not-supported`.
 
-### 9.16 `alerts.watch`
+### 9.17 `alerts.watch`
 
 - Params: `enabled` optional boolean, default `true`.
 - Result:
@@ -1704,6 +1833,12 @@ The protocol supports the product's offline rules:
   `alerts.watch` restore everything the client needs.
 - A host restart invalidates sessions (cookies) and any live runs on that
   host; the client re-logins and re-opens.
+- Re-entering an active chat (open or reopen during a running turn) returns the
+  host-observed in-flight streaming items in `sessions.open` (section 9.4) and
+  keeps publishing their updates to the reopened subscription; work details do
+  not disappear at open and reappear only when the step settles. Hosts whose
+  runtime was not observing the attempt from its first stream chunk show that
+  step when it settles durably (documented host limitation).
 
 ---
 
@@ -1742,6 +1877,7 @@ const host = createHostServer({
     sessionStop(params, ctx) {},
     sessionSetModel(params, ctx) {},
     sessionSetThinking(params, ctx) {},
+    sessionAutocomplete(params, ctx) {},
     workspaceList(params, ctx) {},
     workspaceBrowse(params, ctx) {},
     interactionsAnswer(params, ctx) {},
@@ -1826,6 +1962,16 @@ await host.start();
   while the capability is false. `normalizeTranscriptItem` validates and
   normalizes the optional payload when a host uses it. Hosts without an
   analogous runtime advertise `agentUpdates: false`.
+- Autocomplete (v1.5.1, sections 8.10 and 9.13): adapters whose harness has
+  prompt-capable `/` candidates advertise `autocomplete: true` and implement
+  `sessionAutocomplete(params, ctx)` returning
+  `{ sessionId, trigger: '/', candidates }`. Candidates are session-scoped,
+  inserted as `insertText` and limited to what the harness can expand or
+  execute from sent prompt text (DSH user-invocable skills; Pi prompt
+  templates, extension commands and skills). A host without such candidates
+  advertises `autocomplete: false`; the shared server gates the command on
+  the capability before validation, and clients must not send it when the
+  capability is false.
 - DSH: keeps its web UI and adds a helper plugin/host; the loopback pairing
   page is served through `handleHttp` and restricted to loopback peers. It
   advertises `sandboxPolicy: true` when DSH's `sandboxPolicy` service is
@@ -1836,13 +1982,20 @@ await host.start();
   and the Agent Teams plugin's member reports, control notices and
   `agent_teams_create` team cards into collapsed rows (see section 8.9);
   `capabilities.agentUpdates: false` disables the rows and the capability.
+  It advertises `autocomplete: true` when DSH's `sessionSkillCatalog` service
+  is mounted and maps its user-invocable skills (the `skills/list` catalog) to
+  `session.autocomplete`; DSH host commands are not candidates, and
+  `capabilities.autocomplete: false` disables the command.
 - Pi: owns live Pi sessions (one Pi RPC child per live session, multiplexed to
   all clients), default port 7691, and a loopback-only desktop page using this
   same protocol. Pi uploads of general files go into a host-managed folder in
   the selected workspace and are referenced by `workspacePath`. Pi advertises
   `sandboxPolicy: false` and sends no `sandbox` fields; it has no subagent or
   agent-team runtime, advertises `agentUpdates: false` and sends no
-  `agentUpdate` payloads.
+  `agentUpdate` payloads. It advertises `autocomplete: true` and maps the
+  prompt templates, extension commands and skills reported by Pi's
+  `get_commands` RPC (live child, or a cached `--no-session` probe for a cold
+  session) to `session.autocomplete`; Pi built-in TUI commands stay excluded.
 
 ---
 
@@ -1904,6 +2057,14 @@ A host or client conforms to v1 when:
       and validates `custom` and `selected`, resolved answers preserve them,
       and single-select custom overrides option selection exactly as DSH web
       does; hosts without the capability omit those fields and reject `custom`.
+- [ ] Autocomplete: hosts with `autocomplete: true` implement
+      `session.autocomplete` for the `/` trigger (section 8.10) with
+      session-scoped candidates, `insertText` replacement text, harness display
+      order and query ranking; only prompt-capable candidates are listed (DSH
+      user-invocable skills; Pi prompt templates, extension commands and
+      skills); the command has no session/model side effects and returns an
+      empty `candidates` list for no match or an unavailable catalog; hosts
+      without the capability advertise `false` and clients gate on it.
 - [ ] `sessions.open` and `alerts.watch` snapshots are sufficient for reconnect
       resync without duplicate prompts or lost resolutions.
 - [ ] Workspace browsing and workspace selection stay inside allowed roots,
@@ -1933,3 +2094,9 @@ A host or client conforms to v1 when:
   additive `questionCustomAnswers` capability key and the interaction
   `allowCustom`/`multiSelect` fields and `custom`/`selected` answer fields
   (section 8.6); it adds no command, error code, item kind or event type.
+  v1.5.1 adds the additive `autocomplete` capability key and the
+  capability-gated `session.autocomplete` command with the
+  `AutocompleteCandidate` object (sections 8.10 and 9.13); old clients ignore
+  the capability and never send the command, and clients MUST gate the command
+  on the capability so older hosts (which answer it as an unknown command) are
+  not called. It adds no error code, event type or item kind.

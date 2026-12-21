@@ -153,6 +153,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     rename: [],
     selectModel: [],
     sessionLocalSelections: [],
+    listSkills: [],
     agentDefaultSaves: 0,
     create: [],
     archive: [],
@@ -741,6 +742,31 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     },
   };
 
+  // Real DSH sessionSkillCatalog: session-addressed, cold-readable, and
+  // filtered to user-invocable skills. Tests replace the catalog or inject
+  // the same RemoteError shapes DSH raises.
+  const skillCatalogState = {
+    skills: [
+      { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
+      { name: 'brainstorm', description: 'Explore and refine ideas.', modelInvocable: true },
+      { name: 'user-only-runbook', description: 'Operator-only runbook.', modelInvocable: false },
+    ],
+    error: null,
+  };
+  const sessionSkillCatalog = {
+    async list(request) {
+      calls.listSkills.push(clone(request));
+      const row = sessions.get(request?.sessionId);
+      if (!row) {
+        throw new RemoteError('session/not-found', `session "${request?.sessionId}" not found`, { sessionId: request?.sessionId });
+      }
+      if (skillCatalogState.error !== null) {
+        throw new RemoteError(skillCatalogState.error.code, skillCatalogState.error.message, {});
+      }
+      return { skills: clone(skillCatalogState.skills) };
+    },
+  };
+
   const sessionTitle = {};
   const agentDefaultModel = {
     currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }),
@@ -924,6 +950,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     llm,
     agents: agentRegistry,
     sessionQuery,
+    sessionSkillCatalog,
     sessionTitle,
     agentDefaultModel,
     approval,
@@ -1035,6 +1062,22 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     permissionOf(sessionId) {
       const row = sessions.get(sessionId);
       return row ? { ...permissionKnobs(row), preset: rowPermissionValue(row) } : undefined;
+    },
+    /** Replace the user-invocable skill catalog the fake DSH skill service reports. */
+    setSkills(next) {
+      skillCatalogState.skills = Array.isArray(next)
+        ? next
+            .filter((skill) => skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.length > 0)
+            .map((skill) => ({
+              name: skill.name,
+              description: typeof skill.description === 'string' ? skill.description : '',
+              modelInvocable: skill.modelInvocable !== false,
+            }))
+        : [];
+    },
+    /** Make the skill catalog throw a DSH RemoteError (null clears it). */
+    setSkillCatalogError(code, message = 'skill listing failed') {
+      skillCatalogState.error = typeof code === 'string' && code.length > 0 ? { code, message } : null;
     },
     emitCordisEvent(eventName, ...args) {
       emit(eventName, ...args);

@@ -260,6 +260,18 @@ object CodeHighlighter {
     }
 
     /**
+     * Highlights each logical source line separately, returning one entry per
+     * `\n`-separated line in [code]. The Markdown code block renders one row
+     * per entry so the line-number gutter follows logical source lines: a line
+     * that soft-wraps onto continuation rows still owns exactly one number,
+     * and blank or very long lines keep their positions in the sequence.
+     * Highlighting is line-local (the same token rules as [highlight] and
+     * [highlightDiff]), so splitting first never changes token colours.
+     */
+    fun highlightLines(code: String, language: String?, palette: CodePalette): List<AnnotatedString> =
+        code.split('\n').map { line -> highlight(line, language, palette) }
+
+    /**
      * True when [text] is a unified diff: the first non-blank line starts with
      * `diff --git`, or a `--- ` line is followed by a `+++ ` line and the text
      * has at least one `@@` hunk header. Shared with the tool-output path.

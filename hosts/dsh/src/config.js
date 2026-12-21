@@ -48,6 +48,10 @@ export const DSH_SESSION_CREATE_TIMEOUT_MS = 18_000;
  *   creation cards into collapsed `agentUpdate` transcript rows (v1.3,
  *   additive). No DSH service is required; DSH records these events in the
  *   main session log.
+ * - `autocomplete` is true (v1.5.1, additive): the helper serves DSH's
+ *   user-invocable skills through `session.autocomplete`, the prompt-capable
+ *   part of DSH web's `/` menu. `available.autocomplete === false` disables
+ *   it when the `sessionSkillCatalog` service is not mounted.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -72,6 +76,7 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   agentUpdates: true,
   fileDownload: true,
   questionCustomAnswers: true,
+  autocomplete: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */
@@ -188,6 +193,9 @@ export function computeDshCapabilities({ available, capabilities, models, thinki
   // DSH's sandbox-policy service is the single owner of the session/agent file
   // policy; without it the helper cannot report a current policy.
   if (avail.sandbox === false) base.sandboxPolicy = false;
+  // The session-addressed skill catalog is the only prompt-capable DSH `/`
+  // source; without it the composer has nothing to offer.
+  if (avail.autocomplete === false) base.autocomplete = false;
   const merged = { ...base, ...(isPlainObject(capabilities) ? capabilities : {}) };
   if (!Array.isArray(models) || models.length === 0) merged.modelPicker = false;
   if (!Array.isArray(thinking) || thinking.length === 0) merged.thinkingPicker = false;

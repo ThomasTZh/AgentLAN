@@ -558,6 +558,14 @@ test('command round-trips cover sessions, workspaces, prompt, stop and interacti
   assert.equal(model.session.model, 'model-two');
   const thinking = await client.request('session.setThinking', { sessionId: 's1', thinking: 'high' });
   assert.equal(thinking.session.thinking, 'high');
+  const autocomplete = await client.request('session.autocomplete', { sessionId: 's1', query: 'rev' });
+  assert.deepEqual(autocomplete, {
+    sessionId: 's1',
+    trigger: '/',
+    candidates: [{ kind: 'skill', name: 'code-review', description: 'Review changes.', insertText: '/code-review ' }],
+  });
+  const autocompleteCall = server.adapter.calls.find((call) => call.name === 'sessionAutocomplete');
+  assert.deepEqual(autocompleteCall.params, { sessionId: 's1', query: 'rev' });
 
   const workspaces = await client.request('workspace.list', {});
   assert.deepEqual(workspaces.workspaces.map((entry) => entry.path), ['/home/test/proj']);
@@ -620,6 +628,7 @@ test('capability gates and missing handlers return not-supported', async (t) => 
       stop: false,
       editMessage: false,
       retryMessage: false,
+      autocomplete: false,
     },
   });
   t.after(() => server.close());
@@ -633,6 +642,7 @@ test('capability gates and missing handlers return not-supported', async (t) => 
     ['session.stop', { sessionId: 's1' }, 'Not supported yet: stopping a run.'],
     ['session.setModel', { sessionId: 's1', model: 'm' }, 'Not supported yet: model selection.'],
     ['session.setThinking', { sessionId: 's1', thinking: 'high' }, 'Not supported yet: thinking selection.'],
+    ['session.autocomplete', { sessionId: 's1' }, 'Not supported yet: skill and tool autocomplete.'],
     ['workspace.browse', {}, 'Not supported yet: browsing computer folders.'],
     ['interactions.answer', { sessionId: 's1', interactionId: 'i1', answer: { optionId: 'yes' } }, 'Not supported yet: approvals and questions.'],
     ['alerts.watch', {}, 'Not supported yet: alert subscriptions.'],

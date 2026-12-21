@@ -11,10 +11,11 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
 /**
- * Typed front door for the sixteen v1 commands (docs/host-protocol.md
- * section 9). Every method returns [HostResult]; protocol failures keep the
- * frozen error code and the host's message so UI can show "Not supported yet"
- * text directly. Repository and UI code should never hand-build command JSON.
+ * Typed front door for the seventeen v1 commands (docs/host-protocol.md
+ * section 9), including the additive v1.5.1 `session.autocomplete`. Every
+ * method returns [HostResult]; protocol failures keep the frozen error code
+ * and the host's message so UI can show "Not supported yet" text directly.
+ * Repository and UI code should never hand-build command JSON.
  */
 class HostCommands(private val transport: CommandTransport) : CommandTransport {
 
@@ -121,6 +122,17 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
             put("sessionId", sessionId)
             put("thinking", thinking)
         }) { data -> sessionFrom(data) }
+
+    suspend fun sessionAutocomplete(sessionId: String, query: String? = null): HostResult<AutocompleteResult> =
+        decode("session.autocomplete", buildJsonObject {
+            put("sessionId", sessionId)
+            // Omitted and empty queries both ask for the full catalog; omit the
+            // key entirely for an empty query so old/new hosts see the minimal
+            // contract params.
+            if (!query.isNullOrEmpty()) put("query", query)
+        }) { data ->
+            ProtocolJson.decodeFromJsonElement(AutocompleteResult.serializer(), data)
+        }
 
     suspend fun workspaceList(): HostResult<List<Workspace>> =
         decode("workspace.list", null) { data ->

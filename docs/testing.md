@@ -37,9 +37,9 @@ The checks recorded in this repository were run in this environment:
 | Android build JDK | Temurin 17.20.1 (`JAVA_HOME`) |
 | Android SDK | Platform 37 (`android-37.0`), build-tools 36.0.0 |
 | Gradle | 9.6.0 (via the included wrapper) |
-| Android device | ASUS `ASUS_AI2302` Android 15 (API 35) testing phone for v1.5, v1.4, v1.3, v1.2 and v1.1 (the daily Android 17 phone was unavailable to QA; the user verified the v1.5 Android 17 local-network permission path on it); Android 15 (API 35) phone for the v1.0 record |
-| DSH (v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | DSH 0.2.1-rc.2: the user's live host on 3083 for the v1.5, v1.4, v1.3 and v1.2 read-only connection/chat checks (the v1.4 DSH launch investigation also used the live launcher logs and profile, an isolated profile copy for `dsh --profile web --dump-config` and the installer end-to-end run, and a historical launcher-log replay; the QA sandbox mounts `~/.dsh` read-only), isolated fresh hosts for the v1.0 record and connection-fix reproduction, an isolated protocol-faithful DSH QA host over the fake `DshServices` seam for live updates, host-policy changes, downloads, custom answers and default-thinking checks, and isolated real-DSH copies for the v1.5 new-chat default/reload and new-chat stall investigation |
-| Pi (v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | Pi 1.4.0: the live AgentLAN Pi host on 7691 for the v1.5, v1.4, v1.3 and v1.2 read-only connection/history checks (no model loaded), plus an isolated Pi QA host over the stub `pi` for the unsupported and fallback states, the v1.4 Small/Normal/Large text-size fixture chat and the v1.5 download/custom-answer fixtures; an isolated Pi test host with 24 chats for the v1.5 desktop page layout; a local model was used in v1.0 only after owner approval |
+| Android device | ASUS `ASUS_AI2302` Android 15 (API 35) testing phone for v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (the daily Android 17 phone was unavailable to QA; the user verified the v1.5 Android 17 local-network permission path on it, and it is unchanged in v1.5.1); Android 15 (API 35) phone for the v1.0 record |
+| DSH (v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | DSH 0.2.1-rc.2: the user's live host on 3083 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/chat checks (the v1.5.1 live helper was reloaded through `install-into-profile.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt; the v1.4 DSH launch investigation also used the live launcher logs and profile, an isolated profile copy for `dsh --profile web --dump-config` and the installer end-to-end run, and a historical launcher-log replay; the QA sandbox mounts `~/.dsh` read-only), isolated fresh hosts for the v1.0 record and connection-fix reproduction, an isolated protocol-faithful DSH QA host over the fake `DshServices` seam for live updates, host-policy changes, downloads, custom answers, autocomplete, re-entry work details and default-thinking checks, and isolated real-DSH copies for the v1.5 new-chat default/reload and new-chat stall investigation |
+| Pi (v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | Pi 1.4.0: the live AgentLAN Pi host on 7691 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/history checks (no model loaded; the v1.5.1 host was restarted through `serve.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt), plus an isolated Pi QA host over the stub `pi` for the unsupported and fallback states, the v1.4 Small/Normal/Large text-size fixture chat, the v1.5 download/custom-answer fixtures and the v1.5.1 autocomplete/re-entry fixtures; an isolated Pi test host with 24 chats for the v1.5 desktop page layout; a local model was used in v1.0 only after owner approval |
 | Local model router (v1.4 DSH launch investigation only) | The live `~/.config/local-ai/swift_inference.py` manager and a dummy HTTP router on a free loopback port with private state/preset files; the live router and DSH were never touched |
 | Launcher-icon generation (offline, not part of app tests) | Local Qwen Image 2.1 Turbo model (Sakura Qwen Image 2.1 Turbo deployment, ComfyUI 0.37.0); source glyph M2, seed 20261241; weights not distributed with AgentLAN |
 
@@ -117,7 +117,8 @@ source scripts/env.sh
   fields, the connection-wide `catalog` event, the user-item `turn` block and
   delivery state, the read-only `SandboxPolicy` and the additive `agentUpdate`
   payload, the v1.5 `fileDownload`/`questionCustomAnswers` capabilities and
-  their fields, 22 capability keys), auth and PIN storage, connection store,
+  their fields, the v1.5.1 `autocomplete` capability and its composer
+  candidate/trigger decoding, 23 capability keys), auth and PIN storage, connection store,
   offline cache and drafts, discovery parsing/tracker/diagnostics/errors, UI
   state, chat state and controller logic (work-details grouping, DSH headers
   and real run/turn timing, delivery-tick state priority, thinking resolution,
@@ -135,8 +136,15 @@ source scripts/env.sh
   download names/streams/MediaStore save, question custom-answer builders,
   always-visible delivery ticks, user-bubble layout, user-message navigation,
   message chrome/timestamps, Agent Teams transcript grouping, viewed-chat
-  notification state and chat-list Working transitions.
-  Verified: **738 tests in 62 test classes**, 0 failures/errors/skipped.
+  notification state and chat-list Working transitions, the v1.5.1 composer
+  autocomplete query/insertion contract, the expanded-composer height floor
+  and per-logical-line code highlighting.
+  Verified: **751 tests in 64 test classes**, 0 failures/errors/skipped.
+  v1.5.1 added `ui/chat/ComposerAutocompleteTest` (6) and
+  `ui/chat/ComposerHeightCapTest` (2), and extended
+  `ui/chat/CodeHighlighterTest` (15), `ui/chat/ChatControllerTest` (71),
+  `proto/HostCommandsTest` (14), `proto/ProtocolTest` (26),
+  `ui/chat/MarkdownViewTest` and `AppVersionTest` (3; version 1.5.1/8).
   v1.5 added `alerts/AlertChatViewStateTest` (5),
   `net/AgentLanHttpDownloadTest` (6), `net/DownloadNamesTest` (7),
   `net/HostFileLinksTest` (6), `ui/chat/AgentTeamTranscriptTest` (7),
@@ -170,34 +178,38 @@ source scripts/env.sh
 - **Lint** (`:app:lintDebug`): runs with `abortOnError = true`; verified **0
   errors (26 warnings, 2 hints; 28 issues)**. The warnings are the pre-existing
   v1.2 baseline categories (`AutoboxingStateCreation` and
-  `NewerVersionAvailable` dependency notices); v1.5 adds no error and no new
+  `NewerVersionAvailable` dependency notices); v1.5.1 adds no error and no new
   warning.
 - **Debug and test APKs** (`:app:assembleDebug`, `:app:assembleDebugAndroidTest`):
-  `app/build/outputs/apk/debug/app-debug.apk` (41,643,229 bytes in the final
+  `app/build/outputs/apk/debug/app-debug.apk` (41,725,157 bytes in the final
   device build and the clean release-tree build; SHA-256
-  `ef4af535705edbab2ea992250e557bfd9f362ba3c7614e4d45dd268311c25792`; sizes
+  `11d82a254e3d7f6449abebed76b162d3ab507eb0eefceb452940cadee740547a`; sizes
   vary slightly between builds) and
   `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`
-  (3,138,472 bytes; SHA-256
-  `594f567e1a579df0f268479d7f360758ce3e7258833fe03c068fb7ac37d03e8b` in the
-  device-verified QA build; the clean release-tree copy after the release
-  hygiene genericisation of test-only fixture paths and ids is 3,138,460 bytes,
-  SHA-256 `0d1ae3278f4e17d703034ed0f553761c81be790a773cbec893e8ec89e441359e`, with no product or assertion change). Android's application
-  id is `dev.agentlan.mobile` (label AgentLAN, versionName 1.5, versionCode 7,
+  (3,220,900 bytes; SHA-256
+  `cd5a198a5579bd15db5054c835eb0521321461956558e3fa0c85a739cb64de5d` in the
+  device-verified QA build; the clean release-tree rebuild after the release
+  hygiene genericisation of one test fixture path is 3,220,896 bytes, SHA-256
+  `94d59ffd20c5f9a87b431df76e97875b616e58640ec2f105ff8fbc731171cc77`, with no
+  product or assertion change; the instrumented suite was not re-run on a
+  device after that test-only edit). Android's application
+  id is `dev.agentlan.mobile` (label AgentLAN, versionName 1.5.1, versionCode 8,
   minSdk 29, targetSdk 37, compileSdk 37).
 - **Instrumented Compose UI tests** (`app/src/androidTest/kotlin/dev/agentlan/mobile/`):
-  **254 tests in 27 classes**: chat list
+  **274 tests in 29 classes**: chat list
   (`ui/chats/ChatListContentTest.kt`, 17), chat-list notifications
   (`ui/chats/ChatListScreenNotificationTest.kt`, 2), workspace picker
   (`ui/workspaces/WorkspacePickerContentTest.kt`, 13), native chat
   (`ui/chat/ChatContentTest.kt`, 27), approval sheet
   (`ui/chat/ApprovalSheetContentTest.kt`, 14), question custom answers
-  (`ui/chat/QuestionCustomAnswersUiTest.kt`, 8), settings
+  (`ui/chat/QuestionCustomAnswersUiTest.kt`, 8), composer autocomplete
+  (`ui/chat/AutocompleteUiTest.kt`, 11), composer placeholder and expansion
+  (`ui/chat/ComposerUiTest.kt`, 6), settings
   (`ui/settings/SettingsContentTest.kt`, 28), chat deep links
   (`ui/chat/ChatScreenDeepLinkTest.kt`, 1), gallery QR decoding
   (`ui/scanner/GalleryQrDecoderTest.kt`, 1), theme content colour
   (`ui/theme/ThemeContentColorTest.kt`, 2), markdown view
-  (`ui/chat/MarkdownViewTest.kt`, 6), thinking UI (`ui/chat/ThinkingUiTest.kt`,
+  (`ui/chat/MarkdownViewTest.kt`, 9), thinking UI (`ui/chat/ThinkingUiTest.kt`,
   8), work details UI (`ui/chat/WorkDetailsUiTest.kt`, 17), message chrome
   (`ui/chat/MessageChromeUiTest.kt`, 7), user-message navigation
   (`ui/chat/UserMessageNavigationUiTest.kt`, 10), user-bubble layout
@@ -215,20 +227,20 @@ source scripts/env.sh
   (`ui/TextSizeUiTest.kt`, 9); fixtures are in `ui/Fixtures.kt` and
   `ui/chat/ChatFixtures.kt`. They run on a connected device or emulator with
   the runner `androidx.test.runner.AndroidJUnitRunner`. On the ASUS Android 15
-  testing phone the authoritative raw run for the final v1.5 build was:
+  testing phone the authoritative raw run for the final v1.5.1 build was:
 
   ```sh
   adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner
   ```
 
-  Result: `OK (254 tests)`, 0 failures, Time 219.765s. **Tooling caveat:**
+  Result: `OK (274 tests)`, 0 failures, Time 238.899s. **Tooling caveat:**
   Gradle's `:app:connectedDebugAndroidTest` can exit non-zero for a wireless
   debugging serial that contains `:` (AGP 9.4.0 / UTP percent-encoding
   mismatch); the device XML/report and the raw `am instrument` run show all
   tests passing. Use the raw run or the XML for the result on such a serial.
 
 **Launcher icon.** The app icon is the monochrome lazy-robot adaptive icon,
-unchanged in v1.1, v1.2, v1.3, v1.4 and v1.5: the dark-surface variant (mint
+unchanged in v1.1, v1.2, v1.3, v1.4, v1.5 and v1.5.1: the dark-surface variant (mint
 `#57c896` glyph on `#0b1a14`) is shipped as the 15
 `app/src/main/res/drawable-*/ic_launcher_agentlan_{foreground,background,monochrome}.png`
 layers wired by `app/src/main/res/drawable-v26/ic_launcher_agentlan.xml`, and
@@ -236,7 +248,7 @@ the white-alpha `monochrome` layer serves Android 13+ themed icons. The
 light-surface alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
 switch app icons with the system theme. See
-[assets/icon/README.md](../assets/icon/README.md). The v1.5 build still carries
+[assets/icon/README.md](../assets/icon/README.md). The v1.5.1 build still carries
 the `background`, `foreground` and `<monochrome>` layers, 15 PNG layers in 5
 densities, and all 5 monochrome PNGs are gray-only (0 non-gray of 47,873 px);
 the v1.0 device icon check remains the device verification.
@@ -260,22 +272,23 @@ export AGENTLAN_RELEASE_KEY_PASSWORD=...
 ```
 
 `:app:assembleRelease` builds the non-debuggable release variant (versionName
-1.5, versionCode 7, targetSdk 37) at
+1.5.1, versionCode 8, targetSdk 37) at
 `app/build/outputs/apk/release/app-release.apk`. The
 release signing config is defined in `app/build.gradle.kts` and reads the four
 `AGENTLAN_RELEASE_*` environment variables; when any of them is missing, the
 release APK is built unsigned, so no key material or password is stored in the
 repository. Keep the keystore and its passwords outside the repository; losing
 the key prevents future APKs from installing as updates over this build (the
-user would have to uninstall first). The v1.5 release publishes
-`AgentLAN-v1.5.apk` with an `AgentLAN-v1.5.apk.sha256` checksum file, signed
-with the same release key as v1.4, v1.3, v1.2, v1.1 and v1.0. From a clean copy
-of the release tree the release APK is 32,773,850 bytes, SHA-256
-`32fecca5621342c44c2b98ed277631d397bbe6f8844bb9eb14274632ebb238aa`; two
-independent clean builds produced byte-identical APKs. The v1.4, v1.3, v1.2,
-v1.1 and v1.0 releases and their `AgentLAN-v1.4.apk`, `AgentLAN-v1.3.apk`,
-`AgentLAN-v1.2.apk`, `AgentLAN-v1.1.apk` / `AgentLAN-v1.0.apk` assets remain
-available and unchanged.
+user would have to uninstall first). The v1.5.1 release publishes
+`AgentLAN-v1.5.1.apk` with an `AgentLAN-v1.5.1.apk.sha256` checksum file,
+signed with the same release key as v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0. From
+a clean copy of the release tree the release APK is 32,839,382 bytes, SHA-256
+`e7e794553877090e7badb6ebd63e14b91b7fc4e37e8a325abaaadc4e92b52d0f`; two
+independent clean builds produced byte-identical APKs. The v1.5, v1.4, v1.3,
+v1.2, v1.1 and v1.0 releases and their `AgentLAN-v1.5.apk`,
+`AgentLAN-v1.4.apk`, `AgentLAN-v1.3.apk`, `AgentLAN-v1.2.apk`,
+`AgentLAN-v1.1.apk` / `AgentLAN-v1.0.apk` assets remain available and
+unchanged.
 
 ```sh
 apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
@@ -305,7 +318,7 @@ PIN, cookie or token into a command you save or share.
 
 | Test file | What it checks |
 | --- | --- |
-| `hosts/shared/test/protocol.test.js` | Frozen protocol constants; every command has an adapter method and capability mapping; capability normalization (22 keys including the additive `sandboxPolicy`, `agentUpdates`, `fileDownload` and `questionCustomAnswers`); frozen error codes; capability gates run before parameter validation; unknown commands and malformed params; parameter validation for every command including prompt/edit/retry rules and the interaction answer shape. |
+| `hosts/shared/test/protocol.test.js` | Frozen protocol constants; every command has an adapter method and capability mapping; capability normalization (23 keys including the additive `sandboxPolicy`, `agentUpdates`, `fileDownload`, `questionCustomAnswers` and `autocomplete`); frozen error codes; capability gates run before parameter validation; unknown commands and malformed params; parameter validation for every command including prompt/edit/retry rules, `session.autocomplete`'s optional raw query, and the interaction answer shape. |
 | `hosts/shared/test/download.test.js` | Host-file downloads: absolute and `file://` path resolution, relative/NUL/over-long rejection, safe `Content-Disposition` for spaces/quotes/unicode; authenticated stream of a 2 MiB file outside workspace roots with exact length/hash and headers; empty file and symlink-to-regular support; unauthenticated and revoked-session 401; missing 404; relative/directory/non-regular/unreadable 400; `GET`-only 405; `fileDownload: false` 403 not-supported with auth checked first. |
 | `hosts/shared/test/models.test.js` | `hello` construction including optional per-model `thinking`/`defaultThinking` with arbitrary ids/labels/order and the optional read-only `sandbox`; `normalizeSandboxPolicy` validation (mode required, labels/root/approval/preset/presets, `editable` default false); `normalizeCatalogUpdate` sandbox replace/keep/clear and capability-off clearing; `normalizeAgentUpdate` payload validation (required family/type/title, optional labels/summary/status/actor/team/task/members/tasks/timing/grouping, malformed-field errors) and its preservation on `notice` transcript items; `modelThinkingIds`/`resolveModelThinking` fallback order (keep/default/first/none) and invalid default handling; session summary defaults and optional `sandbox`; `normalizeTurnTiming` and user-item `turn` preservation/validation; transcript item, attachment, workspace, interaction and question normalization; interaction answer validation including additive `allowCustom`/`multiSelect`/`allowEmpty` choice fields with `custom`/`selected` answers (single-select custom override, multi-select selection plus custom, skip via empty selected, trimmed custom length, duplicate/unknown option rejection, custom rejected when not allowed, rich fields only on choice questions); publishable event validation and alert classification. |
 | `hosts/shared/test/interactions.test.js` | Pending registration per session; first accepted answer wins; late answers get `interaction-closed`; invalid answers do not settle; timeouts and cancellation never override an answer; question batches. |
@@ -317,8 +330,8 @@ PIN, cookie or token into a command you save or share.
 | `hosts/shared/test/workspace.test.js` | Path helpers; folder-only browsing within allowed roots; symlink escapes rejected; workspace resolution for new chats; browse-result normalization. |
 | `hosts/shared/test/mdns.test.js` | DNS encoding/decoding and compression pointers; mDNS config and TXT records; announcements and TTL-0 goodbye; PTR/SRV/TXT/A/ANY responses; QU unicast replies; LAN detection preferring the main-route physical interface and skipping overlays/CGNAT; per-interface socket binding, membership and A-record subsets; send/membership failure logging; advertiser announce/answer/close; socket error survival. `hosts/shared/scripts/mdns-diag.mjs --probe` checks the same paths on a real host and ASUS device discovery. |
 | `hosts/shared/test/websocket.test.js` | Handshake helpers; frame encoding for each length class; incremental masked text frames; extended lengths and fragmentation; close codes for protocol violations; ping/pong/close; server connection reads and writes. |
-| `hosts/shared/test/server.test.js` | `/info` and unknown routes; loopback guard option; login cookie/logout/malformed bodies; login lockout and unlock; general rate limiting; upload auth/kinds/limits/errors and capability mapping; WebSocket auth and path checks; `hello` (including the sandbox policy only when `sandboxPolicy` is advertised and never on `/info`); command round-trips; sandbox policy in session summaries, alert copies and `catalog` replacement/disable; capability gates and missing handlers; invalid results and adapter errors; malformed frames and JSONL batches; live-event routing to opened sessions and alert subscribers; rename/pin/delete broadcasts; `alerts.watch`; `refreshCatalog` hook before `/info`/`hello` with cached fallback; `applyCatalog` full broadcast and repeat no-op; hello-pending guards; `handleHttp`; shutdown; log redaction; PIN-file startup; heartbeat and pong timeout. |
-| `hosts/shared/test/contract.test.js` | Document-to-code contract: protocol constants, command/error/capability/event tables, frozen transport details, per-model thinking fields and valid-pair invariant, the `catalog` event, the additive read-only sandbox policy (capability, fields, `/info` omission), the additive agent update payload (capability, row shape, known types/fields, notice-kind compatibility), the additive `fileDownload` capability/endpoint (path forms, streaming headers, error mapping), the additive `questionCustomAnswers` capability and custom/multi-select question answer fields, settled product-brief phrases, dependency-free Node 22 ESM package and documented adapter API. |
+| `hosts/shared/test/server.test.js` | `/info` and unknown routes; loopback guard option; login cookie/logout/malformed bodies; login lockout and unlock; general rate limiting; upload auth/kinds/limits/errors and capability mapping; WebSocket auth and path checks; `hello` (including the sandbox policy only when `sandboxPolicy` is advertised and never on `/info`); command round-trips including `session.autocomplete` query/result pass-through; sandbox policy in session summaries, alert copies and `catalog` replacement/disable; capability gates and missing handlers; invalid results and adapter errors; malformed frames and JSONL batches; live-event routing to opened sessions and alert subscribers; rename/pin/delete broadcasts; `alerts.watch`; `refreshCatalog` hook before `/info`/`hello` with cached fallback; `applyCatalog` full broadcast and repeat no-op; hello-pending guards; `handleHttp`; shutdown; log redaction; PIN-file startup; heartbeat and pong timeout. |
+| `hosts/shared/test/contract.test.js` | Document-to-code contract: protocol constants, command/error/capability/event tables, frozen transport details, per-model thinking fields and valid-pair invariant, the `catalog` event, the additive read-only sandbox policy (capability, fields, `/info` omission), the additive agent update payload (capability, row shape, known types/fields, notice-kind compatibility), the additive `fileDownload` capability/endpoint (path forms, streaming headers, error mapping), the additive `questionCustomAnswers` capability and custom/multi-select question answer fields, the additive v1.5.1 `autocomplete` capability and `session.autocomplete` command/candidate object (fields, trigger/insertion contract, DSH host-command and Pi built-in exclusions, old-host compatibility), settled product-brief phrases, dependency-free Node 22 ESM package and documented adapter API. |
 | `hosts/dsh/test/install-profile.test.js` | DSH installer regression: both `@agentlan/dsh-host` and `@agentlan/host-shared` links exist and resolve to the two source trees; the profile package records both links; shared sources get fresh mtimes; the helper row and marker each appear once; unrelated rows are preserved; a second run is idempotent. Launch safety, with a fake DSH CLI and pnpm: the existing profile is validated with `dsh --profile web --dump-config` before any change and an unparsable profile is left untouched; the pre-edit patch is saved as `cordis.patch.yml.bak-agentlan-*`; a failing post-edit DSH check restores the previous patch byte for byte; invalid candidate YAML is rejected before writing when the DSH CLI check is skipped; an unavailable DSH CLI is noted while the atomic install still completes. |
 | `hosts/dsh/test/launch-diag.test.js` | DSH launch diagnostic over temporary profile and launcher-log fixtures with a fake DSH CLI: healthy profile plus successful launch reports OK and never prints the DSH token; the external `Port <n> is occupied by an unmanaged server` signature with a real synthetic listening port reports a non-helper blocker and `fuser -k <port>/tcp` recovery (text and `--json`); a failing DSH profile parse is a blocker even when the launcher log succeeded; duplicate helper rows are a blocker; a missing `@agentlan/dsh-host` link with the row present is a blocker while a missing shared live-reload link alone is a warning; an uninstalled helper and a missing launcher log are not launch blockers. |
 
@@ -327,7 +340,18 @@ fixtures: session mapping, event normalization, capability gating (including
 `fileDownload` and authenticated download of a readable file outside workspace
 roots, and `questionCustomAnswers` with DSH web-style custom typed answers on
 single-select, multi-select and batched questions, including external DSH web
-answers and the disabled-capability legacy fallback), per-model
+answers and the disabled-capability legacy fallback), composer autocomplete
+(DSH user-invocable skill candidates with `/name ` insertion, `user-only · `
+annotation, host-order and query ranking, empty catalog group, unknown session
+and capability-off; Pi `get_commands` candidates in prompt-template/extension/
+skill order with source tags, bare-name-first query matching, cold probe with
+cache, live-child path, failed `get_commands` empty group, unknown session and
+capability-off), re-entry during an active streaming step (DSH: in-flight
+streaming thinking/answer items and attempt registrations carried across the
+`sessions.open` durable-log rebuild, previous-position ordering with agent
+update rows, durable-settlement/closed-turn exclusions, first open mid-stream
+and live-only transcript pruning; Pi: `sessions.open` keeps the in-flight
+thinking row and later events settle it), per-model
 thinking catalogs, new-chat default thinking (DSH's saved `agentDefaultModel`
 selection versus the model default, stale-effort and provider-default/no-level
 normalization, and no inheritance from a previous chat; Pi's probed per-model
@@ -449,9 +473,10 @@ coverage was:
 
 ### 4.5 Android test coverage (v1.5 additions)
 
-The Android suites were extended in v1.5. The full runs are 738 JVM tests in 62
-classes and 254 instrumented tests in 27 classes; the new and extended coverage
-is:
+The Android suites were extended in v1.5. The v1.5 runs were 738 JVM tests in
+62 classes and 254 instrumented tests in 27 classes; the new and extended
+coverage is (the v1.5.1 additions are in section 4.6, and the current full
+counts are in section 5):
 
 | Test file | What it checks |
 | --- | --- |
@@ -459,7 +484,7 @@ is:
 | `app/src/test/.../net/DownloadNamesTest.kt` (7), `HostFileLinksTest.kt` (6) | `Content-Disposition` `filename*`/fallback/escapes and percent decoding; filename sanitising for unicode, spaces, control characters and length; unique duplicate names including case/extension/unicode; link classification of absolute paths, `file://` URIs, `file://localhost`, unicode/space paths, external http(s)/mailto/relative/anchor links and malformed/unsupported local authorities. |
 | `app/src/test/.../net/AgentLanHttpDownloadTest.kt` (6) | 300KB authenticated stream with cookie, encoded query, progress and unicode filename; 401/403/404/400/405/429/other error mapping with no sink opened; sink open/write/commit failures and abort; a disrupted body aborts the sink; invalid paths make no request; a throttled download cancels the call and aborts the sink. |
 | `app/src/test/.../ui/chat/ChatDownloadFormatTest.kt` (1), `ChatControllerTest.kt` (69), `session/HostConnectionTest.kt` (22) | Confirmation before any fetch, Cancel makes no request, file URI/unicode, progress/success/double-confirm, failure, offline/unsupported/invalid states, capability/online re-check, cancel/dismiss; HostConnection download capability/endpoint gating, 401 re-login retry, host error, sink failure and offline. |
-| `app/src/test/.../ui/chat/ApprovalAnswerBuilderTest.kt` (9), `proto/ProtocolTest.kt` (26) | Single-select custom trimming and exclusivity, Skip via `selected: []` only with `allowEmpty`, multi-select selected+custom/custom-alone/duplicate/skip, capability gates, confirm option-only, batch custom/multi/skip/optional omission and legacy fallback; 22 capability keys including `questionCustomAnswers`, rich interaction fields, custom/selected serialization. |
+| `app/src/test/.../ui/chat/ApprovalAnswerBuilderTest.kt` (9), `proto/ProtocolTest.kt` (26) | Single-select custom trimming and exclusivity, Skip via `selected: []` only with `allowEmpty`, multi-select selected+custom/custom-alone/duplicate/skip, capability gates, confirm option-only, batch custom/multi/skip/optional omission and legacy fallback; 23 capability keys including `questionCustomAnswers` and `autocomplete`, rich interaction fields, custom/selected serialization. |
 | `app/src/test/.../ui/chat/ChatStateTest.kt` (21), `ui/theme/ThemeTest.kt` (16) | `deliveryTicks` for all states, read-only, no signal, failure, read-beats-failure, Pi/DSH transitions, capability gating; exact green bubble/arrow/tick extra tokens, green dominance and separation, unchanged Body colours, tick and body contrast on the green (>=4.5:1 and AAA), black/white arrows with no surface, separator/time roles. |
 | `app/src/test/.../ui/chat/UserBubbleLayoutTest.kt` (8), `UserMessageNavigationTest.kt` (6) | 17/20 maximum at several widths, short single-line width = text + gap + ticks, long wrapped uses the max with inline ticks, crowded last line moves ticks below, explicit multi-line short content, failed 12dp/empty text, source checks; previous/next targets across long answers and Work details, no-target states, leading/trailing user messages, clamping. |
 | `app/src/test/.../ui/chat/ChatMessageChromeTest.kt` (5), `ChatMessageTimeTest.kt` (6) | Separator only before an answer immediately after a Work details group (not before/with no group, notices between, groups with no answer, streaming answer, out of range); time format `HH:mm` same day, `M/d HH:mm` same year, `y-M-d HH:mm` earlier year, local day/year cuts, missing/negative timestamps absent. |
@@ -470,33 +495,50 @@ is:
 | `app/src/androidTest/.../ui/chat/ChatContentTest.kt` (27), `ChatActionSymbolSizeTest.kt` (6), `ChatScrollUiTest.kt` (30), `ui/chats/ChatListContentTest.kt` (17), `ui/chats/ChatListScreenNotificationTest.kt` (2), `service/AlertNotificationsTest.kt` (3) | Always-visible tick states, no-event/unsupported host both off, failed exclamation, 3dp overlap/19dp pair, inside the bubble bottom-right; composer Add/Send/Stop vertically centred at Small and Large; Working label disappears on settle; chat list open new/other filters; viewing a chat from the list and a deep link marks viewed once and not left while open; a posted notification for another chat stays while the viewed chat is cleared. |
 | `app/src/androidTest/.../ui/chat/ChatDownloadUiTest.kt` (5), `net/MediaStoreDownloadsTest.kt` (1), `QuestionCustomAnswersUiTest.kt` (8), `MessageChromeUiTest.kt` (7), `UserMessageNavigationUiTest.kt` (10), `UserBubbleLayoutUiTest.kt` (2), `AgentTeamTranscriptUiTest.kt` (2), `ThemeContentColorTest.kt` (2) | Confirmation/dialog callbacks, progress and success/failure states, tapping a local link opens the dialog; MediaStore save with `IS_PENDING`, Download path, unicode, duplicate suffix and aborted row cleanup; single custom/multi/batch/Skip/capability-off/host error; timestamp/action-row alignment and separator; navigation targets/top alignment/fresh-open jump/geometry (36dp x 7.5dp, centred, 48dp, no gutter) and merged accessibility; 17/20 bubble widths at 280/320/360dp and Large; Agent Teams history/live rendering; runtime light/dark v1.5 colours. |
 
+### 4.6 Android and host test coverage (v1.5.1 additions)
+
+The v1.5.1 full runs are 751 JVM tests in 64 classes and 274 instrumented
+tests in 29 classes (all counts are in section 5). The new and extended
+coverage is:
+
+| Test file | What it checks |
+| --- | --- |
+| `app/src/test/.../ui/chat/ComposerAutocompleteTest.kt` (6) | `ComposerAutocomplete.activeQuery`/`insert`: only a leading `/` at position 0 with a collapsed caret inside the first token opens the menu; whitespace, newline or a caret past the token closes it; queries over 256 characters never request; selecting replaces exactly the `/query` span with `insertText` (trailing space kept), leaves text after the old caret intact and puts the caret after the insertion; unknown kinds stay preserved. |
+| `app/src/test/.../ui/chat/ComposerHeightCapTest.kt` (2) | `expandedComposerInputCap`: 75% of the available input-Space height when there is room, and the compact five-row height as a floor when the window is short (never a shrink). |
+| `app/src/test/.../ui/chat/CodeHighlighterTest.kt` (15) | Per-logical-line highlighting (`highlightLines`): splitting including blank, trailing-empty and long lines; plain and diff per-line colours; per-line semantics unchanged. |
+| `app/src/test/.../ui/chat/ChatControllerTest.kt` (71), `proto/HostCommandsTest.kt` (14), `proto/ProtocolTest.kt` (26) | Autocomplete request gating on online and non-deleted session plus the `autocomplete` capability; candidate and error results without posting a notice; over-limit query never sends; `session.autocomplete` request/response encoding and decoding (optional raw query omitted when empty, unknown candidate kinds preserved); 23 capability keys and 17 commands including `autocomplete` and `session.autocomplete`. |
+| `app/src/androidTest/.../ui/chat/AutocompleteUiTest.kt` (11) | Host order and unknown kind; tap inserts `/name ` and moves the caret; empty catalog, no-match and unavailable states; capability gate (no request/menu); whitespace, newline and caret-past-token close and reopen; ArrowUp/ArrowDown/Enter/Tab selection; Escape dismiss; caret-in-token rest preservation; loading state; normal Enter does not send; bounded scrolling list for large catalogs. |
+| `app/src/androidTest/.../ui/chat/ComposerUiTest.kt` (6) | No placeholder in write or edit mode; exactly-five-row threshold with Expand/Collapse heights and Send/Add visible; soft-wrapped paragraph expansion; shrink below five rows hides the toggle and resets to compact; Large text in a 620dp bounded window keeps focus, typing and the composer inside; short 300dp window expanded composer never shrinks below the compact height. |
+| `app/src/androidTest/.../ui/chat/MarkdownViewTest.kt` (9) | Per-line code nodes; the wrapped four-line shell case keeps one aligned number per logical line (continuation rows unnumbered) and Copy copies the raw code; a blank logical line keeps its full numbered row; a 12-line block aligns double-digit numbers; diff/plain colours and Copy gating unchanged. |
+| `hosts/shared/test` (124), `hosts/dsh/test` (146), `hosts/pi/test` (89), `tests/conformance` (24) | Additive `autocomplete` capability and `session.autocomplete` contract, capability gate before validation, DSH user-invocable skill candidates with `/name ` insertion and the `user-only · ` annotation, Pi `get_commands` candidates in prompt-template/extension/skill order with source tags and `/skill:<name> ` insertion, query ranking/filtering (DSH prefix-first subsequence; Pi bare skill name first), whitespace/256-character/unknown-session handling and capability-off; DSH re-entry `carryLiveStateFrom` (in-flight streaming thinking/answer rows and attempt registrations carried across the durable-log rebuild at previous positions, settlement/closed-turn exclusions, first-open mid-stream, live-only transcript pruning) and Pi mid-stream reopen regression; conformance over real hosts. |
+
 ## 5. Verification record
 
-The following results were observed for the **v1.5** release candidate on the
+The following results were observed for the **v1.5.1** release candidate on the
 final source. Commands are run from the repository root unless a `cd` is
-shown. The v1.4 record is in section 5.1, the v1.3, v1.2, v1.1 and v1.0
-records in sections 5.2, 5.3, 5.4 and 5.5; sections 5.6 and 5.7 record the
-v1.4 DSH launch investigation and local-ai router-state fix; section 5.8 is
-the v1.5 isolated DSH new-chat stall investigation and section 5.9 is the
-v1.5 detailed device record.
+shown. The v1.5 record is in section 5.9, the v1.4 record in section 5.1, the
+v1.3, v1.2, v1.1 and v1.0 records in sections 5.2, 5.3, 5.4 and 5.5; sections
+5.6 and 5.7 record the v1.4 DSH launch investigation and local-ai router-state
+fix, section 5.8 the v1.5 isolated DSH new-chat stall investigation and
+section 5.10 the v1.5.1 detailed device record.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Shared host toolkit | `cd hosts/shared && node --test` | **Passed:** 122 tests, 122 pass, 0 fail (Node.js 22.22.2), including the v1.5 download endpoint/path/headers/errors (`download.test.js`), the 22-key protocol and custom/multi-select answer validation, and the unchanged sandbox/agent-update/server contracts. |
-| DSH host suite | `cd hosts/dsh && node --test` | **Passed:** 132 tests, 132 pass, 0 fail with fixture DSH services; no live DSH or model. Includes the v1.5 file download and authenticated outside-workspace stream, custom typed/multi/skip answer mapping both ways, new-chat default and no-inheritance normalization, session-local selection (no saved default/profile rewrite), fast create and bounded busy timeout, brief single launch banner, `turn/end` settle/activeRun and history-only open, the saved real Agent Teams transcript replay/ordering, and the kept v1.4 installer/diagnostic/activation-guard tests. |
-| Pi host suite | `cd hosts/pi && node --test` | **Passed:** 79 tests, 79 pass, 0 fail with a stub Pi process; no live Pi or model. Includes the v1.5 probed per-model/global new-chat default and clamp, file download, custom-answers capability false, and the desktop page scroll/no-overlap contract. |
-| Host conformance suite | `node --test tests/conformance/*.test.mjs` | **Passed:** 22 tests, 22 pass, 0 fail; real DSH and Pi hosts over HTTP/WebSocket against fake harnesses, including the v1.5 download endpoint and custom answer flow. |
-| All discovered tests | `node --test` (repository root) | **Passed:** 355 tests, 355 pass, 0 fail (shared 122 + DSH 132 + Pi 79 + conformance 22). |
-| Android JVM unit tests | `source scripts/env.sh && ./gradlew :app:testDebugUnitTest` (fresh-copy clean release-tree build) | **Passed:** 738 tests in 62 test classes, 0 failures, 0 errors, 0 skipped. |
-| Android lint | `source scripts/env.sh && ./gradlew :app:lintDebug` | **Passed:** 28 issues: 0 errors, 26 warnings, 2 hints. The 26 warnings are the pre-existing baseline categories: `NewerVersionAvailable` (8), `GradleDependency` (8), `UseKtx` (5), `ApplySharedPref` (2 in `PinVault.kt`), `AndroidGradlePluginVersion` (2) and `ObsoleteSdkInt` (1); no v1.5-touched file adds an error or a new warning. |
-| Android debug and test APK builds | `source scripts/env.sh && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` | **Passed:** BUILD SUCCESSFUL; `app-debug.apk` is 41,643,229 bytes, SHA-256 `ef4af535705edbab2ea992250e557bfd9f362ba3c7614e4d45dd268311c25792`, identical in the device build and the clean release-tree build; `app-debug-androidTest.apk` is 3,138,472 bytes, SHA-256 `594f567e1a579df0f268479d7f360758ce3e7258833fe03c068fb7ac37d03e8b` in the device-verified QA build, and 3,138,460 bytes, SHA-256 `0d1ae3278f4e17d703034ed0f553761c81be790a773cbec893e8ec89e441359e`, in the clean release tree after the release hygiene genericisation of test-only fixture paths and ids (no product or assertion change; the device-verified instrumented suite used the former); package `dev.agentlan.mobile`, label AgentLAN, versionName 1.5, versionCode 7, minSdk 29, targetSdk 37, compileSdk 37. |
-| Instrumented Compose UI tests on the ASUS Android 15 testing phone | `adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner` | **Passed:** `OK (254 tests)`, 0 failures, Time 219.765s, exit 0; 27 test classes (counts in section 3.4), including the v1.5 `UserMessageNavigationUiTest` (10, with the wide-glyph geometry and merged accessibility assertions), `UserBubbleLayoutUiTest` (2), `MessageChromeUiTest` (7), `ChatDownloadUiTest` (5), `MediaStoreDownloadsTest` (1), `QuestionCustomAnswersUiTest` (8), `AgentTeamTranscriptUiTest` (2), `ChatListScreenNotificationTest` (2), the extended `ChatContentTest` (27), `ConnectContentTest` (18), `SettingsContentTest` (28), `ChatListContentTest` (17), `ChatActionSymbolSizeTest` (6) and `AlertNotificationsTest` (3), plus the kept v1.4/v1.3 classes. The only failure in the earlier run (`UserMessageNavigationUiTest.arrowGlyphsAreThreeTimesWiderUnclippedCentredAndKeepHeight`, a test-side merged-tree tag lookup) was fixed and the whole suite re-ran green. Gradle's `connectedDebugAndroidTest` exit-code caveat for a wireless serial containing `:` is described in section 3.4. |
-| v1.5 device verification summary | ASUS Android 15 (API 35) testing phone; final debug APK (versionName 1.5, versionCode 7); fixture hosts plus read-only real DSH/Pi hosts; the Android 17 permission path verified by the user on the Android 17 daily phone; full device record in the gitignored `.local/` evidence | **Passed, with the limitations in 5.9:** Android 10-16 gating of the Android 17 local-network flow (no local-network UI/request on API 35, Settings > Local network not applicable, nearby/discovery/manual/QR unchanged); local-file downloads (dialog, Cancel, duplicate/unicode/large, missing, invalid link, unsupported host, offline); custom typed single/multi/batch answers; new-chat defaults and connection fixes; viewed-chat notification dismissal and Working-state settlement; composer centring and `Think`; Agent Teams main-session work; green bubbles at 17/20 width, closer always-visible ticks, bare black/white arrows, separator and timestamps; v1.4 text-size/scroll/keyboard and v1.3-v1.1 regressions; version 1.5/7. Screenshots: [verification/README.md](verification/README.md). |
-| Theme on the ASUS Android 15 testing phone (v1.5) | 17 public v1.5 app captures; pixel measurements; recorded WCAG ratios | **Passed:** the new v1.5 mappings measured on the dark-mode captures: green user bubble `#1E3A2B` 71,520 px, ticks gray/off `#BDC1C6` 372 px in a 52 x 26 px pair, disabled arrows `#9AA0A6` 492 px each (99 x 20 px glyphs), download dialogs `#1A1A1D`, question sheets `#121214`, Settings page `#000000` with Accent `#8AB4F8`; **0 px** of the v1.0 mint/green palette in all 17 captures; the retained icon screenshots keep the documented icon colours. Values and mappings: [verification/README.md](verification/README.md) and [theme.md](theme.md) section 10. |
-| Monochrome launcher icon (v1.5: retained unchanged) | adaptive icon XML, density layers and monochrome PNG inspection; release APK layer check; v1.0 device icon checks retained | **Passed:** icon assets untouched in v1.5 (identical to the v1.4 tree); adaptive icon XML carries `background`, `foreground` and `<monochrome>` layers; 15 PNG layers in 5 densities; every non-transparent pixel of all 5 monochrome PNGs is gray (0 non-gray of 47,873 px); the v1.5 release APK's 15/15 launcher layers render identically to the monochrome/dark assets and 0 release PNGs byte-match archived previous artwork. The v1.0 device checks remain the icon verification. |
-| Signed v1.5 release APK | `./gradlew :app:assembleRelease` with the four `AGENTLAN_RELEASE_*` variables from the private key area; independent clean builds; `apksigner verify --verbose --print-certs`; `zipalign -c -v 4`; `aapt2 dump badging`; launcher-layer check | **Passed:** `AgentLAN-v1.5.apk` 32,773,850 bytes, SHA-256 `32fecca5621342c44c2b98ed277631d397bbe6f8844bb9eb14274632ebb238aa`, byte-identical across independent clean builds; APK Signature Scheme v2 verified with signer `CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX` and certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63` (same key as v1.4, v1.3, v1.2, v1.1 and v1.0); `zipalign` passed; versionCode 7, versionName 1.5, minSdk 29, targetSdk 37, not debuggable; release launcher layers render identically to the monochrome/dark assets. |
-| Clean release tree (fresh copies of the publication allowlist) | `node --test` in the release tree; `source scripts/env.sh && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease` from a fresh copy; independent `:app:assembleRelease` from another fresh copy | **Passed:** 427 files; Node 355/355; Gradle BUILD SUCCESSFUL (1m 53s, 132 tasks); 738 JVM tests in 62 classes, 0 failures; lint 0 errors, 26 warnings, 2 hints; debug APK 41,643,229 bytes SHA-256 `ef4af535...5792`, identical to the device build; androidTest APK 3,138,460 bytes SHA-256 `0d1ae327...359e` (the device-verified QA test APK was 3,138,472 bytes / `594f567e...03e8b`; the release-hygiene genericisation of test-only fixture paths and ids accounts for the difference); signed release APK 32,773,850 bytes and identical in both builds; `SHA256SUMS.txt` 427/427 OK; documentation link/fence check passed; shell/Node syntax checks passed; hygiene scans passed. |
-| v1.0, v1.1, v1.2, v1.3 and v1.4 records | see sections 5.1, 5.2, 5.3, 5.4 and 5.5 | **Passed** for v1.4, v1.3, v1.2, v1.1 and v1.0; artifacts and history preserved. |
+| Shared host toolkit | `cd hosts/shared && node --test` | **Passed:** 124 tests, 124 pass, 0 fail (Node.js 22.22.2), including the v1.5.1 `autocomplete` capability and `session.autocomplete` validation (`protocol.test.js`, `server.test.js`, `contract.test.js`), the kept v1.5 download endpoint/path/headers/errors and custom/multi-select answer validation, and the unchanged sandbox/agent-update/server contracts. |
+| DSH host suite | `cd hosts/dsh && node --test` | **Passed:** 146 tests, 146 pass, 0 fail with fixture DSH services; no live DSH or model. Includes the v1.5.1 skill autocomplete (catalog query/ranking/insertion/gating) and re-entry work details (`reentry-workdetails.test.js`: in-flight rows and attempt registrations carried across `sessions.open`, settlement/closed-turn exclusions, first-open mid-stream and live-only pruning), plus the kept v1.5 file download, custom answers, new-chat default, launch banner, settled/activeRun, Agent Teams transcript and v1.4 installer/diagnostic/activation-guard tests. |
+| Pi host suite | `cd hosts/pi && node --test` | **Passed:** 89 tests, 89 pass, 0 fail with a stub Pi process; no live Pi or model. Includes the v1.5.1 `get_commands` autocomplete (harness order, `[p]`/`[u]` source tags, `/skill:<name> ` insertion, cold probe cache, live-child path, capability-off, unknown session) and the mid-stream reopen work-details regression, plus the kept v1.5 new-chat defaults, file download, custom-answers false and desktop page contract. |
+| Host conformance suite | `node --test tests/conformance/*.test.mjs` | **Passed:** 24 tests, 24 pass, 0 fail; real DSH and Pi hosts over HTTP/WebSocket against fake harnesses, including the v1.5.1 autocomplete capability/command and re-entry streaming checks. |
+| All discovered tests | `node --test` (repository root) | **Passed:** 383 tests, 383 pass, 0 fail (shared 124 + DSH 146 + Pi 89 + conformance 24). |
+| Android JVM unit tests | `source scripts/env.sh && ./gradlew :app:testDebugUnitTest` (fresh-copy clean release-tree build) | **Passed:** 751 tests in 64 test classes, 0 failures, 0 errors, 0 skipped. |
+| Android lint | `source scripts/env.sh && ./gradlew :app:lintDebug` | **Passed:** 28 issues: 0 errors, 26 warnings, 2 hints. The 26 warnings are the pre-existing baseline categories: `NewerVersionAvailable` (8), `GradleDependency` (8), `UseKtx` (5), `ApplySharedPref` (2 in `PinVault.kt`), `AndroidGradlePluginVersion` (2) and `ObsoleteSdkInt` (1); no v1.5.1-touched file adds an error or a new warning. |
+| Android debug and test APK builds | `source scripts/env.sh && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` | **Passed:** BUILD SUCCESSFUL; `app-debug.apk` is 41,725,157 bytes, SHA-256 `11d82a254e3d7f6449abebed76b162d3ab507eb0eefceb452940cadee740547a`, identical in the device build and the clean release-tree build; `app-debug-androidTest.apk` is 3,220,900 bytes, SHA-256 `cd5a198a5579bd15db5054c835eb0521321461956558e3fa0c85a739cb64de5d` in the device-verified QA build, and 3,220,896 bytes, SHA-256 `94d59ffd20c5f9a87b431df76e97875b616e58640ec2f105ff8fbc731171cc77`, in the clean release tree after the release hygiene genericisation of one test fixture path (no product or assertion change; the device-verified instrumented suite used the QA build); package `dev.agentlan.mobile`, label AgentLAN, versionName 1.5.1, versionCode 8, minSdk 29, targetSdk 37, compileSdk 37. |
+| Instrumented Compose UI tests on the ASUS Android 15 testing phone | `adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner` | **Passed:** `OK (274 tests)`, 0 failures, Time 238.899s, exit 0; 29 test classes (counts in section 3.4), including the v1.5.1 `AutocompleteUiTest` (11), `ComposerUiTest` (6, with the short-window expansion floor) and the extended `MarkdownViewTest` (9), plus the kept v1.5 `UserMessageNavigationUiTest` (10), `UserBubbleLayoutUiTest` (2), `MessageChromeUiTest` (7), `ChatDownloadUiTest` (5), `MediaStoreDownloadsTest` (1), `QuestionCustomAnswersUiTest` (8), `AgentTeamTranscriptUiTest` (2), `ChatListScreenNotificationTest` (2), `ChatContentTest` (27), `ConnectContentTest` (18), `SettingsContentTest` (28), `ChatListContentTest` (17), `ChatActionSymbolSizeTest` (6), `AlertNotificationsTest` (3) and the v1.4/v1.3 classes. The earlier run on the superseded debug build had one `ComposerUiTest` failure (`expandedComposerAtLargeTextUsesAvailableHeightAndKeepsSendAndTypingUsable`); the expansion floor and the IME-sensitive test were fixed and the whole suite re-ran green on the final build. Gradle's `connectedDebugAndroidTest` exit-code caveat for a wireless serial containing `:` is described in section 3.4. |
+| v1.5.1 device verification summary | ASUS Android 15 (API 35) testing phone; final debug APK (versionName 1.5.1, versionCode 8); fixture hosts plus read-only live DSH/Pi hosts reloaded for v1.5.1; full device record in the gitignored `.local/` evidence | **Passed, with the limitations in 5.10:** DSH `/` autocomplete (skills `code-review`/`brainstorm`, `co` filter, tap inserts `/code-review `), Pi `/` autocomplete (`fix-tests`, `deploy`, `skill:pdf-tools`; `pdf` filter; inserts `/skill:pdf-tools `), per-line code numbering (wrapped rows, blank line, double digits), empty composer with no placeholder, `Expand`/`Collapse` at Large with Gboard (448 px to 664 px, 1.48x) and the short-window floor (448 px stays 448 px, no shrink), re-entry work details (in-flight row kept, later chunks update it, settle, durable reopen), Working state, notifications, scroll/`Jump to latest`, Settings permission rows, protocol checks on isolated current-code fixtures, v1.5 regressions and the kept v1.4-v1.1 regressions; version 1.5.1/8. Screenshots: [verification/README.md](verification/README.md). |
+| Theme (v1.5.1: no token changes) | `ThemeTest` (16), `ThemeContentColorTest` (2) unchanged; no new tokens | **Passed:** v1.5.1 adds no colour tokens and changes no existing role; the autocomplete menu, `Expand`/`Collapse` and per-line code rows reuse `surface`, `outlineVariant`, `onSurface`, `onSurfaceVariant`, `primary`, `muted` and the code palette recorded in [theme.md](theme.md) sections 2 and 7-10 (mappings in section 11); the v1.5 measured values remain the token record in section 5.9 and [verification/README.md](verification/README.md). |
+| Monochrome launcher icon (v1.5.1: retained unchanged) | adaptive icon XML, density layers and monochrome PNG inspection; release APK layer check; v1.0 device icon checks retained | **Passed:** icon assets untouched in v1.5.1 (identical to the v1.5 tree); adaptive icon XML carries `background`, `foreground` and `<monochrome>` layers; 15 PNG layers in 5 densities; every non-transparent pixel of all 5 monochrome PNGs is gray (0 non-gray of 47,873 px); the v1.5.1 release APK's 15/15 launcher layers render identically to the monochrome/dark assets and 0 release PNGs byte-match archived previous artwork. The v1.0 device checks remain the icon verification. |
+| Signed v1.5.1 release APK | `./gradlew :app:assembleRelease` with the four `AGENTLAN_RELEASE_*` variables from the private key area; independent clean builds; `apksigner verify --verbose --print-certs`; `zipalign -c -v 4`; `aapt2 dump badging`; launcher-layer check | **Passed:** `AgentLAN-v1.5.1.apk` 32,839,382 bytes, SHA-256 `e7e794553877090e7badb6ebd63e14b91b7fc4e37e8a325abaaadc4e92b52d0f`, byte-identical across independent clean builds; APK Signature Scheme v2 verified with signer `CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX` and certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63` (same key as v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0); `zipalign` passed; versionCode 8, versionName 1.5.1, minSdk 29, targetSdk 37, not debuggable; release launcher layers render identically to the monochrome/dark assets. |
+| Clean release tree (fresh copies of the publication allowlist) | `node --test` in the release tree; `source scripts/env.sh && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease` from a fresh copy; independent `:app:assembleRelease` from another fresh copy | **Passed:** 438 files; Node 383/383 (re-run on the exact final tree); Gradle BUILD SUCCESSFUL (2m, 132 tasks, 751 JVM tests in 64 classes, 0 failures, lint 0 errors, 26 warnings, 2 hints); debug APK 41,725,157 bytes SHA-256 `11d82a25...0547a`, identical to the device build; androidTest APK 3,220,896 bytes SHA-256 `94d59ffd...cc77` (the device-verified QA test APK was 3,220,900 bytes / `cd5a198a...de5d`; the release-hygiene genericisation of one test fixture path accounts for the difference, no product or assertion change); signed release APK 32,839,382 bytes and identical in both builds (the independent `:app:assembleRelease` from another fresh copy took 26s / 48 tasks and produced the same SHA-256 `e7e79455...52d0f`); `SHA256SUMS.txt` 438/438 OK; documentation link/fence check passed (22 Markdown files, 363 local links); shell/Node syntax checks passed (9 bash, 100 Node files); hygiene scans passed. |
+| v1.0, v1.1, v1.2, v1.3, v1.4 and v1.5 records | see sections 5.1, 5.2, 5.3, 5.4, 5.5 and 5.9 | **Passed** for v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0; artifacts and history preserved. |
 
 ### 5.1 v1.4 device verification and limitations
 
@@ -1506,13 +1548,135 @@ Limitations recorded for v1.5:
   and desktop pages keep their existing styling. The launcher icon keeps its
   documented `#57c896` / `#0b1a14` colours.
 
+### 5.10 v1.5.1 device verification and limitations
+
+- **Device and build.** ASUS `ASUS_AI2302` Android 15 (API 35) testing phone,
+  1080 x 2400 at 440 dpi; the serial is not recorded. The final v1.5.1 debug
+  APK is `11d82a254e3d7f6449abebed76b162d3ab507eb0eefceb452940cadee740547a`
+  (41,725,157 bytes); the installed `base.apk` pulled back from the phone had
+  the identical SHA-256. `versionName` 1.5.1, `versionCode` 8, minSdk 29,
+  targetSdk 37, compileSdk 37. The device-verified instrumented test APK is
+  3,220,900 bytes, SHA-256
+  `cd5a198a5579bd15db5054c835eb0521321461956558e3fa0c85a739cb64de5d`; the
+  clean release-tree rebuild after the release-hygiene genericisation of one
+  test fixture path is 3,220,896 bytes, SHA-256
+  `94d59ffd20c5f9a87b431df76e97875b616e58640ec2f105ff8fbc731171cc77`, and was
+  not run on a device (no product or assertion change). The daily Android 17
+  phone was unavailable to QA;
+  the v1.5 Android 17 local-network path was verified by the user on it and is
+  unchanged in v1.5.1, so it was not re-verified on a device. No local or
+  cloud model was loaded by the v1.5.1 suites. Autocomplete, re-entry, code
+  numbering, composer, Working state, notification and scroll checks used
+  isolated protocol-faithful fixture hosts (QA DSH port 3999 and QA Pi port
+  7692); both live hosts were reloaded for v1.5.1 and verified read-only
+  (`/info`, WS `hello`, `session.autocomplete`; no prompt or model).
+- **Suites on the final source.** Clean build
+  `./gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest`
+  (86 tasks); 751 JVM tests in 64 classes, 0 failures/errors/skipped; lint 0
+  errors, 26 warnings, 2 hints (28 issues); Node 383/383 (shared 124, DSH 146,
+  Pi 89, conformance 24); full instrumentation on the ASUS
+  `OK (274 tests)`, Time 238.899 s, 29 classes, exit 0. The debug APK is
+  byte-identical to the device-verified `11d82a25...0547a`. The first full
+  run, on the superseded debug build `45d5cc2e...6789a`, failed one test,
+  `ComposerUiTest.expandedComposerAtLargeTextUsesAvailableHeightAndKeepsSendAndTypingUsable`,
+  and the product's expanded cap could shrink the input in a short window; the
+  expansion floor and the IME-sensitive test were fixed, the APKs rebuilt
+  (`11d82a25...0547a`) and the full suite re-ran green. The superseded hash
+  must not be released.
+- **Skills and commands autocomplete.** DSH: `/` opened the skill menu with
+  `code-review` (`Review the changes since a fixed point.`) and `brainstorm`
+  (`Expand and refine ideas.`); typing `co` filtered to `code-review`; tapping
+  inserted `/code-review ` and closed the menu; `/zzz` showed `No matching
+  skills or commands`. Pi: `/` showed `fix-tests` (`[p] Fix failing tests`),
+  `deploy` (`[u] Deploy the app`) and `skill:pdf-tools` (`[u] Extract text
+  from PDFs`) in host order; `/pdf` filtered to `skill:pdf-tools`; tapping
+  inserted `/skill:pdf-tools `. Isolated current-code fixture hosts passed the
+  protocol checks: `hello.autocomplete=true` (23 keys), DSH user-invocable
+  skills with `/name ` insertText, prefix-first ordered-subsequence ranking,
+  whitespace no-candidates, a 257-character query -> `bad-request`, unknown
+  session `not-found`, session untouched; Pi order/source tags/
+  `/skill:pdf-tools ` insertion/filters/limits. Capability-off, offline and
+  error states are covered by `AutocompleteUiTest` (11) and
+  `ChatControllerTest` (71).
+- **Code-block line numbering.** On the wrapped four-line shell screenshot
+  case at Small text the four gutter numbers were at 907/995/1083/1171 px,
+  each equal to its logical line's top across 8 visual rows; continuation rows
+  carried no number; the blank logical line occupied its full row
+  (1552..1596); the 12-line block's numbers (1-12) started aligned. `Copy
+  code` content equalled the raw block source. The wrapped-case capture
+  contains a local path in its fixture and is not published; the visible
+  wrapped-continuation, blank-line and 12-line evidence is in
+  `composer-empty.png` and the `autocomplete-dsh-*.png` captures. Emulator
+  `MarkdownViewTest` (9) and JVM `CodeHighlighterTest` (15) cover the layout
+  and per-line highlighting.
+- **Composer placeholder and expansion.** Empty composer: no `Message`
+  placeholder in write mode or edit mode (the edit banner still reads
+  `Editing message`). Normal composer at Large text with Gboard open:
+  collapsed EditText `[171,975][909,1423]` (448 px) -> expanded
+  `[171,759][909,1423]` (664 px, 1.48x), `Collapse` shown, Add
+  `[73,1059][137,1123]` and Send `[943,1059][1007,1123]` visible, IME open;
+  Collapse returned to 448 px. Short-window floor (`wm size 1080x1150`,
+  418 dp tall, Large text, keyboard hidden, 8-line draft): collapsed
+  `[171,608][909,1056]` (448 px) -> expanded `[171,608][909,1056]` (448 px)
+  - no shrink (the superseded build shrank 448 -> 253 px), `Collapse` shown,
+  Add `[73,800][137,864]` and Send `[943,800][1007,864]` visible inside the
+  window; Collapse returned to compact and `wm size reset` restored
+  1080 x 2400. `ComposerUiTest` (6) and `ComposerHeightCapTest` (2) cover
+  the state and the cap/floor.
+- **Work details on chat re-entry.** On the final APK with the fixture host:
+  a live streaming Think row and answer were shown; leaving the chat and
+  sending `stream-more` while away then re-entering showed the carried Think
+  row `Considering the re-entry retest: and more work for away` and the
+  streaming answer `... plus more answer away` immediately (not after the
+  commit); settling showed `Completed in 1 second`; the durable reopen and
+  expand showed `... settled reasoning.`. The isolated DSH and Pi protocol
+  runs repeat the mid-stream reopen ordering, and the new re-entry tests
+  (6 DSH and 1 Pi) cover the carry, exclusion and pruning rules.
+- **Kept v1.5 regressions and state.** `Working` was live after a turn start
+  and cleared within 2.6 s after `turn/end` even with a stale fixture summary;
+  approval, question and run-finished notifications posted, viewing
+  `Fix login bug` dismissed only its notifications while `Release checklist`
+  stayed, both resolved and no AgentLAN alerts were left; scroll and
+  `Jump to latest` worked; Settings showed `Notifications are allowed.`,
+  `No local-network permission is needed on this Android version.` and
+  `Nearby devices permission is allowed.` persisted through the APK update
+  over the v1.5 test build. The device was left with heads-up notifications
+  at one, text size Small (default), notifications and nearby permissions
+  granted, the QA fixture hosts stopped and their ports closed, and the QA DSH
+  connection selected (fixture closed; the saved live entry was never
+  connected to by QA).
+- **Limitations recorded for v1.5.1.** QA ran on the ASUS Android 15 phone
+  only; no Android 17 device was available and the unchanged v1.5 Android 17
+  permission path was not re-run. Autocomplete, re-entry, numbering and
+  composer checks were fixture-driven (isolated DSH/Pi hosts); the live DSH
+  and Pi hosts were reloaded and checked read-only with no prompt. The
+  autocomplete scope is limited to skills and commands a sent prompt can run
+  (no DSH host commands, Pi built-in TUI commands, tool names or `@`
+  references) with the host's order kept. A DSH helper that starts or reloads
+  after a stream began cannot recover that attempt's pre-start text. The
+  short-window floor keeps the expanded input at the compact five-row height
+  (no shrink). v1.5 limits are kept: isolated-DSH new-chat stall, floating
+  arrows overlaying content, host-wide local downloads, half-viewport
+  Jump-to-latest estimate, keyboard lift with Gboard only, wide Markdown
+  tables at Large, no new performance profiling, no physical-target camera QR
+  check, light Muted/outline token exceptions. The device-verified artifact
+  is the debug build; the signed release APK is built from the same source and
+  verified by signature, `zipalign`, badging, launcher-layer and checksum
+  checks, and was not installed on the phone.
+
 ## 6. Device and live verification rules
 
 - **Fake hosts first.** Deterministic device checks use fake DSH and Pi hosts
   (the conformance fixtures and test-support helpers) for discovery, manual
   pairing, QR pairing, chat list, search, workspace picker and browse, composer,
   uploads, message actions, text selection, approvals and questions,
-  notifications and deep links, offline transcripts and drafts. For v1.4 the
+  notifications and deep links, offline transcripts and drafts. For v1.5.1 the
+  isolated fixture hosts also drive the composer `/` autocomplete (DSH and Pi
+  catalogs, filters, insertion, no-match and capability-off), code-block line
+  numbering, the empty composer and the extension/floor behaviour and the
+  re-entry streaming flow (`/stream-begin`, `/stream-more` and `/stream-settle`
+  controls); the live DSH and Pi hosts are reloaded for the release by the
+  host-reload work and then checked read-only only (no prompts). For v1.4 the
   protocol-faithful fake-seam hosts also drive the whole-app text-size presets
   (live preview, apply, persistence, Large settings/Markdown/code/table/dialog
   layouts and scaled chat action glyphs), the positional scroll states (tall
@@ -1538,10 +1702,10 @@ Limitations recorded for v1.5:
   modes/timings, symbol-only action visibility, per-model thinking filtering
   and fallback, and the exact light/dark palette. Fixture-host results are
   recorded as fixture-driven; they do not claim a real harness or model.
-- **Daily phone limitation.** The daily phone was unavailable for v1.4, v1.3,
-  v1.2 and v1.1; all device checks ran on the ASUS Android 15 testing phone.
-  Record this limitation in verification notes and do not claim daily-phone
-  coverage.
+- **Daily phone limitation.** The daily phone was unavailable for v1.5.1,
+  v1.5, v1.4, v1.3, v1.2 and v1.1; all device checks ran on the ASUS Android
+  15 testing phone. Record this limitation in verification notes and do not
+  claim daily-phone coverage.
 - **DSH launch and router-state checks.** Never edit, validate against or
   reload the user's live DSH profile, DSH/Pi hosts or local model router as
   part of a verification run. Use an isolated copy of the profile for
@@ -1638,30 +1802,41 @@ Limitations recorded for v1.5:
   `docs/verification/`, with private LAN addresses, ports and the real host
   labels of saved/discovered entries painted out with the surrounding
   background colour, and no PINs, cookies, tokens, serials or real transcripts.
-  The v1.5 connection names shown are fixture test-host names (`AgentLAN QA
-  DSH` and `AgentLAN QA DSH NoDL`); chat content, file names and question
-  sheets are synthetic fixture data; the host path in the download
-  confirmation and in the unsupported-host and offline dialogs was painted out
-  with the dialog background (`#1A1A1D`); the icon screenshots are carried over
-  from the v1.0 check. The final v1.5 public set has no system heads-up
-  banner.
+  The v1.5.1 connection names shown are fixture test-host names (`AgentLAN QA
+  DSH` and `AgentLAN QA Pi`); chat content, code fixtures and re-entry text
+  are synthetic fixture data; the icon screenshots are carried over from the
+  v1.0 check. The final v1.5.1 public set has no system heads-up banner. The
+  QA connect capture (saved LAN endpoint), the download-confirm capture (local
+  host path) and the wrapped-code screenshot case (local path in the fixture)
+  are not published; their checks are recorded in section 5.10 and the kept
+  v1.5 record.
 - **v1.5 release hygiene edits:** test fixtures' example host paths were
   genericised from a developer home path to `/home/user/...`; the saved Agent
   Teams fixture's sample team id was genericised to `sample-team`; and
   comments that referenced internal task ids were neutralised. No production
   code, protocol, assertion or test semantics changed; the debug and release
-  app APKs are unchanged, Node 355/355 and JVM 738 tests pass on the final
+  app APKs were unchanged, Node 355/355 and JVM 738 tests passed on the final
   tree, and the instrumented suite was device-verified with the preceding
-  androidTest APK (the clean-tree test APK differs only in those fixture
-  strings).
+  androidTest APK.
+- **v1.5.1 release hygiene edit:** the wrapped shell fixture in
+  `app/src/androidTest/kotlin/dev/agentlan/mobile/ui/chat/MarkdownViewTest.kt`
+  was genericised from a developer home path to `/home/user/...`. No
+  production code, protocol, assertion or other test semantics changed; the
+  debug and release app APKs are unchanged (`11d82a25...0547a` and
+  `e7e79455...52d0f`), Node 383/383 and JVM 751 tests pass on the final tree,
+  and the clean-tree androidTest APK differs from the device-verified QA test
+  APK only in that fixture string (3,220,896 bytes / `94d59ffd...cc77` versus
+  3,220,900 bytes / `cd5a198a...de5d`; section 5.10); the instrumented suite
+  was not re-run on a device after that test-only edit.
 - Release preparation artifacts (the staged release tree, its
   `SHA256SUMS.txt`/file list, clean-build logs, the built
-  `AgentLAN-v1.5.apk`/`.sha256`, the v1.4, v1.3, v1.2, v1.1 and v1.0
+  `AgentLAN-v1.5.1.apk`/`.sha256`, the v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0
   artifacts/records and the private signing key/credentials) live under
   `.local/` and are never copied into the release tree. The v1.0
   `AgentLAN-v1.0.apk`, `AgentLAN-v1.1.apk`, `AgentLAN-v1.2.apk`,
-  `AgentLAN-v1.3.apk` and `AgentLAN-v1.4.apk`, their checksums and their
-  manifests are kept unchanged; the v1.5 release reuses the same signing key.
+  `AgentLAN-v1.3.apk`, `AgentLAN-v1.4.apk` and `AgentLAN-v1.5.apk`, their
+  checksums and their manifests are kept unchanged; the v1.5.1 release reuses
+  the same signing key.
 - Do not commit `node_modules`, test dumps, captured WebSocket frames with
   real conversation content, screenshots containing a pairing QR or PIN, or
   device logs containing private addresses.

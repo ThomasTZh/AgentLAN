@@ -40,12 +40,14 @@ object Protocol {
         "modelPicker", "thinkingPicker", "images", "files", "editMessage",
         "retryMessage", "stop", "interactions", "alerts", "deliveryTicks", "liveFollow",
         "sandboxPolicy", "agentUpdates", "fileDownload", "questionCustomAnswers",
+        "autocomplete",
     )
 
     val COMMANDS: List<String> = listOf(
         "sessions.list", "sessions.search", "sessions.create", "sessions.open",
         "sessions.rename", "sessions.delete", "sessions.archive", "sessions.pin",
         "session.prompt", "session.stop", "session.setModel", "session.setThinking",
+        "session.autocomplete",
         "workspace.list", "workspace.browse", "interactions.answer", "alerts.watch",
     )
 

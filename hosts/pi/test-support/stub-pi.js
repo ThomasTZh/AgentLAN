@@ -42,6 +42,8 @@ const STEP_MS = Number.isInteger(Number(process.env.STUB_PI_STEP_MS)) && process
 const HOLD_MS = Number.isInteger(Number(process.env.STUB_PI_HOLD_MS)) && process.env.STUB_PI_HOLD_MS !== undefined
   ? Number(process.env.STUB_PI_HOLD_MS)
   : 30_000;
+const COMMANDS = readJsonEnv('STUB_PI_COMMANDS', []);
+const COMMANDS_ERROR = typeof process.env.STUB_PI_COMMANDS_ERROR === 'string' ? process.env.STUB_PI_COMMANDS_ERROR : '';
 
 function log(record) {
   if (!LOG_PATH) return;
@@ -685,6 +687,14 @@ async function handleCommand(command) {
     case 'get_messages':
       log({ event: 'command', command: 'get_messages', id: command.id });
       respond(command.id, 'get_messages', { messages: [] });
+      return;
+    case 'get_commands':
+      log({ event: 'command', command: 'get_commands', id: command.id, sessionId: state.sessionId, probe: state.probe });
+      if (COMMANDS_ERROR) {
+        respondError(command.id, 'get_commands', COMMANDS_ERROR);
+        return;
+      }
+      respond(command.id, 'get_commands', { commands: COMMANDS });
       return;
     case 'prompt':
       void handlePrompt(command).catch((error) => {

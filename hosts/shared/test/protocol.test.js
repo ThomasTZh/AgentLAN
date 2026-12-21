@@ -74,6 +74,7 @@ test('every command has a handler method and capability mapping', () => {
     'session.stop',
     'session.setModel',
     'session.setThinking',
+    'session.autocomplete',
     'workspace.list',
     'workspace.browse',
     'interactions.answer',
@@ -83,9 +84,9 @@ test('every command has a handler method and capability mapping', () => {
     assert.equal(typeof COMMAND_METHODS[command], 'string', `method for ${command}`);
     assert.ok(command in COMMAND_CAPABILITIES, `capability mapping for ${command}`);
   }
-  assert.equal(COMMAND_NAMES.length, 16);
-  assert.equal(Object.keys(COMMAND_METHODS).length, 16);
-  assert.equal(Object.keys(COMMAND_CAPABILITIES).length, 16);
+  assert.equal(COMMAND_NAMES.length, 17);
+  assert.equal(Object.keys(COMMAND_METHODS).length, 17);
+  assert.equal(Object.keys(COMMAND_CAPABILITIES).length, 17);
 });
 
 test('capabilities normalize to the complete known set', () => {
@@ -95,14 +96,16 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.archive, false);
   assert.equal(caps.rename, false);
   // The v1.3 additive sandbox-policy/agent-update flags, the v1.5 download
-  // flag and the v1.5 custom-question-answer flag are part of the set.
+  // flag and custom-question-answer flag and the v1.5.1 autocomplete flag are
+  // part of the set.
   assert.equal(caps.sandboxPolicy, false);
   assert.equal(caps.agentUpdates, false);
   assert.equal(caps.fileDownload, false);
   assert.equal(caps.questionCustomAnswers, false);
+  assert.equal(caps.autocomplete, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
-  assert.equal(CAPABILITY_KEYS.length, 22);
+  assert.equal(CAPABILITY_KEYS.length, 23);
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -122,6 +125,7 @@ test('HostError enforces the frozen error code list and serializes', () => {
   assert.equal(notSupportedError('agentUpdates').message, 'Not supported yet: agent updates.');
   assert.equal(notSupportedError('fileDownload').message, 'Not supported yet: downloading host files.');
   assert.equal(notSupportedError('questionCustomAnswers').message, 'Not supported yet: custom question answers.');
+  assert.equal(notSupportedError('autocomplete').message, 'Not supported yet: skill and tool autocomplete.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {
@@ -136,6 +140,7 @@ test('capability gates reject disabled commands before parameter validation', ()
     ['session.stop', { sessionId: 's1' }],
     ['session.setModel', { sessionId: 's1', model: 'm' }],
     ['session.setThinking', { sessionId: 's1', thinking: 'high' }],
+    ['session.autocomplete', { sessionId: 's1' }],
     ['workspace.browse', {}],
     ['interactions.answer', { sessionId: 's1', interactionId: 'i1', answer: { optionId: 'yes' } }],
     ['alerts.watch', {}],
@@ -221,6 +226,33 @@ test('session id commands validate their required fields', () => {
   expectError(() => validateCommandParams('sessions.pin', { sessionId: 's1' }, ALL_CAPS), 'bad-request');
   expectError(() => validateCommandParams('session.setModel', { sessionId: 's1' }, ALL_CAPS), 'bad-request');
   expectError(() => validateCommandParams('session.setThinking', { sessionId: 's1', thinking: '' }, ALL_CAPS), 'bad-request');
+});
+
+test('session.autocomplete validates the session and optional non-whitespace-trimmed query', () => {
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1' }, ALL_CAPS), { sessionId: 's1' });
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1', query: '' }, ALL_CAPS), {
+    sessionId: 's1',
+    query: '',
+  });
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1', query: 'code' }, ALL_CAPS), {
+    sessionId: 's1',
+    query: 'code',
+  });
+  // The query is raw text after the trigger: it is not trimmed or rewritten.
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1', query: 'sk ' }, ALL_CAPS), {
+    sessionId: 's1',
+    query: 'sk ',
+  });
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1', query: null, extra: 1 }, ALL_CAPS), {
+    sessionId: 's1',
+  });
+  expectError(() => validateCommandParams('session.autocomplete', {}, ALL_CAPS), 'bad-request');
+  expectError(() => validateCommandParams('session.autocomplete', { sessionId: 7 }, ALL_CAPS), 'bad-request');
+  expectError(() => validateCommandParams('session.autocomplete', { sessionId: 's1', query: 5 }, ALL_CAPS), 'bad-request');
+  expectError(
+    () => validateCommandParams('session.autocomplete', { sessionId: 's1', query: 'q'.repeat(257) }, ALL_CAPS),
+    'bad-request',
+  );
 });
 
 test('session.prompt validates text, attachments, edit and retry rules', () => {

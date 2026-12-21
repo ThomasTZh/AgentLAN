@@ -30,6 +30,7 @@ export const DEFAULT_TEST_CAPABILITIES = Object.freeze({
   deliveryTicks: false,
   liveFollow: true,
   fileDownload: true,
+  autocomplete: true,
 });
 
 /**
@@ -147,6 +148,22 @@ export function createFakeAdapter(overrides = {}) {
       if (!session) throw new HostError('not-found', 'Chat not found.');
       session.thinking = params.thinking;
       return { session: { ...session } };
+    },
+    sessionAutocomplete(params) {
+      record('sessionAutocomplete', params);
+      const session = sessions.get(params.sessionId);
+      if (!session) throw new HostError('not-found', 'Chat not found.');
+      const candidates = [
+        { kind: 'skill', name: 'code-review', description: 'Review changes.', insertText: '/code-review ' },
+        { kind: 'skill', name: 'brainstorm', description: 'Explore ideas.', insertText: '/brainstorm ' },
+      ];
+      const query = typeof params.query === 'string' ? params.query.toLowerCase() : '';
+      const matched = query.length === 0
+        ? candidates
+        : /\s/u.test(query)
+          ? []
+          : candidates.filter((candidate) => candidate.name.includes(query));
+      return { sessionId: session.id, trigger: '/', candidates: matched };
     },
     workspaceList() {
       record('workspaceList', {});

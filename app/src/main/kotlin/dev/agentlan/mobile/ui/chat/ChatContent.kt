@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -92,25 +94,36 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
+import dev.agentlan.mobile.proto.AutocompleteCandidate
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
@@ -119,6 +132,7 @@ import dev.agentlan.mobile.ui.theme.LocalAgentLanTextScale
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
 import dev.agentlan.mobile.ui.theme.agentLanDeliveryTickColors
 import dev.agentlan.mobile.ui.theme.agentLanUserNavColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Callbacks for every chat-screen interaction; the container wires them to [ChatController]. */
@@ -132,6 +146,16 @@ data class ChatActions(
     val onEdit: (TranscriptItem) -> Unit = {},
     val onRetry: (TranscriptItem) -> Unit = {},
     val onComposerTextChange: (String) -> Unit = {},
+    /**
+     * Fetches `/` autocomplete candidates for [query] (the raw text after `/`
+     * up to the caret). The composer calls this only while the host advertises
+     * `capabilities.autocomplete`, the chat is online and writable, and the
+     * caret is in the first `/` token; hosts without the capability never see
+     * `session.autocomplete`.
+     */
+    val onAutocompleteRequest: suspend (String) -> AutocompleteFetchResult = {
+        AutocompleteFetchResult()
+    },
     val onSend: () -> Unit = {},
     val onStop: () -> Unit = {},
     val onPickImage: () -> Unit = {},
@@ -1930,11 +1954,140 @@ private fun MessageActionButton(
     }
 }
 
+private const val ExpandedComposerHeightFraction = 0.75f
+
+/**
+ * Upper height for the expanded composer input. Expansion uses at most 75% of
+ * the vertical space still available for the input Surface so Send/Add and the
+ * transcript stay usable, but it never drops below the compact five-row height:
+ * in a short window (for example with the IME open in a bounded or landscape
+ * window) the 75% cap alone would make Expand *shrink* the input. If available
+ * space is genuinely shorter than the compact height, the floor still keeps
+ * the expanded input at least as tall as the compact input instead of shrinking.
+ */
+internal fun expandedComposerInputCap(availableHeight: Dp, compactHeight: Dp): Dp =
+    maxOf(availableHeight * ExpandedComposerHeightFraction, compactHeight)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
     val extra = LocalAgentLanExtraColors.current
     val composerGlyph = ChatActionSizing.scaled(ChatActionSizing.ComposerGlyph, LocalAgentLanTextScale.current)
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val inputTextStyle = MaterialTheme.typography.bodyMedium
+    val compactRowLimit = 5
+    var inputWidthPx by remember { mutableIntStateOf(0) }
+    // The measured compact (five-row-capped) TextField height, used as the floor
+    // for the expanded cap so tapping Expand can never make the input shorter.
+    var compactInputHeightPx by remember { mutableIntStateOf(0) }
+    // The composer keeps a local TextFieldValue so the caret position drives
+    // the `/` autocomplete trigger and candidate insertion. The controller
+    // still stores only the draft text; external text changes (send, edit,
+    // draft load) reset the caret to the end of the new text.
+    var inputValue by remember(state.sessionId) {
+        mutableStateOf(
+            TextFieldValue(
+                text = state.composer.text,
+                selection = TextRange(state.composer.text.length),
+            ),
+        )
+    }
+    LaunchedEffect(state.composer.text) {
+        if (inputValue.text != state.composer.text) {
+            inputValue = TextFieldValue(
+                text = state.composer.text,
+                selection = TextRange(state.composer.text.length),
+            )
+        }
+    }
+    // Material3 TextField reserves 16dp of horizontal content padding on each
+    // side when it has no label or leading/trailing icons.
+    val inputHorizontalContentPaddingPx = with(density) { 32.dp.roundToPx() }
+    var expanded by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var dismissedQuery by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    var autocompletePanel by remember(state.sessionId) {
+        mutableStateOf<AutocompletePanel>(AutocompletePanel.Hidden)
+    }
+    var selectedCandidate by remember(state.sessionId) { mutableIntStateOf(0) }
+    val activeAutocomplete = ComposerAutocomplete.activeQuery(inputValue.text, inputValue.selection)
+    val activeQuery = activeAutocomplete?.query
+    LaunchedEffect(activeQuery) {
+        if (dismissedQuery != null && dismissedQuery != activeQuery) dismissedQuery = null
+    }
+    val autocompleteVisible = state.capabilities.autocomplete &&
+        state.canWrite &&
+        activeQuery != null &&
+        dismissedQuery != activeQuery
+    val currentOnAutocompleteRequest by rememberUpdatedState(actions.onAutocompleteRequest)
+    val latestAutocompleteQuery by rememberUpdatedState(activeQuery)
+    val requestQuery = if (autocompleteVisible) activeQuery else null
+    LaunchedEffect(requestQuery) {
+        val query = requestQuery
+        if (query == null) {
+            autocompletePanel = AutocompletePanel.Hidden
+            return@LaunchedEffect
+        }
+        autocompletePanel = AutocompletePanel.Loading
+        val result = try {
+            currentOnAutocompleteRequest(query)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AutocompleteFetchResult(error = "Autocomplete unavailable")
+        }
+        if (latestAutocompleteQuery == query) {
+            autocompletePanel = if (result.error != null) {
+                AutocompletePanel.Unavailable
+            } else {
+                AutocompletePanel.Results(result.candidates)
+            }
+            selectedCandidate = 0
+        }
+    }
+    val autocompleteCandidates = (autocompletePanel as? AutocompletePanel.Results)?.candidates.orEmpty()
+
+    fun applyAutocompleteCandidate(candidate: AutocompleteCandidate) {
+        val edit = ComposerAutocomplete.insert(inputValue.text, inputValue.selection, candidate.insertText) ?: return
+        val newValue = TextFieldValue(text = edit.text, selection = edit.selection)
+        inputValue = newValue
+        actions.onComposerTextChange(edit.text)
+        // Keep the menu closed until the query changes even if a host candidate
+        // omitted its trailing space; a contract-following insertText ends the
+        // first token and closes the menu by itself.
+        dismissedQuery = ComposerAutocomplete.activeQuery(newValue.text, newValue.selection)?.query
+        selectedCandidate = 0
+    }
+
+    // Count visual rows in the same text style and text width the input uses.
+    // A long wrapped paragraph counts as more than five rows just like six
+    // explicit newline-separated lines, so either one can expand the input.
+    val inputRows = remember(inputValue.text, inputTextStyle, inputWidthPx, density, textMeasurer) {
+        val textWidthPx = inputWidthPx - inputHorizontalContentPaddingPx
+        if (inputValue.text.isEmpty() || textWidthPx <= 0) {
+            1
+        } else {
+            textMeasurer.measure(
+                text = inputValue.text,
+                style = inputTextStyle,
+                constraints = Constraints(maxWidth = textWidthPx),
+            ).lineCount
+        }
+    }
+    val inputRowsKnown = inputWidthPx > 0
+    val showExpander = inputRows > compactRowLimit
+    LaunchedEffect(showExpander, inputRowsKnown) {
+        // A draft that drops back to five rows or fewer returns to the compact
+        // cap automatically instead of staying stuck in expanded mode. Wait
+        // for the first width measurement first, so a restored expanded draft
+        // is not collapsed before its rows can be counted.
+        if (inputRowsKnown && !showExpander) expanded = false
+    }
+    LaunchedEffect(expanded, compactInputHeightPx) {
+        // A restored expanded draft has no measured compact floor yet; collapse
+        // it once so the compact height is measured before expanding again.
+        if (expanded && compactInputHeightPx <= 0) expanded = false
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2004,155 +2157,244 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                 }
             }
         }
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("composer"),
-        ) {
+        if (showExpander) {
             Row(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                // Center the 48dp action targets on the message input box. Equal
-                // vertical padding keeps the row center on the rounded composer's
-                // center, and the symmetric Add/Send/Stop glyphs center optically
-                // inside their targets (no extra bottom offset on Send/Stop).
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
             ) {
-                if (state.capabilities.images || state.capabilities.files) {
-                    var menuOpen by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(
-                            onClick = { menuOpen = true },
-                            enabled = state.canAttach,
-                            colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
-                            modifier = Modifier.testTag("attach-button"),
-                        ) {
-                            Icon(
-                                Icons.Filled.Add,
-                                contentDescription = "Add attachment",
-                                modifier = Modifier
-                                    .size(composerGlyph)
-                                    .testTag("attach-button-glyph"),
-                            )
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            val itemColors = MenuDefaults.itemColors(
-                                disabledTextColor = extra.disabledText,
-                                disabledLeadingIconColor = extra.disabledText,
-                                disabledTrailingIconColor = extra.disabledText,
-                            )
-                            if (state.capabilities.images) {
-                                DropdownMenuItem(
-                                    text = { Text("Photo from gallery") },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.onPickImage()
-                                    },
-                                    enabled = state.canAttach,
-                                    colors = itemColors,
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Take photo") },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.onTakePhoto()
-                                    },
-                                    enabled = state.canAttach,
-                                    colors = itemColors,
-                                )
-                            }
-                            if (state.capabilities.files) {
-                                DropdownMenuItem(
-                                    text = { Text("Choose file") },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.onPickFile()
-                                    },
-                                    enabled = state.canAttach,
-                                    colors = itemColors,
-                                )
-                            }
-                        }
-                    }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.testTag("composer-expand-toggle"),
+                ) {
+                    Text(if (expanded) "Collapse" else "Expand")
                 }
-                TextField(
-                    value = state.composer.text,
-                    onValueChange = actions.onComposerTextChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("composer-input"),
-                    enabled = !state.sessionDeleted,
-                    placeholder = {
-                        Text(if (state.composer.editing != null) "Edit message" else "Message")
-                    },
-                    maxLines = 5,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                        disabledTextColor = extra.disabledText,
-                        disabledLabelColor = extra.disabledText,
-                        disabledPlaceholderColor = extra.disabledText,
-                        disabledLeadingIconColor = extra.disabledText,
-                        disabledTrailingIconColor = extra.disabledText,
-                        disabledSupportingTextColor = extra.disabledText,
-                    ),
+            }
+        }
+        if (autocompleteVisible) {
+            AutocompleteMenu(
+                panel = autocompletePanel,
+                emptyMessage = if (activeQuery.isNullOrEmpty()) {
+                    "No skills or commands available"
+                } else {
+                    "No matching skills or commands"
+                },
+                selectedIndex = selectedCandidate,
+                onSelect = { candidate -> applyAutocompleteCandidate(candidate) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val expandedMaxInputHeight = if (maxHeight.value.isFinite() && compactInputHeightPx > 0) {
+                expandedComposerInputCap(
+                    availableHeight = maxHeight,
+                    compactHeight = with(density) { compactInputHeightPx.toDp() },
                 )
-                if (state.running && state.capabilities.stop) {
-                    // Symbol-only Stop: replaces Send exactly while a run is active
-                    // and the host advertises stop. While stopping it is disabled
-                    // and shows a 16dp Accent spinner with the same description.
-                    IconButton(
-                        onClick = actions.onStop,
-                        enabled = state.canStop,
-                        colors = IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            disabledContentColor = extra.disabledText,
-                        ),
-                        modifier = Modifier
-                            .testTag("stop-button")
-                            .semantics { contentDescription = "Stop response" },
-                    ) {
-                        if (state.stopping) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_stop),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(composerGlyph)
-                                    .testTag("stop-button-glyph"),
-                            )
+            } else {
+                null
+            }
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("composer"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    // Center the 48dp action targets on the message input box. Equal
+                    // vertical padding keeps the row center on the rounded composer's
+                    // center, and the symmetric Add/Send/Stop glyphs center optically
+                    // inside their targets (no extra bottom offset on Send/Stop).
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.capabilities.images || state.capabilities.files) {
+                        var menuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                enabled = state.canAttach,
+                                colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
+                                modifier = Modifier.testTag("attach-button"),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Add,
+                                    contentDescription = "Add attachment",
+                                    modifier = Modifier
+                                        .size(composerGlyph)
+                                        .testTag("attach-button-glyph"),
+                                )
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                val itemColors = MenuDefaults.itemColors(
+                                    disabledTextColor = extra.disabledText,
+                                    disabledLeadingIconColor = extra.disabledText,
+                                    disabledTrailingIconColor = extra.disabledText,
+                                )
+                                if (state.capabilities.images) {
+                                    DropdownMenuItem(
+                                        text = { Text("Photo from gallery") },
+                                        onClick = {
+                                            menuOpen = false
+                                            actions.onPickImage()
+                                        },
+                                        enabled = state.canAttach,
+                                        colors = itemColors,
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Take photo") },
+                                        onClick = {
+                                            menuOpen = false
+                                            actions.onTakePhoto()
+                                        },
+                                        enabled = state.canAttach,
+                                        colors = itemColors,
+                                    )
+                                }
+                                if (state.capabilities.files) {
+                                    DropdownMenuItem(
+                                        text = { Text("Choose file") },
+                                        onClick = {
+                                            menuOpen = false
+                                            actions.onPickFile()
+                                        },
+                                        enabled = state.canAttach,
+                                        colors = itemColors,
+                                    )
+                                }
+                            }
                         }
                     }
-                } else {
-                    IconButton(
-                        onClick = actions.onSend,
-                        enabled = state.canSend,
-                        colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
+                    TextField(
+                        value = inputValue,
+                        onValueChange = { value ->
+                            inputValue = value
+                            actions.onComposerTextChange(value.text)
+                        },
                         modifier = Modifier
-                            .testTag("send-button"),
-                    ) {
-                        if (state.composer.sending) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                Icons.Filled.Send,
-                                contentDescription = "Send",
-                                modifier = Modifier
-                                    .size(composerGlyph)
-                                    .testTag("send-button-glyph"),
+                            .weight(1f)
+                            .onSizeChanged { size ->
+                                inputWidthPx = size.width
+                                // Only the compact layout defines the floor; while
+                                // expanded the field is taller than that baseline.
+                                if (!expanded) compactInputHeightPx = size.height
+                            }
+                            .onPreviewKeyEvent { event ->
+                                if (!autocompleteVisible || event.type != KeyEventType.KeyDown) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                when (event.key) {
+                                    Key.DirectionDown -> {
+                                        if (autocompleteCandidates.isEmpty()) {
+                                            false
+                                        } else {
+                                            selectedCandidate =
+                                                (selectedCandidate + 1) % autocompleteCandidates.size
+                                            true
+                                        }
+                                    }
+
+                                    Key.DirectionUp -> {
+                                        if (autocompleteCandidates.isEmpty()) {
+                                            false
+                                        } else {
+                                            selectedCandidate =
+                                                (selectedCandidate - 1 + autocompleteCandidates.size) %
+                                                    autocompleteCandidates.size
+                                            true
+                                        }
+                                    }
+
+                                    Key.Enter, Key.NumPadEnter, Key.Tab -> {
+                                        val candidate = autocompleteCandidates.getOrNull(selectedCandidate)
+                                            ?: return@onPreviewKeyEvent false
+                                        applyAutocompleteCandidate(candidate)
+                                        true
+                                    }
+
+                                    Key.Escape -> {
+                                        dismissedQuery = activeQuery
+                                        true
+                                    }
+
+                                    else -> false
+                                }
+                            }
+                            .then(
+                                if (expanded && expandedMaxInputHeight != null) {
+                                    Modifier.heightIn(max = expandedMaxInputHeight)
+                                } else {
+                                    Modifier
+                                },
                             )
+                            .testTag("composer-input"),
+                        enabled = !state.sessionDeleted,
+                        maxLines = if (expanded) Int.MAX_VALUE else compactRowLimit,
+                        textStyle = inputTextStyle,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                            disabledTextColor = extra.disabledText,
+                            disabledLabelColor = extra.disabledText,
+                            disabledLeadingIconColor = extra.disabledText,
+                            disabledTrailingIconColor = extra.disabledText,
+                            disabledSupportingTextColor = extra.disabledText,
+                        ),
+                    )
+                    if (state.running && state.capabilities.stop) {
+                        // Symbol-only Stop: replaces Send exactly while a run is active
+                        // and the host advertises stop. While stopping it is disabled
+                        // and shows a 16dp Accent spinner with the same description.
+                        IconButton(
+                            onClick = actions.onStop,
+                            enabled = state.canStop,
+                            colors = IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                disabledContentColor = extra.disabledText,
+                            ),
+                            modifier = Modifier
+                                .testTag("stop-button")
+                                .semantics { contentDescription = "Stop response" },
+                        ) {
+                            if (state.stopping) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_stop),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(composerGlyph)
+                                        .testTag("stop-button-glyph"),
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = actions.onSend,
+                            enabled = state.canSend,
+                            colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
+                            modifier = Modifier
+                                .testTag("send-button"),
+                        ) {
+                            if (state.composer.sending) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    Icons.Filled.Send,
+                                    contentDescription = "Send",
+                                    modifier = Modifier
+                                        .size(composerGlyph)
+                                        .testTag("send-button-glyph"),
+                                )
+                            }
                         }
                     }
                 }
@@ -2160,6 +2402,114 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
         }
     }
 }
+/** Composer `/` autocomplete panel state; [Results] can legitimately be empty (no match). */
+private sealed interface AutocompletePanel {
+    data object Hidden : AutocompletePanel
+    data object Loading : AutocompletePanel
+    data object Unavailable : AutocompletePanel
+    data class Results(val candidates: List<AutocompleteCandidate>) : AutocompletePanel
+}
+
+/**
+ * Candidate menu shown directly above the composer while the `/` trigger is
+ * active. The list keeps the host's rank order, scrolls inside a bounded
+ * height (catalogs can hold over a hundred entries), renders unknown
+ * candidate kinds generically and shows explicit loading, unavailable and
+ * no-match states instead of leaving the composer silent.
+ */
+@Composable
+private fun AutocompleteMenu(
+    panel: AutocompletePanel,
+    emptyMessage: String,
+    selectedIndex: Int,
+    onSelect: (AutocompleteCandidate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.testTag("autocomplete-menu"),
+    ) {
+        when (panel) {
+            AutocompletePanel.Hidden, AutocompletePanel.Loading ->
+                AutocompleteStatusRow("Searching skills and commands…")
+
+            AutocompletePanel.Unavailable -> AutocompleteStatusRow("Autocomplete unavailable")
+            is AutocompletePanel.Results -> if (panel.candidates.isEmpty()) {
+                AutocompleteStatusRow(emptyMessage)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 216.dp)
+                        .testTag("autocomplete-list"),
+                ) {
+                    itemsIndexed(panel.candidates) { index, candidate ->
+                        AutocompleteCandidateRow(
+                            candidate = candidate,
+                            selected = index == selectedIndex,
+                            index = index,
+                            onClick = { onSelect(candidate) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutocompleteStatusRow(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("autocomplete-status")
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun AutocompleteCandidateRow(
+    candidate: AutocompleteCandidate,
+    selected: Boolean,
+    index: Int,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) { this.selected = selected }
+            .testTag("autocomplete-candidate-$index")
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = candidate.name.ifBlank { candidate.insertText.ifBlank { "Suggestion" } },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else null,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val description = candidate.description?.trim().orEmpty()
+        if (description.isNotEmpty()) {
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 
 @Composable
 private fun PickerChip(

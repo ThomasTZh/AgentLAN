@@ -51,9 +51,10 @@ fun interface ChatUploader {
  * behavior are all covered by unit tests without a device or host.
  *
  * Capability gating: edit/retry/model/thinking/interactions/images/files/stop
- * are checked here against [Capabilities] before any command is sent; the host
- * remains authoritative and its messages (`Not supported yet: ...`, `busy`,
- * `interaction-closed`, ...) are surfaced unchanged.
+ * and `/` autocomplete are checked here against [Capabilities] before any
+ * command is sent; the host remains authoritative and its messages
+ * (`Not supported yet: ...`, `busy`, `interaction-closed`, ...) are surfaced
+ * unchanged.
  */
 class ChatController(
     private val connectionId: String,
@@ -483,6 +484,30 @@ class ChatController(
 
     fun updateComposerText(text: String) {
         _state.update { it.copy(composer = it.composer.copy(text = text)) }
+    }
+
+    /**
+     * Fetches `/` autocomplete candidates for the composer. Connection,
+     * deletion and capability gates run before any command so a host without
+     * `capabilities.autocomplete` (including every older host) never receives
+     * `session.autocomplete`. Host errors are returned as
+     * [AutocompleteFetchResult.error] without posting a notice or disturbing
+     * the draft.
+     */
+    suspend fun autocomplete(query: String): AutocompleteFetchResult {
+        val current = _state.value
+        if (!current.online) return AutocompleteFetchResult(error = "Not connected to the host.")
+        if (current.sessionDeleted) return AutocompleteFetchResult(error = "This chat was deleted.")
+        if (!current.capabilities.autocomplete) {
+            return AutocompleteFetchResult(error = "Not supported yet: skill and tool autocomplete.")
+        }
+        if (query.length > ComposerAutocomplete.MAX_QUERY_CHARS) {
+            return AutocompleteFetchResult(error = "Autocomplete query is too long.")
+        }
+        return when (val result = commands.sessionAutocomplete(sessionId, query)) {
+            is HostResult.Ok -> AutocompleteFetchResult(result.value.candidates)
+            is HostResult.Err -> AutocompleteFetchResult(error = result.message)
+        }
     }
 
     /** Persists the normal draft; edits never overwrite the saved draft. */

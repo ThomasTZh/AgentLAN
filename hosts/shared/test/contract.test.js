@@ -332,6 +332,29 @@ test('protocol document and shared schema cover custom question answers and mult
   assert.ok(protocolDoc.includes('`questionCustomAnswers` capability key'), 'protocol doc records the additive v1.5 capability');
 });
 
+test('protocol document and shared schema cover composer autocomplete', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'autocomplete');
+  includesToken(protocolDoc, 'session.autocomplete');
+  includesToken(protocolDoc, 'AutocompleteCandidate');
+  assert.ok(protocolDoc.includes('### 8.10 Autocomplete candidates'), 'protocol doc has the autocomplete object section');
+  assert.ok(protocolDoc.includes('### 9.13 `session.autocomplete`'), 'protocol doc has the autocomplete command section');
+  for (const token of ['kind', 'name', 'description', 'insertText', 'candidates', 'trigger', 'query']) {
+    assert.ok(protocolDoc.includes(`\`${token}\``), `protocol doc must document the autocomplete field ${token}`);
+  }
+  assert.ok(protocolDoc.includes('`/skill:name`'), 'protocol doc documents the Pi skill token');
+  assert.ok(protocolDoc.includes('`user-only · `'), 'protocol doc documents the DSH user-only description marker');
+  assert.ok(protocolDoc.includes('`get_commands`'), 'protocol doc names the Pi command source');
+  assert.ok(protocolDoc.includes('`--no-session`'), 'protocol doc documents the cold Pi command probe');
+  assert.ok(protocolDoc.includes('prompt templates, extension commands and skills'), 'protocol doc lists Pi sources');
+  assert.ok(protocolDoc.includes('DSH host commands'), 'protocol doc records the DSH host-command exclusion');
+  assert.ok(protocolDoc.includes('built-in TUI commands'), 'protocol doc records the Pi built-in exclusion');
+  assert.ok(protocolDoc.includes('Tool-name completion'), 'protocol doc records the tool-completion limitation');
+  assert.ok(protocolDoc.includes('`@` file/session references'), 'protocol doc records the reference limitation');
+  assert.ok(protocolDoc.includes('`autocomplete: true`'), 'protocol doc gates the command on the capability');
+  assert.ok(protocolDoc.includes('Unknown command: session.autocomplete'), 'protocol doc explains old-host compatibility');
+});
+
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {
   const { packageJson, readme } = await loadDocs();
   assert.equal(packageJson.type, 'module');
@@ -366,6 +389,10 @@ test('shared package is dependency-free Node 22 ESM and its README documents the
     'questionCustomAnswers',
     'allowCustom',
     'multiSelect',
+    'autocomplete',
+    'sessionAutocomplete',
+    'validateSessionAutocompleteParams',
+    'insertText',
   ]) {
     assert.ok(readme.includes(token), `hosts/shared README must document ${token}`);
   }

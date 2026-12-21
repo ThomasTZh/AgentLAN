@@ -24,9 +24,11 @@ import {
   isLoopback,
   modelThinkingIds,
   normalizeAttachment,
+  notSupportedError,
   resolveModelThinking,
   writeUploadFile,
 } from '../../shared/src/index.js';
+import { buildPiAutocompleteCandidates, filterPiAutocompleteCandidates, probePiCommands } from './autocomplete.js';
 import { SessionCatalog, defaultSessionDir } from './session-catalog.js';
 import {
   buildThinkingCatalog,
@@ -47,6 +49,9 @@ const DEFAULT_PROMPT_TIMEOUT_MS = 60_000;
 const DEFAULT_ABORT_TIMEOUT_MS = 10_000;
 const DEFAULT_CHILD_CLOSE_GRACE_MS = 1_500;
 const DEFAULT_CATALOG_TIMEOUT_MS = 8_000;
+const DEFAULT_AUTOCOMPLETE_TIMEOUT_MS = 8_000;
+/** How long a cold-session `get_commands` probe result is reused between keystrokes. */
+const DEFAULT_AUTOCOMPLETE_CACHE_MS = 30_000;
 const MAX_KNOWN_WORKSPACES = 12;
 
 function safeSessionDirName(sessionId) {
@@ -118,6 +123,8 @@ export class PiHost {
     this.abortTimeoutMs = positiveIntOr(options.abortTimeoutMs, DEFAULT_ABORT_TIMEOUT_MS);
     this.childCloseGraceMs = nonNegativeIntOr(options.childCloseGraceMs, DEFAULT_CHILD_CLOSE_GRACE_MS);
     this.catalogTimeoutMs = positiveIntOr(options.catalogTimeoutMs, DEFAULT_CATALOG_TIMEOUT_MS);
+    this.autocompleteTimeoutMs = positiveIntOr(options.autocompleteTimeoutMs, DEFAULT_AUTOCOMPLETE_TIMEOUT_MS);
+    this.autocompleteCacheMs = nonNegativeIntOr(options.autocompleteCacheMs, DEFAULT_AUTOCOMPLETE_CACHE_MS);
 
     this.logger = options.logger ?? createLogger({
       name: 'agentlan:pi',
@@ -168,6 +175,10 @@ export class PiHost {
       // Pi's extension UI has confirm/select/input/editor dialogs but no
       // ask-questions batch with "Other"/free-text option answers.
       questionCustomAnswers: false,
+      // `get_commands` reports Pi's prompt-capable `/` candidates (prompt
+      // templates, extension commands and skills); built-in TUI commands are
+      // not prompt text, so they stay out of the AgentLAN composer.
+      autocomplete: true,
     };
 
     this.runtimeDir = typeof options.runtimeDir === 'string' && options.runtimeDir.length > 0
@@ -178,6 +189,9 @@ export class PiHost {
     this.interactions = new InteractionStore({ now: this.now });
     this.sessions = new Map();
     this.runtimeLoads = new Map();
+    // sessionId -> { fetchedAt, commands } for the `get_commands` catalog.
+    this.commandCache = new Map();
+    this.commandLoads = new Map();
     this.uploads = new Map();
     this.idleTimers = new Map();
     this.closingChildren = new Set();
@@ -399,6 +413,8 @@ export class PiHost {
     for (const runtime of this.sessions.values()) runtime.dispose();
     this.sessions.clear();
     this.uploads.clear();
+    this.commandCache.clear();
+    this.commandLoads.clear();
     if (this.server) {
       await this.server.stop();
       this.server = null;
@@ -493,6 +509,7 @@ export class PiHost {
       sessionStop: (params) => this.sessionStop(params),
       sessionSetModel: (params) => this.sessionSetModel(params),
       sessionSetThinking: (params) => this.sessionSetThinking(params),
+      sessionAutocomplete: (params) => this.sessionAutocomplete(params),
       workspaceList: (params) => this.workspaceList(params),
       workspaceBrowse: (params) => this.workspaceBrowse(params),
       interactionsAnswer: (params) => this.interactionsAnswer(params),
@@ -937,6 +954,8 @@ export class PiHost {
     runtime.dispose();
     this.sessions.delete(runtime.id);
     this.uploads.delete(runtime.id);
+    this.commandCache.delete(runtime.id);
+    this.commandLoads.delete(runtime.id);
     return { sessionId: runtime.id, deleted: true };
   }
 
@@ -1235,6 +1254,79 @@ export class PiHost {
     runtime.thinkingOverride = true;
     runtime.touch();
     return { session: this.summaryFromRuntime(runtime) };
+  }
+
+  // ----------------------------------------------------------- autocomplete
+
+  /**
+   * Read the prompt-capable `/` command rows for one session: the first request
+   * asks a live Pi child for `get_commands`, otherwise a short-lived
+   * `--mode rpc --no-session` probe runs in the workspace. The result is cached
+   * briefly so typing a query neither respawns Pi nor re-sends the whole
+   * command list per keystroke. Failures yield an empty candidate list (the
+   * composer simply shows no menu), never a model call.
+   */
+  async readAutocompleteCommands(runtime) {
+    const cached = this.commandCache.get(runtime.id);
+    if (cached && Date.now() - cached.fetchedAt < this.autocompleteCacheMs) return cached.commands;
+    if (runtime.hasLiveChild()) {
+      try {
+        const response = await runtime.child.sendCommand(
+          'get_commands',
+          {},
+          { timeoutMs: this.autocompleteTimeoutMs },
+        );
+        const commands = Array.isArray(response?.commands) ? response.commands : [];
+        this.commandCache.set(runtime.id, { fetchedAt: Date.now(), commands });
+        return commands;
+      } catch (error) {
+        this.logger.warn('Pi get_commands failed on the live child', {
+          sessionId: runtime.id,
+          message: error?.message ?? String(error),
+        });
+      }
+    }
+    const pending = this.commandLoads.get(runtime.id);
+    if (pending) return pending;
+    const cwd = typeof runtime.workspaceId === 'string' && runtime.workspaceId.length > 0 ? runtime.workspaceId : this.home;
+    const load = probePiCommands({
+      binary: this.pi.binary,
+      argsPrefix: this.pi.argsPrefix,
+      env: this.piEnv,
+      cwd,
+      extraArgs: this.piExtraArgs,
+      logger: this.logger,
+      timeoutMs: this.autocompleteTimeoutMs,
+    })
+      .then((commands) => {
+        const rows = Array.isArray(commands) ? commands : [];
+        this.commandCache.set(runtime.id, { fetchedAt: Date.now(), commands: rows });
+        return rows;
+      })
+      .finally(() => {
+        this.commandLoads.delete(runtime.id);
+      });
+    this.commandLoads.set(runtime.id, load);
+    return load;
+  }
+
+  /**
+   * `session.autocomplete`: Pi's prompt templates, extension commands and
+   * skills for the `/` trigger. Pi's built-in TUI commands stay excluded, as
+   * they cannot run through a prompt (the same reason `get_commands` omits
+   * them). Filtering uses Pi's bare-name-first skill matching.
+   */
+  async sessionAutocomplete(params) {
+    if (this.capabilities?.autocomplete !== true) throw notSupportedError('autocomplete');
+    const runtime = await this.getRuntime(params.sessionId);
+    if (!runtime) throw new HostError('not-found', 'Chat not found.');
+    const commands = await this.readAutocompleteCommands(runtime);
+    const candidates = buildPiAutocompleteCandidates(commands);
+    return {
+      sessionId: runtime.id,
+      trigger: '/',
+      candidates: filterPiAutocompleteCandidates(candidates, params.query),
+    };
   }
 
   async currentFilePath(runtime) {

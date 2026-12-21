@@ -31,7 +31,7 @@ const host = createHostServer({
     modelPicker: true, thinkingPicker: true, images: true, files: true,
     editMessage: true, retryMessage: false, stop: true, interactions: true, alerts: true,
     deliveryTicks: false, liveFollow: true, sandboxPolicy: true, agentUpdates: true,
-    fileDownload: true, questionCustomAnswers: true,
+    fileDownload: true, questionCustomAnswers: true, autocomplete: true,
   },
   sandbox: { mode: 'workspace-write', workspaceRoot: '/home/me/project', approval: 'ask', editable: false },
   logger: createLogger({ name: 'agentlan:dsh' }),
@@ -59,6 +59,7 @@ Each command maps to one camelCase adapter method (`alerts.watch` is built in):
 | `sessions.archive` | `sessionsArchive` | `sessions.pin` | `sessionsPin` |
 | `session.prompt` | `sessionPrompt` | `session.stop` | `sessionStop` |
 | `session.setModel` | `sessionSetModel` | `session.setThinking` | `sessionSetThinking` |
+| `session.autocomplete` | `sessionAutocomplete` | | |
 | `workspace.list` | `workspaceList` | `workspace.browse` | `workspaceBrowse` |
 | `interactions.answer` | `interactionsAnswer` | | |
 
@@ -120,6 +121,7 @@ With `questionCustomAnswers`, `choice` interactions and nested `choice` question
 | Turn timing | `normalizeTurnTiming` validates user-item `turn: { startedAt, endedAt?, status }` (`endedAt` not before `startedAt`; status `running`/`finished`/`stopped`/`error`); `normalizeTranscriptItem` preserves `item.turn`; adapters supply only real host boundaries and omit unknown timing. |
 | Read-only sandbox | `sandboxPolicy` capability; `SandboxPolicy` on `hello.sandbox`, `catalog.sandbox` and `SessionSummary.sandbox`; `normalizeSandboxPolicy` requires `mode` and defaults `editable` to `false`. `createHostServer({ sandbox })` drops it when the capability is false; `/info` carries only the flag; `normalizeCatalogUpdate` clears a policy turned off. |
 | Agent updates | `agentUpdates` capability; `normalizeAgentUpdate` validates the optional `agentUpdate` payload on `notice` items (`family`, `type`, `title` required; `label`, `summary`, `status`, `actor`, `team`, `task`, `members`, `tasks`, `turn`, `groupId`, `order`, `startedAt` optional); no new command, item kind or event type. Wire shape: [protocol](../../docs/host-protocol.md) section 8.9. |
+| Composer autocomplete | `autocomplete` capability and the capability-gated `session.autocomplete` command (`sessionAutocomplete`). `validateSessionAutocompleteParams` requires `sessionId` and accepts an optional 0-256 character `query` (raw text after `/`, not trimmed); the server result check requires a string `trigger` and a `candidates` array. Each adapter owns its harness's candidate shape, display order and query matching: candidates are `{ kind, name, description?, insertText }` with `insertText` the complete `/name ` replacement; no shared candidate builder, no new event type or item kind. Wire shape, trigger rule and limits: [protocol](../../docs/host-protocol.md) sections 8.10 and 9.13. |
 | Deliveries and alerts | Interaction and terminal run events route to `alerts.watch` subscribers; `publishError` carries a session-scoped error; `catalog` events go to every connection that received `hello`. |
 
 ## mDNS advertisement and LAN interface selection

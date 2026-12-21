@@ -159,6 +159,44 @@ class HostCommandsTest {
     }
 
     @Test
+    fun sessionAutocompleteEncodesQueryAndDecodesCandidates() = runBlocking {
+        val transport = RecordingTransport()
+        val commands = commands(transport)
+        transport.next = HostResult.Ok(
+            json(
+                """
+                {"sessionId":"s1","trigger":"/","candidates":[
+                  {"kind":"skill","name":"code-review","description":"Review the changes.","insertText":"/code-review "},
+                  {"kind":"command","name":"skill:pdf-tools","insertText":"/skill:pdf-tools "},
+                  {"kind":"futureKind","name":"future-item","description":"Generic candidate","insertText":"/future-item "}
+                ]}
+                """.trimIndent(),
+            ),
+        )
+        val result = (commands.sessionAutocomplete("s1", "co") as HostResult.Ok).value
+        assertEquals("session.autocomplete", transport.lastCommand())
+        assertEquals(json("""{"sessionId":"s1","query":"co"}"""), transport.lastParams())
+        assertEquals("s1", result.sessionId)
+        assertEquals("/", result.trigger)
+        assertEquals(listOf("code-review", "skill:pdf-tools", "future-item"), result.candidates.map { it.name })
+        assertEquals("skill", result.candidates[0].kind)
+        assertEquals("Review the changes.", result.candidates[0].description)
+        assertEquals("/code-review ", result.candidates[0].insertText)
+        assertEquals(null, result.candidates[1].description)
+        // Unknown kinds are preserved verbatim for generic rendering.
+        assertEquals("futureKind", result.candidates[2].kind)
+
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","trigger":"/","candidates":[]}"""))
+        val empty = (commands.sessionAutocomplete("s1") as HostResult.Ok).value
+        assertEquals(json("""{"sessionId":"s1"}"""), transport.lastParams())
+        assertTrue(empty.candidates.isEmpty())
+
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","trigger":"/","candidates":[]}"""))
+        commands.sessionAutocomplete("s1", "")
+        assertEquals(json("""{"sessionId":"s1"}"""), transport.lastParams())
+    }
+
+    @Test
     fun workspaceListAndBrowse() = runBlocking {
         val transport = RecordingTransport()
         val commands = commands(transport)

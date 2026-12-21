@@ -28,14 +28,16 @@ class ProtocolTest {
             setOf("unauthorized", "not-supported", "not-found", "busy", "bad-request", "interaction-closed", "workspace-invalid", "upload-failed"),
             Protocol.ERROR_CODES,
         )
-        assertEquals(16, Protocol.COMMANDS.size)
-        assertEquals(16, Protocol.COMMANDS.toSet().size)
-        assertEquals(22, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(22, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(17, Protocol.COMMANDS.size)
+        assertEquals(17, Protocol.COMMANDS.toSet().size)
+        assertEquals(23, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(23, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertTrue(Protocol.COMMANDS.contains("session.autocomplete"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("sandboxPolicy"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("agentUpdates"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("fileDownload"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("questionCustomAnswers"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("autocomplete"))
         assertEquals("/agentlan/v1/download", Protocol.DOWNLOAD_PATH)
     }
 
@@ -71,6 +73,7 @@ class ProtocolTest {
         assertFalse(caps.agentUpdates)
         assertFalse(caps.fileDownload)
         assertFalse(caps.questionCustomAnswers)
+        assertFalse(caps.autocomplete)
     }
 
     @Test
@@ -99,6 +102,7 @@ class ProtocolTest {
         assertTrue(caps.agentUpdates)
         assertTrue(caps.fileDownload)
         assertTrue(caps.questionCustomAnswers)
+        assertTrue(caps.autocomplete)
     }
 
     @Test

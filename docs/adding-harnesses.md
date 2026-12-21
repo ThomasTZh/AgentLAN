@@ -40,8 +40,9 @@ desktop page ┘                                         │
 
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
-and you do not add commands or event types: v1 has a fixed set of 16 commands,
-8 error codes, 22 capability keys and 9 event types.
+and you do not add commands or event types beyond the documented set: v1.5.1
+has 17 commands (the additive, capability-gated `session.autocomplete` joined
+the frozen base set), 8 error codes, 23 capability keys and 9 event types.
 
 Adding a harness has two parts:
 
@@ -176,6 +177,7 @@ return the documented `data` objects and call `host.publish()`.
 | `session.stop` | `sessionStop` | `stop` | `{ sessionId, stopped, runId? }` |
 | `session.setModel` | `sessionSetModel` | `modelPicker` | `{ session }` |
 | `session.setThinking` | `sessionSetThinking` | `thinkingPicker` | `{ session }` |
+| `session.autocomplete` | `sessionAutocomplete` | `autocomplete` | `{ sessionId, trigger, candidates }` |
 | `workspace.list` | `workspaceList` | none | `{ workspaces }` |
 | `workspace.browse` | `workspaceBrowse` | `browse` | `{ path, parent, entries, truncated? }` |
 | `interactions.answer` | `interactionsAnswer` | `interactions` | `{ sessionId, interactionId, status, answer }` |
@@ -184,6 +186,17 @@ return the documented `data` objects and call `host.publish()`.
 The server validates parameters before your handler runs. Handler parameters
 are already normalized, for example `params.filter` defaults to `active` and
 `params.enabled` defaults to `true`. Unknown extra parameters are ignored.
+
+`session.autocomplete` (v1.5.1) is optional: advertise
+`capabilities.autocomplete: true` only when your harness has prompt-capable `/`
+candidates and implement `sessionAutocomplete(params, ctx)` returning
+`{ sessionId, trigger: '/', candidates: [{ kind, name, description?, insertText }] }`
+for the session scope, with `insertText` the complete replacement text
+including the leading `/` and trailing space. List only candidates a sent prompt
+can expand or execute; the harness's own host commands belong only when they
+work through `session.prompt`. Adapters without candidates advertise
+`autocomplete: false` and omit the handler. Contract:
+[`docs/host-protocol.md`](host-protocol.md) sections 8.10 and 9.13.
 
 After the handler returns, the server also checks the result shape. A handler
 that returns an object of the wrong shape, or throws a non-`HostError`, becomes

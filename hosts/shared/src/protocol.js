@@ -127,6 +127,7 @@ export const CAPABILITY_KEYS = Object.freeze([
   'agentUpdates',
   'fileDownload',
   'questionCustomAnswers',
+  'autocomplete',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -153,6 +154,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   agentUpdates: 'agent updates',
   fileDownload: 'downloading host files',
   questionCustomAnswers: 'custom question answers',
+  autocomplete: 'skill and tool autocomplete',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */
@@ -169,6 +171,7 @@ export const COMMAND_NAMES = Object.freeze([
   'session.stop',
   'session.setModel',
   'session.setThinking',
+  'session.autocomplete',
   'workspace.list',
   'workspace.browse',
   'interactions.answer',
@@ -189,6 +192,7 @@ export const COMMAND_METHODS = Object.freeze({
   'session.stop': 'sessionStop',
   'session.setModel': 'sessionSetModel',
   'session.setThinking': 'sessionSetThinking',
+  'session.autocomplete': 'sessionAutocomplete',
   'workspace.list': 'workspaceList',
   'workspace.browse': 'workspaceBrowse',
   'interactions.answer': 'interactionsAnswer',
@@ -209,6 +213,7 @@ export const COMMAND_CAPABILITIES = Object.freeze({
   'session.stop': 'stop',
   'session.setModel': 'modelPicker',
   'session.setThinking': 'thinkingPicker',
+  'session.autocomplete': 'autocomplete',
   'workspace.list': null,
   'workspace.browse': 'browse',
   'interactions.answer': 'interactions',
@@ -449,6 +454,19 @@ export function validateSessionSetThinkingParams(raw) {
   };
 }
 
+/**
+ * Validate and normalize `session.autocomplete` params.
+ * `query` is the raw text typed after the `/` trigger (no leading slash);
+ * an omitted or empty query asks for the full catalog. Hosts treat a query
+ * containing whitespace as no match, mirroring both harness input surfaces.
+ */
+export function validateSessionAutocompleteParams(raw) {
+  const p = asParams(raw, 'session.autocomplete');
+  const sessionId = normalizeString(p.sessionId, 'params.sessionId', { maxLength: 512 });
+  const query = optionalString(p.query, 'params.query', { minLength: 0, maxLength: 256 });
+  return compact({ sessionId, query });
+}
+
 /** Validate and normalize `workspace.list` params. */
 export function validateWorkspaceListParams(raw) {
   asParams(raw, 'workspace.list');
@@ -570,6 +588,8 @@ export function validateCommandParams(command, rawParams, capabilities) {
       return validateSessionSetModelParams(rawParams);
     case 'session.setThinking':
       return validateSessionSetThinkingParams(rawParams);
+    case 'session.autocomplete':
+      return validateSessionAutocompleteParams(rawParams);
     case 'workspace.list':
       return validateWorkspaceListParams(rawParams);
     case 'workspace.browse':

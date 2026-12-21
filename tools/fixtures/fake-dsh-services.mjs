@@ -115,7 +115,14 @@ export async function createFakeDshServices({ keep = false } = {}) {
     saveUpload: [],
     buildPromptContent: [],
     browseDirectories: [],
+    listSkills: 0,
   };
+  // A small user-invocable catalog so a fixture host shows composer
+  // autocomplete candidates without extra setup; tests can replace it.
+  let skills = [
+    { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
+    { name: 'brainstorm', description: 'Expand and refine ideas.', modelInvocable: true },
+  ];
   let sessionSeq = 0;
   let workspaceSeq = 0;
   let uploadSeq = 0;
@@ -432,6 +439,14 @@ export async function createFakeDshServices({ keep = false } = {}) {
       search: true,
       interactions: true,
       sandbox: true,
+      autocomplete: true,
+    },
+
+    async listSkills(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new HostError('not-found', 'Chat not found.');
+      calls.listSkills += 1;
+      return skills.map((skill) => ({ ...skill }));
     },
 
     async listSessions() {
@@ -818,6 +833,18 @@ export async function createFakeDshServices({ keep = false } = {}) {
     emit,
     emitStream,
     setRunning,
+    /** Replace the user-invocable skill catalog `listSkills` reports. */
+    setSkills(next) {
+      skills = Array.isArray(next)
+        ? next
+            .filter((skill) => skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.length > 0)
+            .map((skill) => ({
+              name: skill.name,
+              description: typeof skill.description === 'string' ? skill.description : '',
+              modelInvocable: skill.modelInvocable !== false,
+            }))
+        : [];
+    },
     setModelCatalog(next) {
       modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);
     },

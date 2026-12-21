@@ -65,6 +65,7 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         agentUpdates: info.body.capabilities.agentUpdates,
         fileDownload: info.body.capabilities.fileDownload,
         questionCustomAnswers: info.body.capabilities.questionCustomAnswers,
+        autocomplete: info.body.capabilities.autocomplete,
       },
       {
         rename: true,
@@ -89,6 +90,7 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         agentUpdates: false,
         fileDownload: true,
         questionCustomAnswers: false,
+        autocomplete: true,
       },
     );
     assert.equal('sandbox' in info.body, false, 'Pi reports no sandbox policy');

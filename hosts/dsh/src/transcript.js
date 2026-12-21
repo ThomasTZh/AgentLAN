@@ -204,6 +204,97 @@ export class TranscriptState {
     return state;
   }
 
+  /**
+   * Preserve in-flight live presentation state when this state was rebuilt
+   * from the durable log.
+   *
+   * DSH's transient `agent/assistant-stream` frames are not durable until the
+   * attempt settles as `assistant/message` or `assistant/attempt`. A rebuild
+   * for `sessions.open` therefore starts without the streaming thinking/answer
+   * items and without the `attemptId -> { turn, step }` registrations that let
+   * later chunks address them. Without this transfer, opening a chat while a
+   * step streams drops the in-flight thinking row and ignores every later
+   * chunk for that attempt until its durable commit, when the details reappear
+   * all at once.
+   *
+   * Only live state the durable log does not already settle is carried:
+   * attempts and streaming thinking/answer items whose turn is still open in
+   * the log and whose turn/step has no durable settlement. Items already
+   * present in this state (from the durable log) win, and carried items are
+   * inserted at their previous position relative to shared items so
+   * interleaved rows (for example agent updates) keep their order.
+   *
+   * @param {TranscriptState | undefined} previous the state installed before this rebuild
+   * @param {{ events?: unknown[] }} [options] durable log this state was built from
+   */
+  carryLiveStateFrom(previous, { events = [] } = {}) {
+    if (!(previous instanceof TranscriptState) || previous === this) return;
+    const openTurns = new Set();
+    const settledSteps = new Set();
+    for (const event of Array.isArray(events) ? events : []) {
+      if (!event || typeof event !== 'object') continue;
+      const turn = event.data?.turn;
+      const step = event.data?.step;
+      if (event.type === 'turn/start' && Number.isFinite(turn)) openTurns.add(turn);
+      else if (event.type === 'turn/end' && Number.isFinite(turn)) openTurns.delete(turn);
+      else if (
+        (event.type === 'assistant/message' || event.type === 'assistant/attempt') &&
+        Number.isFinite(turn) &&
+        Number.isFinite(step)
+      ) {
+        settledSteps.add(`${turn}:${step}`);
+      }
+    }
+    for (const [attemptId, attempt] of previous.attempts) {
+      if (!attempt || !Number.isFinite(attempt.turn) || !Number.isFinite(attempt.step)) continue;
+      if (!openTurns.has(attempt.turn) || settledSteps.has(`${attempt.turn}:${attempt.step}`)) continue;
+      if (!this.attempts.has(attemptId)) this.attempts.set(attemptId, { ...attempt });
+    }
+    const carried = [];
+    for (const id of previous.order) {
+      const item = previous.items.get(id);
+      if (!item || item.status !== 'streaming') continue;
+      if (item.kind !== 'thinking' && item.kind !== 'message') continue;
+      if (this.items.has(id)) continue;
+      const match = /^(?:think|asst)_(\d+)_(\d+)$/u.exec(id);
+      if (!match) continue;
+      const turn = Number(match[1]);
+      const step = Number(match[2]);
+      if (!openTurns.has(turn) || settledSteps.has(`${turn}:${step}`)) continue;
+      this.items.set(id, item);
+      this.turnOfItem.set(id, previous.turnOfItem.get(id) ?? turn);
+      carried.push(id);
+    }
+    if (carried.length === 0) return;
+    const carriedSet = new Set(carried);
+    const currentOrder = new Set(this.order);
+    const groups = new Map();
+    for (const id of carried) {
+      let anchor = null;
+      const start = previous.order.indexOf(id);
+      for (let index = start + 1; index < previous.order.length; index += 1) {
+        const candidate = previous.order[index];
+        if (carriedSet.has(candidate)) continue;
+        if (currentOrder.has(candidate)) {
+          anchor = candidate;
+          break;
+        }
+      }
+      const group = groups.get(anchor);
+      if (group) group.push(id);
+      else groups.set(anchor, [id]);
+    }
+    const order = [];
+    for (const id of this.order) {
+      const group = groups.get(id);
+      if (group) order.push(...group);
+      order.push(id);
+    }
+    const tail = groups.get(null);
+    if (tail) order.push(...tail);
+    this.order = order;
+  }
+
   /** Current normalized transcript items in display order. */
   snapshot() {
     return this.order.map((id) => this.items.get(id)).filter(Boolean);

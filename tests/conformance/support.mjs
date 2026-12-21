@@ -32,10 +32,32 @@ export const STUB_MODELS = [
 ];
 export const STUB_THINKING = ['off', 'low', 'high'];
 
+/** Prompt-capable `get_commands` rows the conformance stub Pi reports. */
+export const STUB_PI_COMMANDS = [
+  {
+    name: 'fix-tests',
+    description: 'Fix failing tests',
+    source: 'prompt',
+    sourceInfo: { path: '/home/me/.pi/agent/prompts/fix-tests.md', source: 'local', scope: 'project', origin: 'top-level' },
+  },
+  {
+    name: 'deploy',
+    description: 'Deploy the app',
+    source: 'extension',
+    sourceInfo: { path: '/home/me/.pi/agent/extensions/deploy.ts', source: 'local', scope: 'user', origin: 'top-level' },
+  },
+  {
+    name: 'skill:pdf-tools',
+    description: 'Extract text from PDFs',
+    source: 'skill',
+    sourceInfo: { path: '/home/me/.pi/agent/skills/pdf-tools/SKILL.md', source: 'auto', scope: 'user', origin: 'top-level' },
+  },
+];
+
 export const CAPABILITY_KEYS = Object.freeze([
   'rename', 'delete', 'pin', 'archive', 'search', 'create', 'browse', 'modelPicker', 'thinkingPicker',
   'images', 'files', 'editMessage', 'retryMessage', 'stop', 'interactions', 'alerts', 'deliveryTicks', 'liveFollow',
-  'sandboxPolicy', 'agentUpdates', 'fileDownload', 'questionCustomAnswers',
+  'sandboxPolicy', 'agentUpdates', 'fileDownload', 'questionCustomAnswers', 'autocomplete',
 ]);
 
 function captureLogger(logs) {
@@ -118,6 +140,7 @@ export async function startPi({ options = {} } = {}) {
   const piEnv = {
     STUB_PI_MODELS: JSON.stringify(STUB_MODELS),
     STUB_PI_THINKING: JSON.stringify(STUB_THINKING),
+    STUB_PI_COMMANDS: JSON.stringify(options.piCommands ?? STUB_PI_COMMANDS),
     STUB_PI_STEP_MS: '2',
     STUB_PI_HOLD_MS: '30000',
     ...(options.piEnv ?? {}),

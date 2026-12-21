@@ -105,7 +105,7 @@ class FakeHost(
     }
 
     fun capabilitiesJson(): String =
-        """{"rename":true,"delete":true,"pin":true,"archive":true,"search":true,"create":true,"browse":true,"modelPicker":true,"thinkingPicker":true,"images":true,"files":true,"editMessage":true,"retryMessage":true,"stop":true,"interactions":true,"alerts":true,"deliveryTicks":false,"liveFollow":true,"fileDownload":$fileDownloadEnabled,"questionCustomAnswers":true}"""
+        """{"rename":true,"delete":true,"pin":true,"archive":true,"search":true,"create":true,"browse":true,"modelPicker":true,"thinkingPicker":true,"images":true,"files":true,"editMessage":true,"retryMessage":true,"stop":true,"interactions":true,"alerts":true,"deliveryTicks":false,"liveFollow":true,"fileDownload":$fileDownloadEnabled,"questionCustomAnswers":true,"autocomplete":true}"""
 
     fun infoJson(): String = infoBodyOverride ?: """{"protocol":$protocol,"harness":"$harness","name":"$displayName","version":"0.1.0","capabilities":${capabilitiesJson()},"auth":{"cookie":"agentlan_session","pinLength":6},"endpoints":{"info":"/agentlan/v1/info","login":"/agentlan/v1/login","logout":"/agentlan/v1/logout","upload":"/agentlan/v1/upload","ws":"/agentlan/v1/ws","download":"/agentlan/v1/download"},"upload":{"maxFileBytes":26214400,"maxFiles":4},"futureField":{"ignored":true}}"""
 

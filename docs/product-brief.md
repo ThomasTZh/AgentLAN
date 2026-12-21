@@ -3,7 +3,8 @@
 Status: **settled**. This brief records the product decisions that AgentLAN v1
 implements, followed by the settled **v1.1 additions** in section 18, the
 **v1.2 additions** in section 19, the **v1.3 additions** in section 20, the
-**v1.4 additions** in section 21 and the **v1.5 additions** in section 22. The wire
+**v1.4 additions** in section 21, the **v1.5 additions** in section 22 and the
+**v1.5.1 additions** in section 23. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -196,7 +197,11 @@ the protocol:
   paragraphs, ordered and unordered lists (nested, with start numbers and task
   items), blockquotes, GFM pipe tables (per-column alignment, horizontally
   scrollable), horizontal rules, fenced code blocks with syntax colours, line
-  numbers and Copy code, inline code, bold, italic, strikethrough, links,
+  numbers and Copy code (from v1.5.1 each logical code line is its own row
+  with its own aligned gutter number, a soft-wrapped line keeps its number on
+  its first visual row and continuation rows carry none, a blank logical line
+  keeps its full numbered row, and the gutter is excluded from selection and
+  copying; section 23), inline code, bold, italic, strikethrough, links,
   autolinks and bare URLs; unknown constructs stay literal. **Work details**
   follow DSH: all thinking/tool items of one assistant turn are grouped under
   exactly one
@@ -233,7 +238,9 @@ the protocol:
   additions are recorded in section 20, the v1.4 additions in section 21 and
   the v1.5 additions in section 22 (green user bubbles at 17/20 width with
   always-visible ticks, floating user-message arrows, the Work details
-  separator, action-row timestamps and the `Think` label).
+  separator, action-row timestamps and the `Think` label) and the v1.5.1
+  additions in section 23 (per-line code numbers, composer autocomplete and
+  long-input expansion).
 - **Two chat-display settings** (device-local JSON, global across chats,
   defaults Detailed + On completion): `Work details` (Compact, Standard,
   Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
@@ -314,7 +321,10 @@ the protocol:
 - One minimal floating input field, with a compact toolbar. No queue, no steer
   and no voice input. From v1.5 the Add and Send/Stop symbols share the exact
   vertical centre of the composer box and the message input, with their 48dp
-  touch targets and text-sized glyph rules unchanged.
+  touch targets and text-sized glyph rules unchanged. From v1.5.1 the empty
+  composer has no placeholder and long drafts (more than five visual rows) get
+  `Expand`/`Collapse`, and typing `/` at the start offers the host's skills and
+  commands (section 23).
 - **Attachments:** images from gallery or camera and files from the file picker
   on both harnesses (section 9). Attached items show a preview and can be
   removed before sending; upload progress and failures are visible.
@@ -694,7 +704,13 @@ the protocol:
   the viewed-chat notification ledger/state, and chat-list Working-state
   transitions. Host suites cover file download, custom question answers,
   new-chat defaults/reliability, the brief DSH banner, running/activeRun
-  settlement, transcript completeness/ordering and the Pi desktop page.
+  settlement, transcript completeness/ordering and the Pi desktop page. v1.5.1
+  adds JVM and Compose coverage for the composer autocomplete query/insertion
+  contract, the expanded-composer height floor, per-logical-line code
+  highlighting and MarkdownView row layout, plus host Node coverage for the
+  additive `autocomplete` capability/command and the DSH/Pi re-entry
+  streaming transcript rules; the recorded counts are in
+  [testing.md](testing.md) section 5.
 
 ---
 
@@ -733,7 +749,7 @@ the protocol:
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
 | Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.5: green user bubble `#DCF2E0`/`#1E3A2B`, Sent/Read ticks Accent blue on and Subtle gray off with Error red failure, black/white user-navigation arrows with no background, 1dp `outlineVariant` Work details separator, Subtle action-row times (mappings in theme.md section 10); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.5: green user bubble `#DCF2E0`/`#1E3A2B`, Sent/Read ticks Accent blue on and Subtle gray off with Error red failure, black/white user-navigation arrows with no background, 1dp `outlineVariant` Work details separator, Subtle action-row times (mappings in theme.md section 10); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md; v1.5.1 adds no tokens: the autocomplete menu, `Expand`/`Collapse` and per-line code rows reuse `surface`, `outlineVariant`, `onSurface`, `onSurfaceVariant`, `primary` and `muted` (mappings in theme.md section 11) |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
@@ -746,6 +762,10 @@ the protocol:
 | Agent Teams main-session work (v1.5) | DSH buffers and replays events/stream frames arriving during `sessions.open` and keeps stream-start `createdAt`, so the captain's thinking/tool items are complete and ordered with update rows; the app starts a new Work details group at each host run (not only at human prompts), so agent-team work stays with its update rows and answer |
 | Chat presentation (v1.5) | User bubbles are green (`#DCF2E0` / `#1E3A2B`) and grow to 17/20 (85%) of transcript width with no blank strip and 12dp side margins; bare up/down user-message arrows (36dp x 7.5dp glyph, 2dp stroke, black/white, no background/gutter, 48dp targets, labels `Previous user message` / `Next user message`, disabled at ends) jump to the previous/next user message top-aligned, including from a fresh bottom-pinned open; 1dp neutral separator from Work details group to answer; action-row times (`HH:mm`, `M/d HH:mm`, `y-M-d HH:mm`); the v1.4 text sizes, scroll pinning, Jump to latest and keyboard lift are kept |
 | Host banner and Pi desktop page (v1.5) | DSH console launch banner prints only the full LAN `Address:` line(s) and `PIN:` line, once per DSH process, with no title/mDNS/pairing URI/QR fields/page URL (the loopback `/pair` page is unchanged and draws no QR bitmap); the Pi desktop page keeps the chat list in its own scroll area (minimum 160px, narrower sidebar cap `min(62vh, 520px)` at <=860px) so it never overlaps the Pair phone/QR/PIN block |
+| Composer autocomplete (v1.5.1) | Additive `autocomplete` capability and `session.autocomplete`; typing `/` at position 0 with the caret in the first token shows host-ordered skill/command candidates (DSH user-invocable skills; Pi prompt templates, extension commands and skills with `/skill:<name> `) with descriptions, host-side filtering, loading/no-match/empty/unavailable states, tap or Arrow/Enter/Tab insertion of the complete `/name ` with trailing space and the caret after it, and Escape dismissal; capability-gated; excludes DSH host commands, Pi built-in TUI commands, tool names and `@` references |
+| Code-block line numbers (v1.5.1) | One row per logical source line with its own top-aligned gutter number and highlighted code; soft-wrapped lines keep their number on the first visual row with unnumbered continuation rows; blank logical lines keep a full numbered row; double digits align; the gutter is excluded from selection and `Copy code` copies the raw source |
+| Composer placeholder and expansion (v1.5.1) | No placeholder in write or edit mode; more than five visual rows shows `Expand` above the composer; the expanded input uses up to 75% of the remaining input-area height with a compact five-row floor (never shrinks, including in a short window or with the IME), scrolls internally and keeps Add/Send/Stop and the transcript in the window; `Collapse` returns to compact; the state resets at five rows or fewer and is saved per chat |
+| Re-entry work details (v1.5.1) | Reopening while a step streams keeps in-flight DSH streaming thinking/answer rows and attempt registrations across the `sessions.open` durable rebuild (previous positions, settlement/closed-turn exclusions, first-open live-only transcript, pruning at turn end); tool rows are rebuilt from the durable log; Pi is unchanged; a helper that starts or reloads mid-stream cannot recover that attempt's pre-start text |
 | Deliverables | Android app, shared host package, DSH host, Pi host + launcher, verification fixtures, docs, adding-harness guide, third-party attribution, clean publication tree |
 
 ---
@@ -1356,3 +1376,126 @@ the v1.5 verification record is in [testing.md](testing.md) section 5.9 and
   overlay content; tick/bubble/arrow colours are in [theme.md](theme.md)
   section 10. The full list is in the root README and
   [testing.md](testing.md) section 5.9.
+
+## 23. v1.5.1 additions (settled)
+
+v1.5.1 changes the user-visible behaviour below. The wire additions
+(`autocomplete` and `session.autocomplete`) are in
+[host-protocol.md](host-protocol.md) sections 7, 8.10 and 9.13-9.17; the
+v1.5.1 verification record is in [testing.md](testing.md) section 5.10 and
+[verification/README.md](verification/README.md). v1.5.1 adds no colour
+tokens; its controls reuse the existing roles recorded in
+[theme.md](theme.md) section 11.
+
+- **Skills and commands autocomplete.** On a host advertising
+  `capabilities.autocomplete` (DSH and Pi do; old hosts do not), typing `/`
+  at position 0 of the composer with a collapsed caret inside the first token
+  opens a candidate menu above the input. The query is the raw text between
+  `/` and the caret; a whitespace, newline or caret past the first token
+  closes the menu, the query is at most 256 characters, and it is sent to the
+  host as `session.autocomplete`; longer input never sends a request. The list
+  renders candidates in the host's order with the candidate name and optional
+  description (unknown kinds render generically), scrolls inside a bounded
+  height for large catalogs, and shows explicit `Searching skills and
+  commands…` (loading), `No skills or commands available` (empty catalog),
+  `No matching skills or commands` (no match) and `Autocomplete unavailable`
+  (offline, host/capability unavailable or error) states instead of staying
+  silent. A tap selects a row; hardware ArrowUp/ArrowDown moves the selected
+  row; Enter, NumPadEnter or Tab inserts the highlighted candidate; Escape
+  dismisses until the query changes. Selecting replaces exactly the `/query`
+  span with the candidate's `insertText` (the complete `/name ` replacement
+  including the leading slash and trailing space; Pi skills use
+  `/skill:<name> `), places the caret after it and keeps any text after the
+  old caret. Focus and normal Enter/newline behaviour are unchanged. The
+  request is gated on an online, non-deleted session and the `autocomplete`
+  capability, so capability-off or offline chats never request or show the
+  menu, and errors do not post a chat notice. DSH lists
+  user-invocable skills from its session-addressed `skills/list` catalog (the
+  `user-only · ` annotation marks skills a prompt alone cannot invoke); DSH
+  host commands (compact, plan, goal and so on) are excluded because
+  `session.prompt` cannot execute them. Pi lists `get_commands` rows in the
+  harness order: prompt templates, extension commands and skills, from a live
+  child or a cached `pi --mode rpc --no-session` probe without prompt, model
+  or session side effects; Pi built-in TUI commands are excluded. Tool-name
+  completion and `@` references are out of scope for v1.5.1.
+- **Code-block line numbers.** A fenced code block with two or more logical
+  lines renders one row per logical source line inside one selection
+  container: the gutter number and that line's highlighted code share the
+  row, top-aligned. A line that soft-wraps therefore keeps its number on its
+  first visual row and its continuation rows sit under the code column with
+  no number, instead of consuming the next number; a blank logical line
+  occupies its full row with its number; double-digit numbers align; no line
+  is dropped. The gutter is wrapped in `DisableSelection`, so selection and
+  the Copy code action still copy the exact raw block source without numbers.
+  Per-line highlighting preserves the plain/diff colours and the language
+  label, and the existing code-block layout (background, border, language
+  label, Copy code, horizontal sizing at text presets) is unchanged.
+- **Composer without placeholder.** An empty composer shows no `Message`
+  placeholder in write mode or edit mode; the edit banner still shows
+  `Editing message` above the field. Existing focus, draft persistence, Send
+  and attachment behaviour is unchanged.
+- **Composer long-input expansion.** The composer measures the visual input
+  rows of the draft with the measured TextField width and the current text
+  style, counting both explicit newlines and soft wrapping. When the draft
+  needs more than five visual rows, a right-aligned `Expand` text button
+  appears above the composer. Expanding removes the five-line `maxLines` cap
+  (`maxLines` unlimited) and caps the input height to at most 75% of the
+  vertical space remaining for the input Surface in a `BoxWithConstraints`
+  (so it uses the available height and shrinks with a resizing window/IME),
+  with a floor at the measured compact five-row height:
+  `expandedComposerInputCap(availableHeight, compactHeight) =
+  maxOf(availableHeight * 0.75, compactHeight)`. In a short or bounded window
+  or with the IME open where the available space is below the compact height,
+  the expanded input therefore stays at the compact height instead of
+  shrinking; Send/Add and the transcript stay in the window and the input
+  scrolls internally. `Collapse` returns to the five-row compact layout;
+  when the draft drops to five rows or fewer the button hides and the state
+  resets to compact. A restored expanded state before a compact height has
+  been measured collapses once so the floor can be measured. Focus is
+  preserved across toggle taps and typing after expansion still reaches the
+  draft; the expanded state is saveable per session.
+- **Work details across chat re-entry.** Reopening a chat while an assistant
+  step streams keeps the in-flight streaming thinking/answer rows and their
+  attempt registrations across the host's history rebuild: on DSH,
+  `TranscriptState.carryLiveStateFrom` carries the previous live
+  streaming `think_*`/`asst_*` items and `attemptId -> {turn, step}` mappings
+  for still-open turns and unsettled steps and inserts them at their previous
+  positions relative to the durable rows; durable settlements and closed
+  turns are excluded so stale state never resurrects. The DSH adapter also
+  tracks a live-only transcript from a stream `start` frame before the first
+  open (so a desktop-started step is visible on the first open) and prunes it
+  at `turn/end`; tool items are still rebuilt from durable
+  `tool/call`/`tool/result`. Streaming rows keep their original `createdAt`
+  and later chunks keep updating the same rows. Pi's `sessions.open` already
+  returned its live runtime transcript including streaming items and is
+  unchanged. The app applies the host snapshot and live updates without
+  change. Remaining limitation: a DSH helper that starts or reloads after an
+  attempt's stream began cannot recover that attempt's pre-start text; the
+  step appears when it settles durably and later steps stream live.
+- **Version and release.** The app is version 1.5.1 (`versionName` "1.5.1",
+  `versionCode` 8, minSdk 29, targetSdk 37, compileSdk 37); the public release
+  adds `AgentLAN-v1.5.1.apk` with a SHA-256 checksum on the existing
+  repository, signed with the same release key as v1.5, v1.4, v1.3, v1.2, v1.1
+  and v1.0 so it installs as an update over any of them. `RELEASE-NOTES.md`
+  lists the v1.5.1 changes in short bullets; v1.5, v1.4, v1.3, v1.2, v1.1 and
+  v1.0 releases, artifacts and history are preserved. Host-side v1.5.1
+  changes (autocomplete and the DSH re-entry fix) load after a host reload or
+  restart: DSH `bash hosts/dsh/scripts/install-into-profile.sh` (never
+  restarts DSH; restart `dsh web` once only if needed), Pi
+  `hosts/pi/scripts/stop.sh` then `serve.sh`.
+- **Verification limitation recorded for v1.5.1.** QA's device checks ran on
+  the ASUS Android 15 (API 35) testing phone; the daily Android 17 phone was
+  unavailable to QA. The v1.5 Android 17 local-network path was verified by
+  the user on the Android 17 phone and is unchanged in v1.5.1. The
+  device-verified artifact is the debug build (`versionName` 1.5.1,
+  `versionCode` 8, SHA-256 `11d82a25...0547a`); the signed release APK is
+  built from the same source and verified by signature, `zipalign`, badging,
+  launcher-layer and checksum checks and was not installed on the phone.
+  Autocomplete (DSH and Pi), re-entry work details, code-block numbering and
+  composer checks ran against protocol-faithful fixture hosts with no model
+  loaded; both live hosts were reloaded for v1.5.1 and connected read-only
+  with no prompts. A DSH helper that starts or reloads mid-stream cannot
+  recover that attempt's pre-start text. The wrapped four-line screenshot
+  case was measured on the device but its capture contains a local path and
+  is not published. The full list is in the root README and
+  [testing.md](testing.md) section 5.10.

@@ -78,6 +78,7 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.agentUpdates, true);
   assert.equal(info.body.capabilities.fileDownload, true);
   assert.equal(info.body.capabilities.questionCustomAnswers, true);
+  assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
@@ -1579,4 +1580,59 @@ test('DSH: interaction lifecycle, pending snapshots and reconnect resync', async
   const customResolved = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'resolved');
   assert.equal(customResolved.interaction.id, customInteraction.id);
   assert.deepEqual(customResolved.interaction.resolution.answer, { custom: 'Canary' });
+});
+
+// ---------------------------------------------------------- autocomplete ---
+
+test('DSH: session.autocomplete lists user-invocable skills and is capability-gated', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  env.fixture.setSkills([
+    { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
+    { name: 'brainstorm', description: 'Expand and refine ideas.', modelInvocable: true },
+    { name: 'operator-runbook', description: 'Operator-only runbook.', modelInvocable: false },
+  ]);
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.autocomplete, true);
+
+  const all = await client.request('session.autocomplete', { sessionId: 's1' });
+  assert.equal(all.sessionId, 's1');
+  assert.equal(all.trigger, '/');
+  assert.deepEqual(all.candidates, [
+    {
+      kind: 'skill',
+      name: 'code-review',
+      description: 'Review the changes since a fixed point.',
+      insertText: '/code-review ',
+    },
+    { kind: 'skill', name: 'brainstorm', description: 'Expand and refine ideas.', insertText: '/brainstorm ' },
+    {
+      kind: 'skill',
+      name: 'operator-runbook',
+      description: 'user-only · Operator-only runbook.',
+      insertText: '/operator-runbook ',
+    },
+  ]);
+
+  const filtered = await client.request('session.autocomplete', { sessionId: 's1', query: 'rev' });
+  assert.deepEqual(filtered.candidates.map((item) => item.name), ['code-review']);
+  const none = await client.request('session.autocomplete', { sessionId: 's1', query: 'not-a-skill' });
+  assert.deepEqual(none.candidates, []);
+  assertErrorReply(await client.sendCommand('session.autocomplete', { sessionId: 'missing' }), 'not-found');
+  assertErrorReply(await client.sendCommand('session.autocomplete', {}), 'bad-request');
+
+  // An explicit disable keeps the capability false and the command gated
+  // before parameter validation; autocomplete itself lists no host commands.
+  const gated = await startDsh({ config: { capabilities: { autocomplete: false } } });
+  t.after(() => gated.stop());
+  const gatedClient = await openClient(gated);
+  t.after(() => gatedClient.client.close());
+  assert.equal(gatedClient.client.hello.capabilities.autocomplete, false);
+  assertErrorReply(
+    await gatedClient.client.sendCommand('session.autocomplete', { sessionId: 's1' }),
+    'not-supported',
+    /Not supported yet: skill and tool autocomplete\./,
+  );
+  assertErrorReply(await gatedClient.client.sendCommand('session.autocomplete', {}), 'not-supported');
 });

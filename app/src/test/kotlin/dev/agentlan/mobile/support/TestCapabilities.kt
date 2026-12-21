@@ -27,6 +27,7 @@ object TestCapabilities {
         agentUpdates = true,
         fileDownload = true,
         questionCustomAnswers = true,
+        autocomplete = true,
     )
 
     /** A host without pin/archive/edit/retry and with delivery ticks (Pi-like in v1). */

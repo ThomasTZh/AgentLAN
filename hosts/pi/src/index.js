@@ -32,6 +32,13 @@ export {
   escapeHtml,
 } from './desktop-page.js';
 export { encodeQr, renderQrSvg, QR_MAX_BYTES } from './qr.js';
+export {
+  buildPiAutocompleteCandidates,
+  filterPiAutocompleteCandidates,
+  piAutocompleteResult,
+  piAutocompleteSourceTag,
+  probePiCommands,
+} from './autocomplete.js';
 export { DesktopClient, createInitialDesktopState, DESKTOP_ENDPOINTS } from '../web/client.js';
 export {
   mapExtensionUiRequest,

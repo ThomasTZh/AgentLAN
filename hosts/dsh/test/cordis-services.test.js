@@ -62,6 +62,7 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
     search: true,
     interactions: true,
     sandbox: true,
+    autocomplete: true,
   });
 
   fixture.archivedSessions.push('dsh_s1');
@@ -630,4 +631,44 @@ test('browse falls back to the bounds-safe host browser when the composed DSH pi
   const dshListing = await services.browseDirectories(fixture.home);
   assert.equal(fixture.calls.directoryPickerList, 1);
   assert.ok(dshListing.entries.some((entry) => entry.name === '.hidden'));
+});
+
+test('listSkills maps DSH sessionSkillCatalog rows for the autocomplete source', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.equal(services.available.autocomplete, true);
+
+  const skills = await services.listSkills('dsh_s1');
+  assert.deepEqual(skills, [
+    { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
+    { name: 'brainstorm', description: 'Explore and refine ideas.', modelInvocable: true },
+    { name: 'user-only-runbook', description: 'Operator-only runbook.', modelInvocable: false },
+  ]);
+  assert.deepEqual(fixture.calls.listSkills.at(-1), { sessionId: 'dsh_s1' });
+
+  // Unknown session, DSH listing failure and a missing service map to protocol errors.
+  await assert.rejects(
+    () => services.listSkills('dsh_missing'),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+  fixture.setSkillCatalogError('gateway/internal', 'skill listing failed');
+  await assert.rejects(
+    () => services.listSkills('dsh_s1'),
+    (error) => error instanceof HostError && error.code === 'bad-request',
+  );
+  fixture.setSkillCatalogError(null);
+
+  const partial = await services.listSkills('dsh_s1');
+  assert.equal(partial.length, 3);
+
+  const noCatalog = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'sessionSkillCatalog' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads2') },
+  );
+  assert.equal(noCatalog.available.autocomplete, false);
+  await assert.rejects(
+    () => noCatalog.listSkills('dsh_s1'),
+    (error) => error instanceof HostError && error.code === 'not-supported',
+  );
 });

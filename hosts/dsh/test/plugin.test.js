@@ -131,7 +131,7 @@ test('plugin entry starts the host over DSH Cordis services and disposes cleanly
 });
 
 test('plugin disables capabilities whose optional DSH services are missing', async (t) => {
-  const fixture = await createFakeDshCordis({ omit: ['sessionTitle', 'workspaceRegistry', 'directoryPickerController', 'fileUploads'] });
+  const fixture = await createFakeDshCordis({ omit: ['sessionTitle', 'workspaceRegistry', 'directoryPickerController', 'fileUploads', 'sessionSkillCatalog'] });
   t.after(() => fixture.cleanup());
   const state = await startDshPlugin(fixture.ctx, pluginConfig(fixture));
   t.after(() => state.stop());
@@ -148,6 +148,7 @@ test('plugin disables capabilities whose optional DSH services are missing', asy
   assert.equal(state.adapter.capabilities.delete, false);
   assert.equal(state.adapter.capabilities.search, true);
   assert.equal(state.adapter.capabilities.interactions, true);
+  assert.equal(state.adapter.capabilities.autocomplete, false);
 
   const baseUrl = `http://127.0.0.1:${state.host.port}`;
   const auth = await login(baseUrl, state.host.auth.getPin());
@@ -162,6 +163,9 @@ test('plugin disables capabilities whose optional DSH services are missing', asy
   assert.equal(pin.code, 'not-supported');
   const archive = await client.sendCommand('sessions.archive', { sessionId: 'dsh_s1', archived: true });
   assert.equal(archive.code, 'not-supported');
+  const autocomplete = await client.sendCommand('session.autocomplete', { sessionId: 'dsh_s1' });
+  assert.equal(autocomplete.code, 'not-supported');
+  assert.equal(autocomplete.message, 'Not supported yet: skill and tool autocomplete.');
   const browse = await client.request('workspace.browse', {});
   assert.equal(browse.path, fixture.home);
   assert.deepEqual(browse.entries.map((entry) => entry.name), ['proj-a', 'proj-b']);

@@ -13,6 +13,7 @@
     ".": "./src/index.js",
     "./config": "./src/config.js",
     "./adapter": "./src/adapter.js",
+    "./autocomplete": "./src/autocomplete.js",
     "./sandbox": "./src/sandbox.js",
     "./agent-updates": "./src/agent-updates.js",
     "./transcript": "./src/transcript.js",

@@ -110,7 +110,10 @@ export async function createDshFixture({ keep = false } = {}) {
     readSessionEvents: [],
     cancelledForwarded: [],
     continuedAnswers: [],
+    listSkills: 0,
   };
+  let skills = [];
+  let skillsError = null;
   let sessionSeq = 0;
   let workspaceSeq = 0;
   let uploadSeq = 0;
@@ -350,6 +353,15 @@ export async function createDshFixture({ keep = false } = {}) {
       search: true,
       interactions: true,
       sandbox: true,
+      autocomplete: true,
+    },
+
+    async listSkills(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new HostError('not-found', 'Chat not found.');
+      calls.listSkills += 1;
+      if (skillsError !== null) throw new HostError(skillsError.code, skillsError.message);
+      return skills.map((skill) => ({ ...skill }));
     },
 
     async listSessions() {
@@ -661,6 +673,22 @@ export async function createDshFixture({ keep = false } = {}) {
     emitStream,
     setRunning,
     addSession,
+    /** Replace the user-invocable skill catalog `listSkills` reports. */
+    setSkills(next) {
+      skills = Array.isArray(next)
+        ? next
+            .filter((skill) => skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.length > 0)
+            .map((skill) => ({
+              name: skill.name,
+              description: typeof skill.description === 'string' ? skill.description : '',
+              modelInvocable: skill.modelInvocable !== false,
+            }))
+        : [];
+    },
+    /** Make `listSkills` throw a HostError of the given code (null clears it). */
+    setSkillError(code, message = 'The DSH skill catalog failed.') {
+      skillsError = typeof code === 'string' && code.length > 0 ? { code, message } : null;
+    },
     setModelCatalog(next) {
       modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);
     },

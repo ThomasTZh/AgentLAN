@@ -30,6 +30,7 @@ object UiFixtures {
         agentUpdates = true,
         fileDownload = true,
         questionCustomAnswers = true,
+        autocomplete = true,
     )
 
     /** Pi-like host: no pin/archive, delivery ticks on. */

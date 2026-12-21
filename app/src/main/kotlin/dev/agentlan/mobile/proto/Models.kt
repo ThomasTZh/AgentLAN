@@ -33,6 +33,30 @@ data class Capabilities(
     val agentUpdates: Boolean = false,
     val fileDownload: Boolean = false,
     val questionCustomAnswers: Boolean = false,
+    /** Additive v1.5.1: host serves `session.autocomplete` for the `/` composer menu. */
+    val autocomplete: Boolean = false,
+)
+
+/**
+ * One `/` composer candidate from `session.autocomplete`
+ * (docs/host-protocol.md 8.10). [kind] is a display hint only; unknown kinds
+ * are rendered as generic candidates. [insertText] is the complete replacement
+ * for the active `/query` token, including its leading `/` and trailing space.
+ */
+@Serializable
+data class AutocompleteCandidate(
+    val kind: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val insertText: String = "",
+)
+
+/** Result of `session.autocomplete`; [candidates] stays in the host's rank order. */
+@Serializable
+data class AutocompleteResult(
+    val sessionId: String = "",
+    val trigger: String = "/",
+    val candidates: List<AutocompleteCandidate> = emptyList(),
 )
 
 @Serializable

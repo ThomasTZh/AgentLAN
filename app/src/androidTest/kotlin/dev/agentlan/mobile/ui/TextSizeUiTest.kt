@@ -15,10 +15,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -61,6 +63,9 @@ class TextSizeUiTest {
     val rule = createComposeRule()
 
     private fun bounds(tag: String): Rect = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+
+    private fun firstBounds(tag: String): Rect =
+        rule.onAllNodesWithTag(tag)[0].fetchSemanticsNode().boundsInRoot
 
     private fun unmergedBounds(tag: String): Rect =
         rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -296,7 +301,7 @@ class TextSizeUiTest {
             }
         }
         rule.waitForIdle()
-        val smallGutter = bounds("code-gutter").width
+        val smallGutter = firstBounds("code-gutter").width
         val smallColumn = textBounds("First column").width
         rule.onNodeWithTag("markdown-table").assertExists()
         rule.onNodeWithText("Heading").assertExists()
@@ -304,12 +309,15 @@ class TextSizeUiTest {
 
         preset.value = TextSizePreset.LARGE
         rule.waitForIdle()
-        val largeGutter = bounds("code-gutter").width
+        val largeGutter = firstBounds("code-gutter").width
         val largeColumn = textBounds("First column").width
         assertTrue("the code line-number gutter must scale with the text", largeGutter > smallGutter)
         assertTrue("table columns must widen with the text", largeColumn > smallColumn)
         rule.onNodeWithTag("markdown-table").assertExists()
-        rule.onNodeWithTag("code-text").assertTextEquals("val a = 1\nval b = 2")
+        val codeLines = rule.onAllNodesWithTag("code-text")
+        codeLines.assertCountEquals(2)
+        codeLines[0].assertTextEquals("val a = 1")
+        codeLines[1].assertTextEquals("val b = 2")
         rule.onNodeWithText("Heading").assertExists()
         rule.onNodeWithText("first list item").assertExists()
         rule.onNodeWithText("One").assertExists()

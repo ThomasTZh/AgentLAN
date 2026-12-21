@@ -126,6 +126,7 @@ test('DSH default capabilities match the implemented core and the shared key set
   assert.equal(caps.liveFollow, true);
   assert.equal(caps.sandboxPolicy, true);
   assert.equal(caps.agentUpdates, true);
+  assert.equal(caps.autocomplete, true);
   for (const value of Object.values(caps)) assert.equal(typeof value, 'boolean');
 });
 
@@ -142,9 +143,10 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(all.thinkingPicker, true);
   assert.equal(all.sandboxPolicy, true);
   assert.equal(all.agentUpdates, true);
+  assert.equal(all.autocomplete, true);
 
   const limited = computeDshCapabilities({
-    available: { rename: false, workspace: false, browse: false, files: false, images: false, search: false, interactions: false, sandbox: false },
+    available: { rename: false, workspace: false, browse: false, files: false, images: false, search: false, interactions: false, sandbox: false, autocomplete: false },
     models: [],
     thinking: [],
   });
@@ -161,10 +163,11 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(limited.interactions, false);
   assert.equal(limited.alerts, true);
   assert.equal(limited.sandboxPolicy, false);
+  assert.equal(limited.autocomplete, false);
 
   const overridden = computeDshCapabilities({
     available: {},
-    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, sandboxPolicy: false, agentUpdates: false, unknownFlag: true },
+    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, sandboxPolicy: false, agentUpdates: false, autocomplete: false, unknownFlag: true },
     models: [],
     thinking: [{ id: 'low', label: 'Low' }],
   });
@@ -175,5 +178,6 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(overridden.thinkingPicker, true);
   assert.equal(overridden.sandboxPolicy, false, 'explicit config can disable the sandbox policy capability');
   assert.equal(overridden.agentUpdates, false, 'explicit config can disable agent updates');
+  assert.equal(overridden.autocomplete, false, 'explicit config can disable skill autocomplete');
   assert.ok(!('unknownFlag' in overridden));
 });

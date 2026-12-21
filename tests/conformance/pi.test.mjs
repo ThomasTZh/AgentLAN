@@ -89,6 +89,7 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   // Pi has no subagent/agent-team runtime: no normalized agentUpdate rows.
   assert.equal(info.body.capabilities.agentUpdates, false);
   assert.equal(info.body.capabilities.fileDownload, true);
+  assert.equal(info.body.capabilities.autocomplete, true);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
   assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
@@ -974,4 +975,35 @@ test('Pi: interaction lifecycle, pending snapshots and reconnect resync', async 
     }),
     'not-found',
   );
+});
+
+// ---------------------------------------------------------- autocomplete ---
+
+test('Pi: session.autocomplete lists prompt templates, extension commands and skills', async (t) => {
+  const env = await startPi();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.autocomplete, true);
+  const session = await createSession(client, env.alpha);
+
+  const all = await client.request('session.autocomplete', { sessionId: session.id });
+  assert.equal(all.sessionId, session.id);
+  assert.equal(all.trigger, '/');
+  assert.deepEqual(all.candidates, [
+    { kind: 'command', name: 'fix-tests', description: '[p] Fix failing tests', insertText: '/fix-tests ' },
+    { kind: 'command', name: 'deploy', description: '[u] Deploy the app', insertText: '/deploy ' },
+    { kind: 'skill', name: 'skill:pdf-tools', description: '[u] Extract text from PDFs', insertText: '/skill:pdf-tools ' },
+  ]);
+
+  const pdf = await client.request('session.autocomplete', { sessionId: session.id, query: 'pdf' });
+  assert.deepEqual(pdf.candidates.map((item) => item.name), ['skill:pdf-tools']);
+  const fullName = await client.request('session.autocomplete', { sessionId: session.id, query: 'skill:pdf' });
+  assert.deepEqual(fullName.candidates.map((item) => item.name), ['skill:pdf-tools']);
+  const none = await client.request('session.autocomplete', { sessionId: session.id, query: 'zzz' });
+  assert.deepEqual(none.candidates, []);
+  const whitespace = await client.request('session.autocomplete', { sessionId: session.id, query: 'fix ' });
+  assert.deepEqual(whitespace.candidates, []);
+  assertErrorReply(await client.sendCommand('session.autocomplete', { sessionId: 'missing-session' }), 'not-found');
+  assertErrorReply(await client.sendCommand('session.autocomplete', {}), 'bad-request');
 });

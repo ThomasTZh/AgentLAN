@@ -167,6 +167,7 @@ const RESULT_VALIDATORS = Object.freeze({
   'session.stop': (data) => typeof data.stopped === 'boolean',
   'session.setModel': (data) => isPlainObject(data.session),
   'session.setThinking': (data) => isPlainObject(data.session),
+  'session.autocomplete': (data) => typeof data.trigger === 'string' && Array.isArray(data.candidates),
   'workspace.list': (data) => Array.isArray(data.workspaces),
   'workspace.browse': (data) => typeof data.path === 'string' && Array.isArray(data.entries),
   'interactions.answer': (data) => typeof data.interactionId === 'string',

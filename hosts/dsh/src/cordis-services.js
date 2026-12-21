@@ -512,6 +512,9 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     // DSH's sandbox-policy service is the single owner of the file-effect
     // policy; approval and preset services add their own fields when mounted.
     sandbox: Boolean(readService(ctx, 'sandboxPolicy')),
+    // The session-addressed skill catalog is the prompt-capable part of DSH
+    // web's `/` menu; without it the composer has no DSH candidates.
+    autocomplete: Boolean(readService(ctx, 'sessionSkillCatalog')),
   };
 
   async function listSessions({ signal } = {}) {
@@ -668,6 +671,38 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     await Promise.all(workers);
     found.sort((left, right) => left.index - right.index);
     return found.slice(0, SEARCH_FALLBACK_LIMIT).map(({ sessionId, snippet }) => ({ sessionId, snippet }));
+  }
+
+  /**
+   * List the user-invocable skills DSH's own `skills/list` Remote would serve
+   * for one Session composition. This is the prompt-capable `/` source the
+   * AgentLAN composer autocompletes; it never activates a cold Agent or loads
+   * a skill body.
+   *
+   * @param {string} sessionId
+   * @returns {Promise<{ name: string, description: string, modelInvocable: boolean, path?: string, whenToUse?: string }[]>}
+   */
+  async function listSkills(sessionId) {
+    const catalog = readService(ctx, 'sessionSkillCatalog');
+    if (!catalog || typeof catalog.list !== 'function') {
+      throw new HostError('not-supported', 'Not supported yet: skill and tool autocomplete.');
+    }
+    let result;
+    try {
+      result = await catalog.list({ sessionId });
+    } catch (error) {
+      throw mapDshError(error);
+    }
+    if (!Array.isArray(result?.skills)) return [];
+    return result.skills
+      .filter((skill) => skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.length > 0)
+      .map((skill) => ({
+        name: skill.name,
+        description: typeof skill.description === 'string' ? skill.description : '',
+        modelInvocable: skill.modelInvocable !== false,
+        ...(typeof skill.path === 'string' && skill.path.length > 0 ? { path: skill.path } : {}),
+        ...(typeof skill.whenToUse === 'string' && skill.whenToUse.length > 0 ? { whenToUse: skill.whenToUse } : {}),
+      }));
   }
 
   async function searchSessions(query) {
@@ -1201,6 +1236,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     available,
     listSessions,
     getSession,
+    listSkills,
     searchSessions,
     createSession,
     readSessionEvents,

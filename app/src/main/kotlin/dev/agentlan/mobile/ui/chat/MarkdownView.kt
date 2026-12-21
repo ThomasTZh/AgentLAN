@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -72,11 +73,15 @@ import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
  * [MarkdownTableLayout] and scroll horizontally when wider than the viewport,
  * so long cells stay readable on a phone. Fenced code stays syntax-highlighted
  * on `codeBackground` with a 1dp `outlineVariant` border, a Muted line-number
- * gutter for blocks of two or more lines, and its own Copy action. From v1.4
- * the table width plan and the line-number gutter scale with the whole-app
- * text-size preset so cells and line numbers stay readable at Large. All prose
- * is inside a [SelectionContainer], so long-press uses Android's native text
- * selection instead of any custom context menu.
+ * gutter for blocks of two or more lines, and its own Copy action. Each
+ * logical source line is its own Row with its own gutter number, so a long
+ * line that soft-wraps onto continuation rows keeps one number aligned with
+ * its first row and continuation rows stay unnumbered under the code column.
+ * From v1.4 the table width plan and the line-number gutter scale with the
+ * whole-app text-size preset so cells and line numbers stay readable at Large.
+ * All prose is inside a [SelectionContainer], so long-press uses Android's
+ * native text selection instead of any custom context menu; the code gutter is
+ * excluded from that selection so copied text never contains line numbers.
  */
 @Composable
 fun MarkdownView(
@@ -564,10 +569,15 @@ private fun CodeBlockView(
     val extra = LocalAgentLanExtraColors.current
     val subtle = MaterialTheme.colorScheme.onSurfaceVariant
     val textScale = LocalAgentLanTextScale.current
-    val highlighted = remember(block.code, block.language, palette) {
-        CodeHighlighter.highlight(block.code, block.language, palette)
+    // One highlighted entry per logical source line. Each line gets its own
+    // row below; a soft-wrapped line grows taller inside its row without ever
+    // consuming or shifting the gutter number of the following logical line.
+    val highlightedLines = remember(block.code, block.language, palette) {
+        CodeHighlighter.highlightLines(block.code, block.language, palette)
     }
-    val lineCount = remember(block.code) { block.code.split('\n').size }
+    val lineCount = highlightedLines.size
+    val showGutter = lineCount >= 2
+    val gutterWidth = ((lineCount.toString().length * 8 + 4).dp) * textScale
     val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
     Card(
         colors = CardDefaults.cardColors(containerColor = extra.codeBackground),
@@ -597,33 +607,47 @@ private fun CodeBlockView(
                     )
                 }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-            ) {
-                if (lineCount >= 2) {
-                    val digits = lineCount.toString().length
-                    Text(
-                        text = (1..lineCount).joinToString("\n"),
-                        style = codeStyle,
-                        color = extra.muted,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier
-                            .width((digits * 8 + 4).dp * textScale)
-                            .testTag("code-gutter"),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                }
-                SelectionContainer {
-                    Text(
-                        text = highlighted,
-                        style = codeStyle,
-                        color = palette.punctuation,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("code-text"),
-                    )
+            // One Row per logical source line: the gutter number shares the
+            // row with the code text, so it stays on that line's first visual
+            // row while any soft-wrapped continuation rows sit beneath the
+            // code column without a number. A single SelectionContainer keeps
+            // cross-line selection working; DisableSelection keeps the gutter
+            // out of the selected/copied text.
+            SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                ) {
+                    highlightedLines.forEachIndexed { index, line ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            if (showGutter) {
+                                DisableSelection {
+                                    Text(
+                                        text = (index + 1).toString(),
+                                        style = codeStyle,
+                                        color = extra.muted,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier
+                                            .width(gutterWidth)
+                                            .testTag("code-gutter"),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Text(
+                                text = line,
+                                style = codeStyle,
+                                color = palette.punctuation,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("code-text"),
+                            )
+                        }
+                    }
                 }
             }
         }

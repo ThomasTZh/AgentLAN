@@ -55,6 +55,26 @@ const PREFILL_MS = Number.isInteger(Number(process.env.STUB_PI_PREFILL_MS)) && p
 const HOLD_MS = Number.isInteger(Number(process.env.STUB_PI_HOLD_MS)) && process.env.STUB_PI_HOLD_MS !== undefined
   ? Number(process.env.STUB_PI_HOLD_MS)
   : 30_000;
+const COMMANDS = readJsonEnv('STUB_PI_COMMANDS', [
+  {
+    name: 'fix-tests',
+    description: 'Fix failing tests',
+    source: 'prompt',
+    sourceInfo: { path: '/home/me/.pi/agent/prompts/fix-tests.md', source: 'local', scope: 'project', origin: 'top-level' },
+  },
+  {
+    name: 'deploy',
+    description: 'Deploy the app',
+    source: 'extension',
+    sourceInfo: { path: '/home/me/.pi/agent/extensions/deploy.ts', source: 'local', scope: 'user', origin: 'top-level' },
+  },
+  {
+    name: 'skill:pdf-tools',
+    description: 'Extract text from PDFs',
+    source: 'skill',
+    sourceInfo: { path: '/home/me/.pi/agent/skills/pdf-tools/SKILL.md', source: 'auto', scope: 'user', origin: 'top-level' },
+  },
+]);
 
 const models = readJsonEnv('STUB_PI_MODELS', [
   { id: 'stub-model', name: 'Stub Model', provider: 'stub', reasoning: true, input: ['text', 'image'] },
@@ -410,6 +430,9 @@ async function handleCommand(command) {
       return;
     case 'get_messages':
       respond(command.id, 'get_messages', { messages: [] });
+      return;
+    case 'get_commands':
+      respond(command.id, 'get_commands', { commands: COMMANDS });
       return;
     case 'prompt':
       void handlePrompt(command);

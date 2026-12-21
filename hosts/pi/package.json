@@ -12,6 +12,7 @@
   "exports": {
     ".": "./src/index.js",
     "./host": "./src/pi-host.js",
+    "./autocomplete": "./src/autocomplete.js",
     "./rpc": "./src/pi-rpc.js",
     "./catalog": "./src/session-catalog.js",
     "./normalize": "./src/normalize.js",

@@ -32,7 +32,7 @@ AgentLAN is for following and answering AI coding assistant sessions running on 
 | Network | Private LAN/Wi-Fi only: no cloud, accounts, telemetry, relay or tunnel |
 | Licence | MIT for original code, documentation, icons and assets; see [LICENSE](LICENSE) |
 
-Current release **v1.5**: see [RELEASE-NOTES.md](RELEASE-NOTES.md) and the [GitHub releases](https://github.com/ThomasTZh/AgentLAN/releases); settled behaviour is in [docs/product-brief.md](docs/product-brief.md) section 22 (v1.4, v1.3 and v1.2 additions in sections 21, 20 and 19), the v1.1 contracts remain in [docs/v1.1-interaction-spec.md](docs/v1.1-interaction-spec.md), and the v1.2-v1.5 theme mappings are in [docs/theme.md](docs/theme.md) sections 7-10.
+Current release **v1.5.1**: see [RELEASE-NOTES.md](RELEASE-NOTES.md) and the [GitHub releases](https://github.com/ThomasTZh/AgentLAN/releases); settled behaviour is in [docs/product-brief.md](docs/product-brief.md) section 23 (v1.5, v1.4, v1.3 and v1.2 additions in sections 22, 21, 20 and 19), the v1.1 contracts remain in [docs/v1.1-interaction-spec.md](docs/v1.1-interaction-spec.md), and the v1.2-v1.5.1 theme mappings are in [docs/theme.md](docs/theme.md) sections 7-11.
 
 ## Features
 
@@ -41,24 +41,24 @@ Current release **v1.5**: see [RELEASE-NOTES.md](RELEASE-NOTES.md) and the [GitH
 | Connections | Named LAN hosts; add by Wi-Fi discovery, LAN address + six-digit PIN, or pairing QR; edit, remove and switch; only the active connection's chats are shown | [protocol](docs/host-protocol.md) |
 | Permissions | Android 17+: `ACCESS_LOCAL_NETWORK` with in-app rationale, banner, Settings recovery and gating of discovery, manual entry, QR and saved-host reconnects (a cold start with saved hosts but no permission lands on Connect with guidance); Android 13+: `NEARBY_WIFI_DEVICES` (`neverForLocation`) for discovery; no location permission; Android 10-16 needs no local-network permission | [first run and pairing](docs/install.md#first-run-and-pairing) |
 | Chat list | Search titles and message text; capability-gated rename/pin/archive/delete; `Working` only while a live run is confirmed; offline cache and per-chat drafts | [docs/product-brief.md](docs/product-brief.md) |
-| Native chat | Green right-aligned user bubbles, unlabelled Markdown (headings, lists, quotes, GFM tables, fenced code with copy, links), system cards and timestamps; opens at the newest message; positional bottom pinning, `Jump to latest`, bare previous/next user-message arrows | [product brief](docs/product-brief.md) sections 19-22, [theme](docs/theme.md) sections 7-10 |
+| Native chat | Green right-aligned user bubbles, unlabelled Markdown (headings, lists, quotes, GFM tables, fenced code with per-line numbers and copy, links), system cards and timestamps; opens at the newest message; positional bottom pinning, `Jump to latest`, bare previous/next user-message arrows | [product brief](docs/product-brief.md) sections 19-23, [theme](docs/theme.md) sections 7-11 |
 | Work details | One collapsible group per assistant turn with a live activity title or `Completed in <duration>` from real host timing; `Think` member row; Compact/Standard/Detailed/Verbose and collapse modes | [docs/product-brief.md](docs/product-brief.md) |
 | Delivery ticks | Always-visible Sent/Read checks on every user bubble: Pi exact (prefill start to first output), DSH cloud approximation | [protocol](docs/host-protocol.md) section 10.5 |
-| Composer | Floating input; gallery/camera/file attachments when advertised; model and per-model thinking pickers; Stop replaces Send while working; drafts auto-save; no queue, steer or voice | [docs/product-brief.md](docs/product-brief.md) |
+| Composer | Floating input with no placeholder; `/` skills and commands autocomplete when the host advertises it; `Expand`/`Collapse` for drafts over five visual rows; gallery/camera/file attachments when advertised; model and per-model thinking pickers; Stop replaces Send while working; drafts auto-save; no queue, steer or voice | [docs/product-brief.md](docs/product-brief.md) section 23 |
 | Approvals and questions | Blocking FIFO sheets: confirm, choice (single/multi-select, typed custom answer, Skip where allowed), free text, editor and question batches; first answer wins; pending survives reconnect | [product brief](docs/product-brief.md) section 22 |
 | Agent updates | DSH subagent and Agent Teams records as collapsed expandable rows in the main chat; Pi keeps plain notice cards | [hosts/dsh/README.md](hosts/dsh/README.md) |
 | Local-file downloads | Host path or `file://` link asks first, then downloads through authenticated `GET /agentlan/v1/download` into Android Downloads (MediaStore), with progress, duplicate names, unicode/spaces and large files; explicit missing/invalid/offline/unsupported states | [security](docs/security.md), [protocol](docs/host-protocol.md) section 5.5 |
 | Background alerts | One foreground service watching saved connections with alerts on and a saved PIN; channels for approvals/questions, finished runs and errors; private notifications with no PINs, cookies or transcripts; tapping opens the exact chat; viewing a chat clears that chat's notifications; Recents swipe or `Stop AgentLAN` stops everything | [security](docs/security.md) section 3.6 |
 | Settings | Appearance (System/Light/Dark, text size Small/Normal/Large), Chat display, Notifications, Local network, Nearby devices, Alerts, read-only Sandbox permissions, Background, Battery | [docs/product-brief.md](docs/product-brief.md) |
-| Theme and icon | Dual-mode v1.1 palette with explicit Material 3 roles; v1.2-v1.5 mappings in the theme doc; dark-surface lazy-robot launcher icon with Android 13+ monochrome layer (light alternative kept, not wired) | [theme](docs/theme.md), [assets/icon/README.md](assets/icon/README.md) |
+| Theme and icon | Dual-mode v1.1 palette with explicit Material 3 roles; v1.2-v1.5.1 mappings in the theme doc; dark-surface lazy-robot launcher icon with Android 13+ monochrome layer (light alternative kept, not wired) | [theme](docs/theme.md), [assets/icon/README.md](assets/icon/README.md) |
 | Offline | Last opened chats readable from a private read-only cache; drafts persist; Send disabled offline; nothing auto-sent on reconnect | |
 
 ### Supported hosts
 
 | Host | Runs as | Default port | Notes | README |
 | --- | --- | --- | --- | --- |
-| DSH helper (`@agentlan/dsh-host`) | DSH plugin loaded inside `dsh web` (tested DSH 0.2.1-rc.2); DSH keeps its web UI and shared sessions | **3083** | Full DSH set: rename/pin/archive, search, browse, model/thinking pickers, images/files, approvals/questions, read-only sandbox policy, collapsed Agent Teams/subagent rows, delivery ticks | [hosts/dsh/README.md](hosts/dsh/README.md) |
-| Pi host (`@agentlan/host-pi`) | Node host owning live Pi sessions: one `pi --mode rpc` child per live session (Pi 1.4.0 tested), plus a loopback desktop page | **7691** | Rename/delete, search, browse, model/thinking pickers, images/files, extension-dialog approvals/questions, exact delivery ticks; no pin/archive, sandbox policy, agent updates or typed question answers | [hosts/pi/README.md](hosts/pi/README.md) |
+| DSH helper (`@agentlan/dsh-host`) | DSH plugin loaded inside `dsh web` (tested DSH 0.2.1-rc.2); DSH keeps its web UI and shared sessions | **3083** | Full DSH set: rename/pin/archive, search, browse, model/thinking pickers, images/files, approvals/questions, read-only sandbox policy, collapsed Agent Teams/subagent rows, delivery ticks, skill autocomplete | [hosts/dsh/README.md](hosts/dsh/README.md) |
+| Pi host (`@agentlan/host-pi`) | Node host owning live Pi sessions: one `pi --mode rpc` child per live session (Pi 1.4.0 tested), plus a loopback desktop page | **7691** | Rename/delete, search, browse, model/thinking pickers, images/files, extension-dialog approvals/questions, exact delivery ticks, command/skill autocomplete; no pin/archive, sandbox policy, agent updates or typed question answers | [hosts/pi/README.md](hosts/pi/README.md) |
 | Shared toolkit (`@agentlan/host-shared`) | Zero-dependency Node 22 ESM library used by both hosts | - | Protocol validation, PIN auth and cookies, private-LAN guard, mDNS, RFC 6455 WebSocket/HTTP server, uploads, downloads, workspace browser, interactions, catalog refresh | [hosts/shared/README.md](hosts/shared/README.md) |
 
 Both hosts: mDNS `_agentlan._tcp` (TXT `version=1`, `harness`, `name`) on private LAN interfaces only; PIN in `~/.config/agentlan/<harness>/pin` (mode `0600`); private-LAN peers only; rate-limited PIN login with an `HttpOnly; SameSite=Strict` session cookie; upload limits and workspace boundaries; address and PIN printed on the host console at startup.
@@ -125,7 +125,9 @@ flowchart TD
 | Read-only sandbox (v1.3+) | The app shows the host's current policy; there is no edit control and no setter command; DSH's vocabulary covers file effects only (no network field); Pi shows `Not supported by this host` |
 | Agent updates follow the host | DSH folds subagent and Agent Teams records from the main session's durable log; plugin-only task-board state is not read; the inline `Tasks` plan comes from the team creation call and later notices; Pi shows plain notice cards |
 | DSH launch reliability partly external | The port-8080 orphaned local-ai router cause is fixed in the external `swift_inference.py` (installed at `~/.config/local-ai/swift_inference.py`); the helper adds installer validation/rollback and `dsh-launch-diag.mjs`; manual `ss -ltnp 'sport = :8080'` and `fuser -k 8080/tcp` remain the fallback for an incompatible owner and before deployment; in a sandbox with `~/.dsh` read-only, `dsh --dump-config` cannot run against the live profile |
-| DSH live-follow nuance | Opening a DSH chat while a step streams shows the pre-open text when that step commits; later steps stream live |
+| Skills and commands autocomplete (v1.5.1) | Lists only candidates a sent prompt can run: DSH user-invocable skills (host commands excluded), Pi prompt templates, extension commands and skills (Pi TUI built-ins excluded); no tool-name completion or `@` references; the host's order is kept without extra sorting; hosts without `autocomplete` show no menu |
+| Composer expansion (v1.5.1) | `Expand` appears after more than five visual rows and caps the input at 75% of the remaining input-area height, never below the compact five-row height (in a short window or with the keyboard open it stays compact and scrolls internally); the expanded state is saved per chat |
+| DSH live-follow nuance (v1.5.1) | In-flight streaming thinking/answer rows are kept when a chat is opened or re-entered while a step streams, and later chunks keep updating the same rows; a DSH helper that starts or reloads after an attempt's stream began cannot recover that attempt's pre-start text, so that step appears when it settles durably and later steps stream live |
 | Pairing pages | The DSH page shows the URI and QR fields but no QR bitmap; the Pi page renders an inline SVG QR (drops the optional `name` if the URI would be too long) |
 | Unknown harnesses | Shown as "not supported yet"; the host still serves discovery, `/info` and `hello` |
 | Jump to latest and keyboard (v1.4) | The half-viewport threshold uses a 56 dp estimate for uncomposed rows (approximate in that edge); the floating arrow can overlap the newest row; keyboard lift relies on the platform reporting `WindowInsets.ime`, and only Gboard was exercised |
@@ -134,7 +136,7 @@ flowchart TD
 | Local-file downloads (v1.5) | Host-wide regular files (the chosen behaviour); the PIN and session cookie are the confidentiality gate; saved to Android Downloads through MediaStore; `HEAD` and Range are not in v1; no artificial size cap |
 | Upstream DSH new-chat stall (v1.5) | With an isolated or freshly restarted DSH while the app auto-reconnects, the first `sessions.create` can block DSH's Node main thread; the app's 18 s `busy` bound covers responsive stalls only and its 20 s timeout then shows "The host did not answer in 20s." Restart DSH, stop the app or wait for reconnecting before an isolated DSH and the first new chat; remove stale `storages/.*.tmp` and an empty half-created session directory only if the chat never appears ([docs/testing.md](docs/testing.md) section 5.8). The live DSH helper did not include the timeout change at QA time. |
 | No Play Store release | Install the signed release APK from the GitHub release, or build and install the debug APK from this repository |
-| Documented token exceptions | Light Muted `#80868B` is 3.68:1 on white and is used only for code line numbers/comments; light `outline` is a non-text boundary. The v1.1-v1.5 palette applies to the Android app; host web pairing and desktop pages keep their existing styling. The launcher icon keeps its documented `#57c896` / `#0b1a14` colours. |
+| Documented token exceptions | Light Muted `#80868B` is 3.68:1 on white and is used only for code line numbers/comments; light `outline` is a non-text boundary. The v1.1-v1.5.1 palette applies to the Android app; host web pairing and desktop pages keep their existing styling. The launcher icon keeps its documented `#57c896` / `#0b1a14` colours. |
 
 ## Security
 
@@ -152,13 +154,13 @@ Complete threat model, controls and residual risks: [docs/security.md](docs/secu
 
 ## Screenshots
 
-Sanitised fixture captures from the v1.5 verification runs (no real account, transcript or PIN); more in [docs/verification/README.md](docs/verification/README.md).
+Sanitised fixture captures from the v1.5.1 verification runs (no real account, transcript or PIN); more in [docs/verification/README.md](docs/verification/README.md).
 
-| Chat, delivery ticks and navigation | Typed question sheet |
+| Skills and commands autocomplete | Code-block line numbers and empty composer |
 | --- | --- |
-| ![Chat with fixture download links, green user bubble, Sent/Read ticks, overlay navigation arrows and model/thinking chips](docs/verification/screenshots/chat-download-links.png) | ![Question sheet with option rows, Type your answer, Skip and Submit](docs/verification/screenshots/question-single.png) |
+| ![Composer in a fixture chat with the slash autocomplete list showing code-review and brainstorm above the input, and code-block line numbers behind it](docs/verification/screenshots/autocomplete-dsh-skills.png) | ![Code blocks with aligned line numbers, a numbered blank line and a 12-line block above the empty composer with no placeholder](docs/verification/screenshots/composer-empty.png) |
 
-*Left: a sanitised fixture chat showing the green user bubble, delivery ticks, navigation arrows and model/thinking chips. Right: a typed question sheet with `Skip` and `Submit`.*
+*Left: the `/` skills menu over a fixture chat, with a numbered code block behind it. Right: aligned line numbers (including a blank logical line and double digits) above an empty composer with no placeholder.*
 
 ## Quick start
 
@@ -243,11 +245,12 @@ Full procedures: [docs/install.md](docs/install.md).
 
 | Release | Assets | Summary |
 | --- | --- | --- |
-| [v1.5](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.5) (current) | `AgentLAN-v1.5.apk`, `AgentLAN-v1.5.apk.sha256` | Android 17 local-network access, local-file downloads, typed question answers, new-chat defaults, Working state, viewed-chat notifications, green user bubbles, ticks, arrows and Agent Teams work; versionCode 7 |
+| [v1.5.1](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.5.1) (current) | `AgentLAN-v1.5.1.apk`, `AgentLAN-v1.5.1.apk.sha256` | `/` skills and commands autocomplete, per-line code-block numbers, composer placeholder removal and long-input expansion, re-entry work-details fix; versionCode 8 |
+| [v1.5](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.5) | `AgentLAN-v1.5.apk`, `AgentLAN-v1.5.apk.sha256` | Android 17 local-network access, local-file downloads, typed question answers, new-chat defaults, Working state, viewed-chat notifications, green user bubbles, ticks, arrows and Agent Teams work; versionCode 7 |
 | [v1.4](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.4) | `AgentLAN-v1.4.apk` + `.sha256` | Whole-app text sizes, positional scroll and half-screen Jump to latest, keyboard lift, DSH launch reliability |
 | [v1.3](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.3), [v1.2](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.2), [v1.1](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.1), [v1.0](https://github.com/ThomasTZh/AgentLAN/releases/tag/v1.0) | `AgentLAN-v1.3.apk` and earlier artifacts | Earlier releases and artifacts remain available and unchanged |
 
-[v1.5 release notes](RELEASE-NOTES.md) list the assets, APK SHA-256 `32fecca5621342c44c2b98ed277631d397bbe6f8844bb9eb14274632ebb238aa`, release certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`, what changed and notes. v1.5 is signed with the same key as v1.4-v1.0, so it installs as an update and keeps saved connections, PINs, drafts, cache and settings; verify with `sha256sum -c AgentLAN-v1.5.apk.sha256`. The debug APK built above is the artifact exercised by the device suites; the release APK is signed from the same source (see [Release build](docs/install.md#release-build)). There is no Play Store release.
+[v1.5.1 release notes](RELEASE-NOTES.md) list the assets, APK SHA-256 `e7e794553877090e7badb6ebd63e14b91b7fc4e37e8a325abaaadc4e92b52d0f`, release certificate SHA-256 `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`, what changed and notes. v1.5.1 is signed with the same key as v1.5-v1.0, so it installs as an update and keeps saved connections, PINs, drafts, cache and settings; verify with `sha256sum -c AgentLAN-v1.5.1.apk.sha256`. The debug APK built above is the artifact exercised by the device suites; the release APK is signed from the same source (see [Release build](docs/install.md#release-build)). There is no Play Store release.
 
 ## Layout
 
@@ -269,48 +272,47 @@ Third-party attribution, licences and provenance are in [THIRD_PARTY.md](THIRD_P
 
 ## Results
 
-Current v1.5 verification record (clean release tree and ASUS Android 15 testing phone; full commands and evidence in [docs/testing.md](docs/testing.md) and [docs/verification/README.md](docs/verification/README.md)):
+Current v1.5.1 verification record (clean release tree and ASUS Android 15 testing phone; full commands and evidence in [docs/testing.md](docs/testing.md) and [docs/verification/README.md](docs/verification/README.md)):
 
 | Check | Outcome |
 | --- | --- |
-| Host suites (`cd hosts/shared && node --test`, then `hosts/dsh`, `hosts/pi`) | **Passed:** 122, 132 and 79 tests; fake DSH services and a stub Pi child, no live harness or model |
-| Conformance (`node --test tests/conformance/*.test.mjs`) | **Passed:** 22 tests against the real hosts over HTTP/WebSocket |
-| All Node tests (`node --test`) | **Passed:** 355 tests, 0 failures |
-| Android JVM tests (`./gradlew :app:testDebugUnitTest`) | **Passed:** 738 tests in 62 classes, 0 failures, 0 errors, 0 skipped |
+| Host suites (`cd hosts/shared && node --test`, then `hosts/dsh`, `hosts/pi`) | **Passed:** 124, 146 and 89 tests; fake DSH services and a stub Pi child, no live harness or model |
+| Conformance (`node --test tests/conformance/*.test.mjs`) | **Passed:** 24 tests against the real hosts over HTTP/WebSocket |
+| All Node tests (`node --test`) | **Passed:** 383 tests, 0 failures |
+| Android JVM tests (`./gradlew :app:testDebugUnitTest`) | **Passed:** 751 tests in 64 classes, 0 failures, 0 errors, 0 skipped |
 | Android lint (`./gradlew :app:lintDebug`) | **Passed:** 0 errors, 26 warnings, 2 hints |
-| APK builds (`./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`) | **Passed:** debug APK 41,643,229 bytes (SHA-256 `ef4af535705edbab2ea992250e557bfd9f362ba3c7614e4d45dd268311c25792`), instrumented test APK 3,138,472 bytes; package `dev.agentlan.mobile`, label AgentLAN, versionName 1.5, versionCode 7, minSdk 29, targetSdk 37, compileSdk 37 |
-| Instrumented Compose UI (Android 15 phone) | **Passed:** `OK (254 tests)`, 27 classes, 0 failures |
-| Signed v1.5 release APK | **Passed:** 32,773,850 bytes, SHA-256 `32fecca5621342c44c2b98ed277631d397bbe6f8844bb9eb14274632ebb238aa`, byte-identical across clean builds; APK Signature Scheme v2 and `zipalign` checks passed, versionCode 7, versionName 1.5 |
-| Clean release tree | **Passed:** 427 files; 355 Node tests; full Gradle build (BUILD SUCCESSFUL in 1m 53s, 132 tasks); 738 JVM tests; lint 0 errors; `SHA256SUMS.txt`, link/fence, syntax and hygiene checks |
-| v1.5 device verification | **Passed with limits** (below); screenshots and measurements in [docs/verification/](docs/verification/README.md) |
-| Theme on the Android 15 phone | **Passed:** green user bubble `#1E3A2B`, ticks `#BDC1C6`/`#8AB4F8`, arrows, dialog/sheet and page tokens measured; **0 px** of the v1.0 mint/green palette in all 17 app captures |
-| Monochrome launcher icon | **Passed:** unchanged from v1.4; 15 adaptive layers in 5 densities; monochrome layers gray-only; release layers render identically to the assets |
-| v1.0-v1.4 artifacts and history | **Preserved:** release APKs and `.sha256` files on their GitHub Releases; source trees, tags and screenshots in history |
+| APK builds (`./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`) | **Passed:** debug APK 41,725,157 bytes (SHA-256 `11d82a254e3d7f6449abebed76b162d3ab507eb0eefceb452940cadee740547a`), instrumented test APK 3,220,900 bytes (the device-verified QA APK; the clean-tree rebuild differs only in a genericised test fixture path, see [docs/testing.md](docs/testing.md) section 5.10); package `dev.agentlan.mobile`, label AgentLAN, versionName 1.5.1, versionCode 8, minSdk 29, targetSdk 37, compileSdk 37 |
+| Instrumented Compose UI (Android 15 phone) | **Passed:** `OK (274 tests)`, 29 classes, 0 failures |
+| Signed v1.5.1 release APK | **Passed:** 32,839,382 bytes, SHA-256 `e7e794553877090e7badb6ebd63e14b91b7fc4e37e8a325abaaadc4e92b52d0f`, byte-identical across clean builds; APK Signature Scheme v2 and `zipalign` checks passed, versionCode 8, versionName 1.5.1 |
+| Clean release tree | **Passed:** 438 files; 383 Node tests; full Gradle build (JVM 751 tests, lint 0 errors, debug/androidTest/release APKs); `SHA256SUMS.txt`, link/fence, syntax and hygiene checks |
+| v1.5.1 device verification | **Passed with limits** (below); screenshots and measurements in [docs/verification/](docs/verification/README.md) |
+| Monochrome launcher icon | **Passed:** unchanged from v1.5; 15 adaptive layers in 5 densities; monochrome layers gray-only; release layers render identically to the assets |
+| v1.0-v1.5 artifacts and history | **Preserved:** release APKs and `.sha256` files on their GitHub Releases; source trees, tags and screenshots in history |
 
-**Verification limits** (full record in [docs/testing.md](docs/testing.md) section 5.9 and [docs/verification/README.md](docs/verification/README.md)):
+**Verification limits** (full record in [docs/testing.md](docs/testing.md) section 5.10 and [docs/verification/README.md](docs/verification/README.md)):
 
-- **Android 17 verified on the user's phone only.** QA had an ASUS Android 15 phone only; the user verified the Android 17 first-run `ACCESS_LOCAL_NETWORK` prompt, grant, denial/Settings recovery and connection. Android 15 runs confirm the Android 10-16 gating; unit and Compose tests cover both branches. There is no QA capture of the Android 17 system UI.
-- **Fixture-driven device cases.** Downloads, typed answers, Working state, viewed-chat notifications, bubble width and arrows ran against protocol-faithful fixtures (isolated DSH host and stub Pi); live DSH (3083) and Pi (7691) hosts were connected read-only with no prompts. One isolated real-DSH default-thinking check sent two short cloud turns. The device-verified artifact is the debug build; the signed release APK was verified by signature, `zipalign`, badging, launcher-layer and checksum checks but not installed on a phone.
-- **No camera QR scanning with a physical target** in v1.0-v1.5; Pi QR pairing was verified with the exact `/pairing` QR image through the gallery/pick path and the decode path is covered by unit and instrumented tests.
-- **No new performance profiling in v1.5.** The v1.2 stability and latency record is in [docs/testing.md](docs/testing.md) section 5.3; v1.5 timings are in section 5.9.
+- **Android 17 verified on the user's phone only.** QA had an ASUS Android 15 phone only; the user verified the Android 17 first-run `ACCESS_LOCAL_NETWORK` prompt, grant, denial/Settings recovery and connection in v1.5. Android 15 runs confirm the Android 10-16 gating; unit and Compose tests cover both branches. There is no QA capture of the Android 17 system UI, and the v1.5.1 device checks ran on the ASUS Android 15 phone.
+- **Fixture-driven device cases.** v1.5.1 autocomplete (DSH skills and Pi commands/skills), re-entry work details, code-block numbering, the composer, Working state, notifications and scroll ran against protocol-faithful fixture hosts (isolated DSH and stub Pi); both live hosts were reloaded for v1.5.1 and connected read-only with no prompts. The device-verified artifact is the debug build; the signed release APK was verified by signature, `zipalign`, badging, launcher-layer and checksum checks but not installed on a phone.
+- **No camera QR scanning with a physical target** in v1.0-v1.5.1; Pi QR pairing was verified with the exact `/pairing` QR image through the gallery/pick path and the decode path is covered by unit and instrumented tests.
+- **No new performance profiling in v1.5.1.** The v1.2 stability and latency record is in [docs/testing.md](docs/testing.md) section 5.3; v1.5 timings are in section 5.9.
 - **Wireless debugging serial caveat.** A serial containing `:` makes Gradle's `connectedDebugAndroidTest` exit non-zero even when every test passes (AGP 9.4.0 / UTP key mismatch); the raw `adb shell am instrument` run above is authoritative.
-- **Recorded device state.** System heads-up notifications were disabled for deterministic QA navigation and restored; the public v1.5 set has no heads-up banner. QA's ASUS test phone keeps the fixture connections and test package (not part of the release). TalkBack voice output was not directly testable in QA.
+- **Recorded device state.** Heads-up notifications were back at one for the retest; the public v1.5.1 set has no heads-up banner. QA's ASUS test phone keeps the fixture connections and test package (not part of the release). TalkBack voice output was not directly testable in QA. The wrapped-line screenshot case contains a local path in its fixture and is not published; its measurements are recorded in [docs/verification/README.md](docs/verification/README.md).
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [RELEASE-NOTES.md](RELEASE-NOTES.md) | Current v1.5 assets, checksum, what changed and notes |
+| [RELEASE-NOTES.md](RELEASE-NOTES.md) | Current v1.5.1 assets, checksum, what changed and notes |
 | [docs/README.md](docs/README.md) | Documentation index and suggested reading order |
-| [docs/product-brief.md](docs/product-brief.md) | Settled v1 product decisions and features, non-goals and platform policy; v1.5 additions in section 22, v1.4 in 21, v1.3 in 20, v1.2 in 19 |
+| [docs/product-brief.md](docs/product-brief.md) | Settled v1 product decisions and features, non-goals and platform policy; v1.5.1 additions in section 23, v1.5 in 22, v1.4 in 21, v1.3 in 20, v1.2 in 19 |
 | [docs/v1.1-interaction-spec.md](docs/v1.1-interaction-spec.md) | v1.1 source of truth: palette, Work details, symbol-only actions, nearby permission UX, shutdown and per-model thinking; v1.4 supersedes its Jump-to-latest record and v1.5 revises its ticks and user bubble |
-| [docs/theme.md](docs/theme.md) | Colour token record with v1.2-v1.5 element-to-colour and typography mappings in sections 7-10 |
-| [docs/host-protocol.md](docs/host-protocol.md) | Frozen v1 wire contract: endpoints, auth, commands, data objects, per-model thinking, `catalog`, turn timing, delivery ticks, read-only sandbox, `agentUpdate` rows, `fileDownload` and `questionCustomAnswers`, events, adapter contract and conformance list |
+| [docs/theme.md](docs/theme.md) | Colour token record with v1.2-v1.5.1 element-to-colour and typography mappings in sections 7-11 |
+| [docs/host-protocol.md](docs/host-protocol.md) | Frozen v1 wire contract: endpoints, auth, commands (including `session.autocomplete`), data objects, per-model thinking, `catalog`, turn timing, delivery ticks, read-only sandbox, `agentUpdate` rows, `fileDownload`, `questionCustomAnswers` and `autocomplete`, events, adapter contract and conformance list |
 | [docs/install.md](docs/install.md) | Reproduction environment, install/run/uninstall, DSH launch diagnostics and recovery, Pi launcher, first-run permissions, pairing, discovery and refused-connection troubleshooting |
 | [docs/adding-harnesses.md](docs/adding-harnesses.md) | How to add a harness adapter: protocol, capabilities, thinking, catalog, timing, ticks, sandbox, agent updates, events, auth/discovery/upload/interaction handling, server options, tests and "not supported yet" |
 | [docs/security.md](docs/security.md) | Security model, controls, residual risks and operator guidance |
-| [docs/testing.md](docs/testing.md) | Test policy, commands, coverage map, v1.5 verified results, device limits and artifact hygiene |
-| [docs/verification/README.md](docs/verification/README.md) | Sanitised v1.5 device screenshots and measurements |
+| [docs/testing.md](docs/testing.md) | Test policy, commands, coverage map, v1.5.1 verified results, device limits and artifact hygiene |
+| [docs/verification/README.md](docs/verification/README.md) | Sanitised v1.5.1 device screenshots and measurements |
 | Component READMEs | [app](app/README.md), [hosts/shared](hosts/shared/README.md), [hosts/dsh](hosts/dsh/README.md), [hosts/pi](hosts/pi/README.md), [assets/icon](assets/icon/README.md), [tests/conformance](tests/conformance/README.md), [tools](tools/README.md), [scripts](scripts/README.md) |
 | [THIRD_PARTY.md](THIRD_PARTY.md), [LICENSE](LICENSE) | Third-party notices and the project licence |
 

@@ -244,6 +244,66 @@ class ChatControllerTest {
     }
 
     @Test
+    fun autocompleteIsCapabilityGatedAndReturnsHostCandidates() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(autocomplete = true))
+        respondWith(
+            "session.autocomplete" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","trigger":"/","candidates":[{"kind":"skill","name":"code-review","description":"Review","insertText":"/code-review "},{"kind":"command","name":"skill:pdf","insertText":"/skill:pdf "}]}""",
+                    ),
+                )
+            },
+        )
+        val result = controller.autocomplete("co")
+        assertNull(result.error)
+        assertEquals("session.autocomplete", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","query":"co"}"""), transport.lastParams())
+        assertEquals(listOf("code-review", "skill:pdf"), result.candidates.map { it.name })
+        assertEquals("/code-review ", result.candidates.first().insertText)
+
+        // An empty query asks for the full catalog and omits the optional query key.
+        controller.autocomplete("")
+        assertEquals(jsonObjectOf("""{"sessionId":"s1"}"""), transport.lastParams())
+
+        // Host errors pass through without disturbing the draft or posting a notice.
+        respondWith(
+            "session.autocomplete" to {
+                HostResult.Err("not-supported", "Not supported yet: skill and tool autocomplete.")
+            },
+        )
+        val failed = controller.autocomplete("co")
+        assertEquals("Not supported yet: skill and tool autocomplete.", failed.error)
+        assertTrue(failed.candidates.isEmpty())
+        assertNull(controller.state.value.notice)
+
+        // Queries beyond the wire limit are rejected locally and never sent.
+        transport.reset()
+        val tooLong = controller.autocomplete("a".repeat(ComposerAutocomplete.MAX_QUERY_CHARS + 1))
+        assertTrue(tooLong.error != null)
+        assertTrue(tooLong.candidates.isEmpty())
+        assertTrue("over-limit queries must not reach the host", transport.calls.isEmpty())
+    }
+
+    @Test
+    fun autocompleteNeverCallsHostsWithoutTheCapabilityOrWhileOffline() = runBlocking {
+        val controller = controller()
+        online(controller, TestCapabilities.full.copy(autocomplete = false))
+        val gated = controller.autocomplete("co")
+        assertTrue(gated.error != null)
+        assertTrue(gated.candidates.isEmpty())
+        assertTrue("hosts without autocomplete must not be called", transport.calls.isEmpty())
+
+        val offline = controller()
+        offline.updateRuntime(hello(TestCapabilities.full), TestCapabilities.full)
+        val unavailable = offline.autocomplete("co")
+        assertTrue(unavailable.error != null)
+        assertTrue(unavailable.candidates.isEmpty())
+        assertTrue("offline chats must not call autocomplete", transport.calls.isEmpty())
+    }
+
+    @Test
     fun openLoadsSnapshotSortsCachesAndLoadsTheDraft() = runBlocking {
         cache.saveDraft("c1", "s1", "draft text", now = 1)
         val open = SessionOpen(

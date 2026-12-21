@@ -27,6 +27,7 @@ import {
   validateInteractionAnswer,
 } from '../../shared/src/index.js';
 import { computeDshCapabilities, resolveDshConfig } from './config.js';
+import { dshAutocompleteResult } from './autocomplete.js';
 import {
   approvalAnswerFromOutcome,
   approvalOutcomeFromAnswer,
@@ -330,6 +331,10 @@ export class DshAdapter {
 
     this.infoCache = new Map();
     this.transcripts = new Map();
+    // Sessions whose transcript state was created only from live stream frames
+    // (before any sessions.open). They are pruned at turn end; opening the
+    // session merges their in-flight state into the log rebuild first.
+    this.transientTranscripts = new Set();
     this.runs = new Map();
     this.turnRuns = new Map();
     // Sessions whose latest turn ended (or whose live agent reported idle).
@@ -365,6 +370,7 @@ export class DshAdapter {
       sessionStop: (params, ctx) => this.sessionStop(params, ctx),
       sessionSetModel: (params, ctx) => this.sessionSetModel(params, ctx),
       sessionSetThinking: (params, ctx) => this.sessionSetThinking(params, ctx),
+      sessionAutocomplete: (params, ctx) => this.sessionAutocomplete(params, ctx),
       workspaceList: (params, ctx) => this.workspaceList(params, ctx),
       workspaceBrowse: (params, ctx) => this.workspaceBrowse(params, ctx),
       interactionsAnswer: (params, ctx) => this.interactionsAnswer(params, ctx),
@@ -388,6 +394,7 @@ export class DshAdapter {
     this.catalog = buildCatalogPresentation(rawCatalog);
     const available = { ...(this.services.available ?? {}) };
     if (typeof this.services.subscribeInteractions !== 'function') available.interactions = false;
+    if (typeof this.services.listSkills !== 'function') available.autocomplete = false;
     this.available = available;
     this.capabilities = computeDshCapabilities({
       available,
@@ -899,6 +906,10 @@ export class DshAdapter {
       const itemEvents = state ? state.ingestDurable(event, { live: true }) : [];
       for (const outgoing of itemEvents) this.publish(sessionId, outgoing);
       await this.handleTurnEnd(sessionId, event);
+      if (this.transientTranscripts.has(sessionId)) {
+        this.transientTranscripts.delete(sessionId);
+        if (this.transcripts.get(sessionId) === state) this.transcripts.delete(sessionId);
+      }
       return;
     }
     // Durable assistant output is the read-tick fallback when no stream chunk
@@ -929,8 +940,21 @@ export class DshAdapter {
         }
       }
     }
-    const state = this.transcripts.get(sessionId);
-    if (!state) return;
+    let state = this.transcripts.get(sessionId);
+    if (!state) {
+      // An assistant attempt can start before the session's first open (for
+      // example from the desktop). Track its in-flight stream from the start
+      // frame so the first sessions.open can carry it over the log rebuild;
+      // chunks alone cannot register an attempt without that state.
+      if (!isPlainObject(frame) || frame.type !== 'start') return;
+      state = new TranscriptState(sessionId, {
+        now: this.now,
+        runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
+        agentUpdates: this.capabilities?.agentUpdates !== false,
+      });
+      this.transcripts.set(sessionId, state);
+      this.transientTranscripts.add(sessionId);
+    }
     const events = state.handleStreamFrame(frame);
     for (const outgoing of events) this.publish(sessionId, outgoing);
   }
@@ -1464,12 +1488,19 @@ export class DshAdapter {
         this.rememberTurn(sessionId, openTurn.turn, run.runId);
       }
 
+      const previousState = this.transcripts.get(sessionId);
       const state = TranscriptState.fromEvents(sessionId, events, {
         now: this.now,
         runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
         agentUpdates: this.capabilities?.agentUpdates !== false,
       });
+      // The durable log has no in-flight assistant stream until the attempt
+      // settles. Carry the live thinking/answer rows and attempt registrations
+      // from the previous state so a reopen during a streaming step keeps its
+      // work details and later chunks keep updating them.
+      state.carryLiveStateFrom(previousState, { events });
       this.transcripts.set(sessionId, state);
+      this.transientTranscripts.delete(sessionId);
 
       // Replay the live events/frames that landed during the log read, in
       // arrival order, so they are part of this snapshot and the live state.
@@ -1688,6 +1719,33 @@ export class DshAdapter {
     };
     this.infoCache.set(sessionId, info);
     return { session: this.summaryFromInfo(info) };
+  }
+
+  /**
+   * Composer autocomplete for the `/` trigger: DSH's user-invocable skills.
+   *
+   * DSH host commands are not candidates: they run through DSH's own
+   * command-execution RPC, while AgentLAN sends prompt text, so listing them
+   * would insert text DSH would treat as a plain message. A catalog that
+   * cannot be read yields the same empty group DSH web shows for a failed
+   * skill fetch; an unknown session is still `not-found`.
+   */
+  async sessionAutocomplete(params) {
+    if (this.capabilities?.autocomplete !== true || typeof this.services.listSkills !== 'function') {
+      throw notSupportedError('autocomplete');
+    }
+    let skills;
+    try {
+      skills = await this.services.listSkills(params.sessionId);
+    } catch (error) {
+      if (error instanceof HostError && (error.code === 'not-found' || error.code === 'not-supported')) throw error;
+      this.logger.warn('DSH skill catalog unavailable for autocomplete', {
+        sessionId: params.sessionId,
+        message: error?.message ?? String(error),
+      });
+      skills = [];
+    }
+    return dshAutocompleteResult(params.sessionId, skills, params.query);
   }
 
   async workspaceList() {
