@@ -168,9 +168,9 @@ exist alongside it.
   Multiple devices may hold independent sessions. A host restart invalidates
   all sessions; clients re-login with their stored PIN.
 - All endpoints except `GET /agentlan/v1/info` and `POST /agentlan/v1/login`
-  require the cookie, including the WebSocket upgrade and the upload endpoint.
-  Credentials are never placed in URLs. `POST /agentlan/v1/logout` revokes the
-  current token and clears the cookie.
+  require the cookie, including the WebSocket upgrade, the upload endpoint and
+  the download endpoint. Credentials are never placed in URLs.
+  `POST /agentlan/v1/logout` revokes the current token and clears the cookie.
 - The login body is limited to 8 KiB and must be a JSON object with a string
   `pin`; larger bodies get `413 bad-request` with the connection closed.
 
@@ -319,7 +319,9 @@ Alert notifications are intentionally minimal and private
   workspace validated by the workspace browser). Pi stores general files in a
   host-managed folder inside the chosen workspace and returns `workspacePath`;
   DSH stores uploads in its own host-managed location and hands them to DSH.
-  Hosts must not serve uploaded files back over HTTP in v1.
+  Uploads are not exposed through an upload-return URL in v1; the authenticated
+  download endpoint can still stream any readable regular file, including an
+  uploaded file, when its host path is requested (section 5.2).
 - Uploaded content is not scanned for malware and is not executed by the host.
   It is passed to the harness; the harness's own sandboxing and approval rules
   apply. Treat uploads as untrusted input for the harness.
@@ -327,7 +329,35 @@ Alert notifications are intentionally minimal and private
   with code `upload-failed` and message `Upload failed.`; the internal error is
   logged without the file bytes.
 
-### 5.2 Workspace boundaries
+### 5.2 Local file downloads
+
+- `GET /agentlan/v1/download` (capability `fileDownload`) requires the session
+  cookie on every request, the private-LAN peer guard and the general HTTP rate
+  limit. Missing or revoked cookies get `401 unauthorized`; a host with
+  `fileDownload: false` gets `403 not-supported`.
+- The user explicitly chose to allow **any absolute host file readable by the
+  host account**, not only files under a workspace or configured root. This is
+  a deliberate confidentiality boundary: a paired client with a valid session
+  cookie can read any file the host user can read (documents, keys readable by
+  that user, uploaded files, etc.) by supplying its absolute path. The PIN and
+  sliding session cookie are the gate; hosts must stay LAN-only and must not
+  expose the download endpoint to public peers.
+- `path` accepts an absolute filesystem path or `file://` URI. Relative paths,
+  empty values, NUL/over-long paths, directories, non-regular files (FIFOs,
+  sockets, devices) and unreadable files are rejected with `400 bad-request`;
+  a missing file is `404 not-found`. Files are opened with non-blocking flags
+  and checked by descriptor (`fstat`) so special files cannot block or stream
+  as downloads. Symlinks that resolve to a regular readable file are allowed.
+- Successful responses stream the bytes with exact `Content-Length`,
+  `Content-Type: application/octet-stream`, a safe `Content-Disposition`
+  (ASCII fallback plus RFC 5987 UTF-8 `filename*`) and no-store/nosniff
+  headers. There is no artificial size cap; files are streamed, not buffered in
+  memory. `GET` only; `HEAD` and Range are not part of v1.
+- Hosts must not log the download path, filename, file bytes, cookie or token.
+  Clients must not put credentials in the URL. Downloaded content is untrusted
+  data for the phone; hosts never execute it.
+
+### 5.3 Workspace boundaries
 
 - The shared workspace browser (`hosts/shared/src/workspace.js`) restricts
   browsing and workspace selection to explicit allowed roots (normally the

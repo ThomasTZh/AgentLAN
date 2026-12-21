@@ -25,6 +25,8 @@ object TestCapabilities {
         deliveryTicks = false,
         liveFollow = true,
         agentUpdates = true,
+        fileDownload = true,
+        questionCustomAnswers = true,
     )
 
     /** A host without pin/archive/edit/retry and with delivery ticks (Pi-like in v1). */
@@ -35,6 +37,7 @@ object TestCapabilities {
         retryMessage = false,
         deliveryTicks = true,
         agentUpdates = false,
+        questionCustomAnswers = false,
     )
 
     val none = Capabilities()

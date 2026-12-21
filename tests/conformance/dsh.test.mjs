@@ -9,7 +9,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { decodeDnsName, encodeDnsQuery } from '../../hosts/shared/src/index.js';
 import {
@@ -75,6 +76,8 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.deliveryTicks, true);
   assert.equal(info.body.capabilities.sandboxPolicy, true);
   assert.equal(info.body.capabilities.agentUpdates, true);
+  assert.equal(info.body.capabilities.fileDownload, true);
+  assert.equal(info.body.capabilities.questionCustomAnswers, true);
   assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
@@ -82,6 +85,7 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
     login: '/agentlan/v1/login',
     logout: '/agentlan/v1/logout',
     upload: '/agentlan/v1/upload',
+    download: '/agentlan/v1/download',
     ws: '/agentlan/v1/ws',
   });
   assert.ok(info.body.upload.maxFileBytes > 0);
@@ -149,6 +153,31 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(upgradeNoCookie.upgraded, false, 'WS without cookie must not complete a handshake');
   assert.equal(upgradeNoCookie.status, 401);
   assert.equal(upgradeNoCookie.body.code, 'unauthorized');
+
+  // Local-file downloads: authenticated stream of an arbitrary readable file,
+  // unauthenticated rejection and directory rejection.
+  const downloadDir = await mkdtemp(path.join(os.tmpdir(), 'agentlan-dsh-conformance-'));
+  t.after(() => rm(downloadDir, { recursive: true, force: true }));
+  const downloadFile = path.join(downloadDir, 'Conformance résumé.txt');
+  const downloadText = 'DSH conformance download outside workspace\n';
+  await writeFile(downloadFile, downloadText);
+  const downloadUrl = `/agentlan/v1/download?path=${encodeURIComponent(downloadFile)}`;
+  const downloadNoCookie = await httpRequest(env.baseUrl, downloadUrl);
+  assert.equal(downloadNoCookie.status, 401);
+  assert.equal(downloadNoCookie.body.code, 'unauthorized');
+  const downloaded = await httpRequest(env.baseUrl, downloadUrl, { headers: { Cookie: cookie } });
+  assert.equal(downloaded.status, 200);
+  assert.match(downloaded.headers.get('content-type'), /^application\/octet-stream/);
+  assert.equal(Number(downloaded.headers.get('content-length')), Buffer.byteLength(downloadText));
+  assert.match(downloaded.headers.get('content-disposition'), /filename\*=UTF-8''Conformance%20r%C3%A9sum%C3%A9\.txt/);
+  assert.equal(downloaded.text, downloadText);
+  const directoryDownload = await httpRequest(
+    env.baseUrl,
+    `/agentlan/v1/download?path=${encodeURIComponent(downloadDir)}`,
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(directoryDownload.status, 400);
+  assert.equal(directoryDownload.body.code, 'bad-request');
 
   // Hello is the very first WebSocket message and matches /info.
   const ws = await connectHello(env.wsUrl, cookie);
@@ -1488,6 +1517,8 @@ test('DSH: interaction lifecycle, pending snapshots and reconnect resync', async
   assert.equal(questionInteraction.questions.length, 2);
   assert.equal(questionInteraction.questions[0].id, 'q1');
   assert.equal(questionInteraction.questions[0].kind, 'choice');
+  assert.equal(questionInteraction.questions[0].allowCustom, true);
+  assert.equal(questionInteraction.questions[0].allowEmpty, true);
   assert.deepEqual(questionInteraction.questions[0].options.map((option) => option.id), ['Stable', 'Beta']);
   assert.equal(questionInteraction.questions[1].id, 'q2');
   assert.equal(questionInteraction.questions[1].kind, 'text');
@@ -1526,4 +1557,26 @@ test('DSH: interaction lifecycle, pending snapshots and reconnect resync', async
   const questionResolved = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'resolved');
   assert.equal(questionResolved.interaction.id, questionInteraction.id);
   assert.equal(questionResolved.interaction.status, 'answered');
+
+  // Custom typed answer on a single-choice question maps to DSH's custom shape.
+  const customOutcome = env.fixture.requestQuestion({
+    sessionId: 's1',
+    callId: 'call_custom_question',
+    questions: [{ id: 'env', header: 'Target', question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Production' }] }],
+  });
+  const customRequested = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'requested');
+  const customInteraction = customRequested.interaction;
+  assert.equal(customInteraction.kind, 'choice');
+  assert.equal(customInteraction.allowCustom, true);
+  assert.equal(customInteraction.allowEmpty, true);
+  const customAnswered = await reconnected.client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: customInteraction.id,
+    answer: { custom: '  Canary  ' },
+  });
+  assert.deepEqual(customAnswered.answer, { custom: 'Canary' });
+  assert.deepEqual(await customOutcome, { answers: [{ id: 'env', selected: [], custom: 'Canary' }] });
+  const customResolved = await waitForEvent(reconnected.client, (message) => message.type === 'interaction' && message.action === 'resolved');
+  assert.equal(customResolved.interaction.id, customInteraction.id);
+  assert.deepEqual(customResolved.interaction.resolution.answer, { custom: 'Canary' });
 });

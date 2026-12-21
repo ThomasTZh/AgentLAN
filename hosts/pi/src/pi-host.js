@@ -162,6 +162,12 @@ export class PiHost {
       // Pi has no subagent or agent-team runtime: no normalized agentUpdate
       // transcript rows are produced.
       agentUpdates: false,
+      // Authenticated host-file downloads are implemented by the shared server
+      // for both harnesses.
+      fileDownload: true,
+      // Pi's extension UI has confirm/select/input/editor dialogs but no
+      // ask-questions batch with "Other"/free-text option answers.
+      questionCustomAnswers: false,
     };
 
     this.runtimeDir = typeof options.runtimeDir === 'string' && options.runtimeDir.length > 0

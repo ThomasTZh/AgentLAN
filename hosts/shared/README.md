@@ -21,6 +21,7 @@ node --test
 | `src/network.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard` (private-LAN peer guard). |
 | `src/pairing.js` | `formatPairingUri`, `parsePairingUri` for QR pairing codes. |
 | `src/upload.js` | Binary-safe multipart parser, filename sanitizing, `writeUploadFile`, `createUploadId`, `mimeKind`. |
+| `src/download.js` | Authenticated host-file download helpers: `resolveDownloadPath` (absolute path or `file://` URI), `openDownloadFile` (regular-file/fstat validation), `contentDispositionHeader` (ASCII fallback plus RFC 5987 UTF-8 filename). |
 | `src/workspace.js` | `createWorkspaceBrowser` (allowed roots, symlink-safe folder browse), path helpers. |
 | `src/mdns.js` | Minimal mDNS responder for `_agentlan._tcp` (TXT `version`, `harness`, `name`), interface-bound multicast sockets, LAN address detection (`detectLanAddresses`, `detectDefaultRouteInterfaces`, `resolveMdnsInterfaces`). |
 | `scripts/mdns-diag.mjs` | Diagnostic: shows detected LAN interfaces/bindings and the OS multicast route; `--probe` queries `_agentlan._tcp.local` on each selected interface. |
@@ -56,6 +57,7 @@ const host = createHostServer({
     editMessage: true, retryMessage: false,
     stop: true, interactions: true, alerts: true,
     deliveryTicks: false, liveFollow: true, sandboxPolicy: true, agentUpdates: true,
+    fileDownload: true, questionCustomAnswers: true,
   },
   sandbox: {
     mode: 'workspace-write',
@@ -314,6 +316,26 @@ workspace; store the workspace path so prompt attachment references and the
 model's path reference resolve. For DSH, store uploads in a host-managed
 directory and hand them to the DSH session.
 
+## Host file downloads (v1.5, additive)
+
+`GET /agentlan/v1/download` is built into `HostServer` and gated by the
+`fileDownload` capability. It requires the session cookie on every request and
+runs behind the LAN peer guard and HTTP rate limit. The `path` query parameter
+accepts an absolute host filesystem path or a `file://` URI (URL-encoded by the
+client); the user explicitly allows any regular file readable by the host
+account, not only workspace files. `openDownloadFile` opens with non-blocking
+flags and checks the descriptor with `fstat`, so directories, FIFOs, sockets,
+devices and unreadable files are rejected; symlinks that resolve to a regular
+file are allowed. Successful responses stream bytes with exact
+`Content-Length`, `Content-Type: application/octet-stream`, a safe
+`Content-Disposition` from `contentDispositionHeader` and no-store/nosniff
+headers; there is no artificial size cap. Errors use the frozen codes:
+`401 unauthorized`, `403 not-supported`, `404 not-found` for a missing file and
+`400 bad-request` for invalid paths/invalid `file://` URIs/directories/
+non-regular/unreadable files. Adapters need no download hook; advertise
+`fileDownload: true` to clients. See `docs/host-protocol.md` section 5.5 and
+`docs/security.md` section 5.2 for the full contract and trust boundary.
+
 ## Interaction answers
 
 `InteractionStore` keeps the lifecycle rules consistent across hosts:
@@ -349,6 +371,18 @@ or `HostError('interaction-closed', ...)` for already settled interactions.
 never overwrites a decision. `pendingInteractions(sessionId)` fills
 `sessions.open.pendingInteractions`; `listPending()` feeds `alertsSnapshot`
 (join each entry's `sessionId` with your session summary).
+
+With the additive `questionCustomAnswers` capability, `choice` interactions and
+nested `choice` questions may carry `allowCustom: true` (accept an
+"Other"/typed `custom` answer), `multiSelect: true` (accept a `selected` array
+of option ids; `custom` may accompany it), and `allowEmpty: true` (accept the
+`{ "selected": [] }` skip answer). For a single-select choice, a non-empty
+`custom` answer overrides `optionId` and resolves as `{ custom }`; multi-select
+answers resolve as `{ selected, custom? }`; `text`/`editor` keep using `text`.
+`normalizeAnswerShape` trims custom text; `validateInteractionAnswer` rejects
+`custom` unless the interaction allows it. DSH advertises this capability and maps the fields to
+DSH's `{ answers: [{ id, selected, custom? }] }` shape; Pi advertises `false`
+and keeps its plain choice/text/editor dialogs.
 
 ## Testing
 

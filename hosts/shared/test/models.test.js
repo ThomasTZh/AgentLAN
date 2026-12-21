@@ -286,6 +286,164 @@ test('interactions normalize with confirm defaults and validate answers', () => 
   assert.throws(() => validateInteractionAnswer(questions, { optionId: 'yes' }), HostError);
 });
 
+test('choice custom answers and multiSelect validate like DSH web', () => {
+  const single = normalizeInteraction({
+    id: 'i6',
+    kind: 'choice',
+    prompt: 'Where?',
+    options: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    allowCustom: true,
+    allowEmpty: true,
+    createdAt: 1,
+  });
+  assert.equal(single.allowCustom, true);
+  assert.equal(single.allowEmpty, true);
+  assert.equal(single.multiSelect, undefined);
+  assert.deepEqual(validateInteractionAnswer(single, { optionId: 'b' }), { optionId: 'b' });
+  assert.deepEqual(validateInteractionAnswer(single, { custom: '  Custom place  ' }), { custom: 'Custom place' });
+  // DSH web semantics: a single-select custom answer overrides the option.
+  assert.deepEqual(validateInteractionAnswer(single, { optionId: 'b', custom: 'Other' }), { custom: 'Other' });
+  // Skip is an empty selected list when allowEmpty is true.
+  assert.deepEqual(validateInteractionAnswer(single, { selected: [] }), { selected: [] });
+  assert.throws(() => validateInteractionAnswer(single, { optionId: 'zzz' }), HostError);
+  assert.throws(() => validateInteractionAnswer(single, { selected: ['a'] }), HostError);
+  assert.throws(() => validateInteractionAnswer(single, { custom: '   ' }), HostError);
+  assert.throws(() => validateInteractionAnswer(single, { text: 'wrong field' }), HostError);
+  assert.throws(() => validateInteractionAnswer(single, {}), HostError);
+
+  const plain = normalizeInteraction({
+    id: 'i7',
+    kind: 'choice',
+    prompt: 'Pick',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    createdAt: 1,
+  });
+  assert.throws(() => validateInteractionAnswer(plain, { custom: 'x' }), HostError);
+  assert.throws(() => validateInteractionAnswer(plain, { selected: [] }), HostError);
+
+  const multi = normalizeInteraction({
+    id: 'i8',
+    kind: 'choice',
+    prompt: 'Which?',
+    options: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    allowCustom: true,
+    multiSelect: true,
+    allowEmpty: true,
+    createdAt: 1,
+  });
+  assert.equal(multi.multiSelect, true);
+  assert.deepEqual(validateInteractionAnswer(multi, { selected: ['a', 'b'], custom: '  extra  ' }), {
+    selected: ['a', 'b'],
+    custom: 'extra',
+  });
+  assert.deepEqual(validateInteractionAnswer(multi, { custom: 'only other' }), { selected: [], custom: 'only other' });
+  assert.deepEqual(validateInteractionAnswer(multi, { selected: [] }), { selected: [] });
+  // An optionId is accepted as a backward-compatible one-item selection.
+  assert.deepEqual(validateInteractionAnswer(multi, { optionId: 'a' }), { selected: ['a'] });
+  assert.throws(() => validateInteractionAnswer(multi, { selected: ['a', 'a'] }), HostError);
+  assert.throws(() => validateInteractionAnswer(multi, { selected: ['missing'] }), HostError);
+  assert.throws(() => validateInteractionAnswer(multi, { optionId: 'a', selected: ['b'] }), HostError);
+
+  const requiredMulti = normalizeInteraction({
+    id: 'i9',
+    kind: 'choice',
+    prompt: 'Required',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    multiSelect: true,
+    allowCustom: true,
+    createdAt: 1,
+  });
+  assert.throws(() => validateInteractionAnswer(requiredMulti, { selected: [] }), HostError);
+  assert.deepEqual(validateInteractionAnswer(requiredMulti, { custom: 'other' }), { selected: [], custom: 'other' });
+
+  // Nested questions support the same additive fields and answer shapes.
+  const batch = normalizeInteraction({
+    id: 'i10',
+    kind: 'questions',
+    prompt: 'Questions',
+    createdAt: 1,
+    questions: [
+      { id: 'q1', prompt: 'One', kind: 'choice', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], allowCustom: true, allowEmpty: true },
+      { id: 'q2', prompt: 'Many', kind: 'choice', options: [{ id: 'x', label: 'X' }, { id: 'y', label: 'Y' }], allowCustom: true, multiSelect: true, allowEmpty: true },
+      { id: 'q3', prompt: 'Free', kind: 'text', required: false, allowEmpty: true },
+      { id: 'q4', prompt: 'Note', kind: 'text', required: false },
+    ],
+  });
+  assert.equal(batch.questions[0].allowCustom, true);
+  assert.equal(batch.questions[1].multiSelect, true);
+  assert.deepEqual(
+    validateInteractionAnswer(batch, {
+      answers: [
+        { questionId: 'q1', custom: 'typed one' },
+        { questionId: 'q2', selected: ['y'], custom: 'typed many' },
+        { questionId: 'q3', text: '' },
+        { questionId: 'q4', text: 'note' },
+      ],
+    }),
+    {
+      answers: [
+        { questionId: 'q1', custom: 'typed one' },
+        { questionId: 'q2', selected: ['y'], custom: 'typed many' },
+        { questionId: 'q3', text: '' },
+        { questionId: 'q4', text: 'note' },
+      ],
+    },
+  );
+  // Optional questions can be omitted; q1/q2 explicit empty selected lists are skips.
+  assert.deepEqual(
+    validateInteractionAnswer(batch, {
+      answers: [
+        { questionId: 'q1', selected: [] },
+        { questionId: 'q2', selected: [] },
+      ],
+    }),
+    { answers: [{ questionId: 'q1', selected: [] }, { questionId: 'q2', selected: [] }] },
+  );
+  assert.throws(
+    () => validateInteractionAnswer(batch, { answers: [{ questionId: 'q1', selected: ['a'] }] }),
+    HostError,
+  );
+  assert.throws(
+    () => validateInteractionAnswer(batch, { answers: [{ questionId: 'q2', selected: ['x'], optionId: 'y' }] }),
+    HostError,
+  );
+  // Missing required q2 is rejected; a custom q1 still counts as answered.
+  assert.throws(
+    () => validateInteractionAnswer(batch, { answers: [{ questionId: 'q1', custom: 'typed' }] }),
+    (error) => error instanceof HostError && error.code === 'bad-request' && error.message.includes('q2 requires an answer'),
+  );
+  // A single-select custom answer wins over a concurrently supplied optionId.
+  assert.deepEqual(
+    validateInteractionAnswer(batch, {
+      answers: [
+        { questionId: 'q1', optionId: 'a', custom: 'typed' },
+        { questionId: 'q2', selected: [] },
+        { questionId: 'q3', text: '' },
+      ],
+    }),
+    {
+      answers: [
+        { questionId: 'q1', custom: 'typed' },
+        { questionId: 'q2', selected: [] },
+        { questionId: 'q3', text: '' },
+      ],
+    },
+  );
+  // Rich fields are only valid on choice questions.
+  assert.throws(
+    () => normalizeInteraction({ id: 'x', kind: 'questions', prompt: 'p', createdAt: 1, questions: [{ id: 'q', prompt: 'Q', kind: 'text', allowCustom: true }] }),
+    TypeError,
+  );
+  assert.throws(
+    () => normalizeInteraction({ id: 'x', kind: 'questions', prompt: 'p', createdAt: 1, questions: [{ id: 'q', prompt: 'Q', kind: 'confirm', multiSelect: true }] }),
+    TypeError,
+  );
+  assert.throws(
+    () => normalizeInteraction({ id: 'x', kind: 'text', prompt: 'p', allowCustom: true, createdAt: 1 }),
+    TypeError,
+  );
+});
+
 test('publishable events and alert classification', () => {
   const item = { id: 'm2', role: 'assistant', kind: 'message', text: 'Hi', createdAt: 1 };
   const valid = [

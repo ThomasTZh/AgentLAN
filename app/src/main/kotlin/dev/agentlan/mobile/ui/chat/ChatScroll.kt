@@ -93,15 +93,22 @@ object ChatScrollPolicy {
      * - a reader scroll that settled above the bottom unpins;
      * - content growth while scrolled up is not a reader scroll, so a pinned
      *   view keeps following the latest lines while an unpinned reader keeps
-     *   their exact position.
+     *   their exact position;
+     * - while an app-driven scroll is in flight ([autoScrolling]), a transient
+     *   at-bottom frame does not change the pin: the caller sets the intended
+     *   pin before starting the scroll, so the previous/next user-message jump
+     *   from the pinned bottom cannot be re-pinned by its initial frame (and
+     *   pinned app scrolls keep following the bottom).
      */
     fun pinnedAfterChange(
         pinned: Boolean,
         atBottom: Boolean,
         readerScrolling: Boolean,
         settledAwayFromBottom: Boolean = false,
+        autoScrolling: Boolean = false,
     ): Boolean = when {
         readerScrolling -> false
+        autoScrolling -> pinned
         atBottom -> true
         settledAwayFromBottom -> false
         else -> pinned

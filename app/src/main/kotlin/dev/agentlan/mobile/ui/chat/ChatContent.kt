@@ -6,8 +6,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,6 +51,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -91,13 +96,19 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
 import dev.agentlan.mobile.proto.Capabilities
@@ -106,6 +117,8 @@ import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 import dev.agentlan.mobile.ui.theme.LocalAgentLanTextScale
 import dev.agentlan.mobile.ui.theme.agentLanChatTextRoles
+import dev.agentlan.mobile.ui.theme.agentLanDeliveryTickColors
+import dev.agentlan.mobile.ui.theme.agentLanUserNavColors
 import kotlinx.coroutines.launch
 
 /** Callbacks for every chat-screen interaction; the container wires them to [ChatController]. */
@@ -132,14 +145,19 @@ data class ChatActions(
     val onDismissNotice: () -> Unit = {},
     val onDismissRunError: () -> Unit = {},
     val onOpenApproval: () -> Unit = {},
+    /** Returns true when the link was consumed (local-file download flow). */
+    val onLinkClick: (String) -> Boolean = { false },
+    val onDownloadConfirm: () -> Unit = {},
+    val onDownloadCancel: () -> Unit = {},
+    val onDownloadDismiss: () -> Unit = {},
 )
 
 /**
  * Pure chat screen rendering: a function of [ChatUiState] and [ChatActions].
  * It renders the normalized transcript in DSH style: the existing right-aligned
- * user bubble with WhatsApp / pi-mobile style sent/read ticks drawn at its
- * bottom-right (only when the host advertises deliveryTicks and has a delivery
- * signal), unlabelled assistant Markdown, one collapsible/unboxed Work
+ * user bubble with always-visible Sent and Read indicators drawn at its
+ * bottom-right (gray off, Accent blue on, red exclamation for a failed send),
+ * unlabelled assistant Markdown, one collapsible/unboxed Work
  * details group per assistant turn (all thinking/tool items as secondary
  * unboxed member rows; see [WorkDetailsBuilder] and [WorkDetailsView]) with a
  * DSH-style header (live activity title while running, Completed in duration
@@ -157,7 +175,14 @@ data class ChatActions(
  * the reader is roughly half a visible viewport or more above the bottom,
  * whether or not new content has arrived, and hides again near the bottom.
  * Tapping the arrow or sending a prompt returns to the latest content and pins
- * it (see [ChatScrollPolicy]).
+ * it (see [ChatScrollPolicy]). Two minimal background-less floating arrows on
+ * the right edge, vertically centred and overlaid on full-width chat content
+ * (black glyphs in light mode, white in dark mode, with no visible surface or
+ * reserved gutter), navigate between user messages: Up selects the closest
+ * older user message (the prompt behind a long assistant answer when that
+ * answer is on screen) and Down the closest newer one, aligning the target
+ * bubble's top with the viewport top; an arrow with no target stays visible
+ * but disabled and dimmed (see [UserMessageNavigation]).
  *
  * The root pads the bottom by the platform IME inset (`imePadding` with the
  * edge-to-edge window), so the composer and the transcript viewport move up
@@ -373,6 +398,203 @@ fun ChatContent(
         }
         ChatComposer(state = state, actions = actions)
     }
+    state.download?.let { download ->
+        DownloadDialog(state = download, actions = actions)
+    }
+}
+
+/**
+ * Confirmation/progress/result dialog for local host-file downloads:
+ * - CONFIRM shows filename, host path and the Downloads destination; nothing
+ *   is requested until Download is pressed, and Cancel makes no request.
+ * - DOWNLOADING shows bytes/total progress (indeterminate if the host sent no
+ *   Content-Length) with a Cancel that aborts the stream and pending file.
+ * - SUCCESS reports the actual saved name and size in Downloads.
+ * - FAILED/UNAVAILABLE explain host/local errors, offline hosts, unsupported
+ *   hosts or invalid local links and offer only Close (no download action).
+ */
+@Composable
+private fun DownloadDialog(state: ChatDownloadUiState, actions: ChatActions) {
+    val status = state.status
+    val title = when (status) {
+        DownloadStatus.CONFIRM -> "Download file?"
+        DownloadStatus.UNAVAILABLE -> "Download unavailable"
+        DownloadStatus.DOWNLOADING -> "Downloading…"
+        DownloadStatus.SUCCESS -> "Download complete"
+        DownloadStatus.FAILED -> "Download failed"
+    }
+    val dismissAction = when (status) {
+        DownloadStatus.CONFIRM, DownloadStatus.DOWNLOADING -> actions.onDownloadCancel
+        DownloadStatus.SUCCESS, DownloadStatus.FAILED, DownloadStatus.UNAVAILABLE -> actions.onDownloadDismiss
+    }
+    AlertDialog(
+        onDismissRequest = dismissAction,
+        modifier = Modifier.testTag("download-dialog"),
+        title = {
+            Text(title, modifier = Modifier.testTag("download-title"))
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (status) {
+                    DownloadStatus.CONFIRM -> {
+                        Text(
+                            state.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.testTag("download-filename"),
+                        )
+                        Text(
+                            state.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("download-path"),
+                        )
+                        Text(
+                            "Save to Downloads",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("download-destination"),
+                        )
+                    }
+
+                    DownloadStatus.UNAVAILABLE -> {
+                        if (state.path.isNotBlank()) {
+                            Text(
+                                state.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.testTag("download-filename"),
+                            )
+                            Text(
+                                state.path,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download-path"),
+                            )
+                        }
+                        Text(
+                            state.message ?: "Downloads are unavailable on this host.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.testTag("download-message"),
+                        )
+                    }
+
+                    DownloadStatus.DOWNLOADING -> {
+                        Text(
+                            state.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.testTag("download-filename"),
+                        )
+                        Text(
+                            state.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("download-path"),
+                        )
+                        val total = state.totalBytes
+                        if (total != null && total > 0L) {
+                            val fraction = (state.bytesDownloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("download-progress"),
+                            )
+                            Text(
+                                "${formatDownloadSize(state.bytesDownloaded)} of ${formatDownloadSize(total)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download-progress-text"),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("download-progress"),
+                            )
+                            Text(
+                                "${formatDownloadSize(state.bytesDownloaded)} downloaded",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download-progress-text"),
+                            )
+                        }
+                    }
+
+                    DownloadStatus.SUCCESS -> {
+                        Text(
+                            state.savedName ?: state.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.testTag("download-filename"),
+                        )
+                        Text(
+                            "Saved to Downloads",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.testTag("download-success"),
+                        )
+                        state.savedSizeBytes?.let { size ->
+                            Text(
+                                formatDownloadSize(size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download-size"),
+                            )
+                        }
+                        Text(
+                            "Find it in the Downloads app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    DownloadStatus.FAILED -> {
+                        Text(
+                            state.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.testTag("download-filename"),
+                        )
+                        Text(
+                            state.message ?: "The file could not be downloaded.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("download-message"),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (status) {
+                DownloadStatus.CONFIRM -> Button(
+                    onClick = actions.onDownloadConfirm,
+                    modifier = Modifier.testTag("download-confirm"),
+                ) { Text("Download") }
+
+                DownloadStatus.DOWNLOADING -> TextButton(
+                    onClick = actions.onDownloadCancel,
+                    modifier = Modifier.testTag("download-cancel"),
+                ) { Text("Cancel") }
+
+                DownloadStatus.SUCCESS -> Button(
+                    onClick = actions.onDownloadDismiss,
+                    modifier = Modifier.testTag("download-done"),
+                ) { Text("Done") }
+
+                DownloadStatus.FAILED, DownloadStatus.UNAVAILABLE -> TextButton(
+                    onClick = actions.onDownloadDismiss,
+                    modifier = Modifier.testTag("download-close"),
+                ) { Text("Close") }
+            }
+        },
+        dismissButton = if (status == DownloadStatus.CONFIRM) {
+            {
+                TextButton(
+                    onClick = actions.onDownloadCancel,
+                    modifier = Modifier.testTag("download-cancel"),
+                ) { Text("Cancel") }
+            }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable
@@ -576,6 +798,11 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                 atBottom = observation.atBottom,
                 readerScrolling = activeReaderScroll,
                 settledAwayFromBottom = settledReaderScrollAway,
+                // A previous/next user-message jump sets pinned=false before
+                // scrolling; its first at-bottom frame must not re-pin while the
+                // app-driven scroll is in flight or it would snap back to the
+                // newest entry when the jump finishes.
+                autoScrolling = observation.autoScrolling,
             )
             if (nextPinned != pinned) pinned = nextPinned
             lastAnchor = observation.anchor
@@ -657,47 +884,100 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
         }
     }
 
-    if (state.items.isEmpty()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (state.loading) {
-                CircularProgressIndicator()
-            } else {
-                Text(
-                    if (state.online) "No messages yet" else "No saved messages yet",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (state.online) {
-                        "Say something to start the chat."
-                    } else {
-                        "Messages you have seen stay readable here while you are offline."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    // Floating up/down targets depend on the first visible entry: Up goes to
+    // the closest older user message (the prompt that produced a long answer
+    // when that answer is on screen), Down to the closest newer one. Both stay
+    // disabled until the initial bottom scroll has settled, so no arrow flashes
+    // an invalid target while a chat opens.
+    val previousUserTarget by remember(state.sessionId, entries) {
+        derivedStateOf {
+            UserMessageNavigation.previousTargetIndex(
+                entries = entries,
+                firstVisibleIndex = listState.firstVisibleItemIndex.takeIf { initialScrollDone },
+            )
+        }
+    }
+    val nextUserTarget by remember(state.sessionId, entries) {
+        derivedStateOf {
+            UserMessageNavigation.nextTargetIndex(
+                entries = entries,
+                firstVisibleIndex = listState.firstVisibleItemIndex.takeIf { initialScrollDone },
+            )
+        }
+    }
+    val navigateToUserMessage: (Int) -> Unit = { targetIndex ->
+        if (targetIndex in entries.indices) {
+            // Navigation leaves the bottom: the target's top becomes the viewed
+            // position and later growth must not pull the reader back down.
+            pinned = false
+            scope.launch {
+                listState.scrollToUserMessageTop(
+                    targetIndex = targetIndex,
+                    autoScrolling = autoScrolling,
+                    programmaticAnchor = programmaticAnchor,
                 )
             }
         }
+    }
+
+    if (state.items.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.loading) {
+                    CircularProgressIndicator()
+                } else {
+                    Text(
+                        if (state.online) "No messages yet" else "No saved messages yet",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (state.online) {
+                            "Say something to start the chat."
+                        } else {
+                            "Messages you have seen stay readable here while you are offline."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            UserMessageNavigator(
+                canGoPrevious = previousUserTarget != null,
+                canGoNext = nextUserTarget != null,
+                onPrevious = { previousUserTarget?.let(navigateToUserMessage) },
+                onNext = { nextUserTarget?.let(navigateToUserMessage) },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp),
+            )
+        }
     } else {
         Box(modifier = Modifier.fillMaxSize()) {
+            // Content uses the full width (12dp side padding only); the two
+            // floating user-message arrows are background-less and overlay the
+            // chat, so no end gutter or extra layout space is reserved for them.
+            // The top padding is zero so scrolling a user message to item offset
+            // 0 aligns its top exactly with the viewport top; the 8dp bottom
+            // padding stays for the pinned-at-bottom layout.
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("chat-transcript"),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(EntrySpacing),
             ) {
                 itemsIndexed(
                     items = entries,
                     key = { _, entry -> entryKey(entry) },
-                ) { _, entry ->
+                ) { index, entry ->
                     Box(
                         modifier = Modifier.onGloballyPositioned { coordinates ->
                             val key = entryKey(entry)
@@ -710,6 +990,7 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                                 item = entry.item,
                                 state = state,
                                 actions = actions,
+                                showWorkDetailsSeparator = ChatMessageChrome.showWorkDetailsSeparator(entries, index),
                                 agentUpdateExpanded = entry.item.id in expandedAgentUpdates,
                                 onToggleAgentUpdate = { id ->
                                     expandedAgentUpdates = if (id in expandedAgentUpdates) {
@@ -792,6 +1073,15 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                     },
                 )
             }
+            UserMessageNavigator(
+                canGoPrevious = previousUserTarget != null,
+                canGoNext = nextUserTarget != null,
+                onPrevious = { previousUserTarget?.let(navigateToUserMessage) },
+                onNext = { nextUserTarget?.let(navigateToUserMessage) },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp),
+            )
         }
     }
 }
@@ -833,6 +1123,128 @@ private fun JumpToLatestButton(
         }
     }
 }
+
+/**
+ * Two minimal background-less icon-only arrows at the right edge, vertically
+ * centred as a pair: Up jumps to the previous user message and Down to the
+ * next, each aligning the target bubble's top with the transcript top. Only
+ * the glyph is visible over the chat content (black in light mode, white in
+ * dark mode); both keep a 48dp touch target and accessible labels, and an
+ * arrow with no target stays visible but disabled and dimmed. No surface,
+ * background, gutter or extra layout space is reserved for the arrows.
+ */
+@Composable
+private fun UserMessageNavigator(
+    canGoPrevious: Boolean,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.testTag("user-message-nav"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        UserMessageNavButton(
+            up = true,
+            enabled = canGoPrevious,
+            label = "Previous user message",
+            tag = "previous-user-message",
+            onClick = onPrevious,
+        )
+        UserMessageNavButton(
+            up = false,
+            enabled = canGoNext,
+            label = "Next user message",
+            tag = "next-user-message",
+            onClick = onNext,
+        )
+    }
+}
+
+@Composable
+private fun UserMessageNavButton(
+    up: Boolean,
+    enabled: Boolean,
+    label: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    // The arrow is a bare clickable 48dp box with only the wide custom chevron
+    // painted: no Surface, background, border, ripple or elevation, so chat
+    // content shows through around it. Enabled glyphs are pure black (light) /
+    // pure white (dark); a disabled arrow dims to the explicit disabledText
+    // token.
+    val colors = agentLanUserNavColors()
+    val iconColor = if (enabled) colors.enabled else colors.disabled
+    Box(
+        modifier = Modifier
+            .size(ChatActionSizing.TouchTarget)
+            .testTag(tag)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Wide, shallow chevron: full visible width 36dp (3x the former ~12dp
+        // Material keyboard-arrow glyph), height 7.5dp (kept from the former
+        // ~7.4dp glyph) and a 2dp round stroke (kept thickness). The path is
+        // inset by half the stroke so round caps/joins end exactly at the
+        // 36x7.5dp canvas bounds and never clip inside the 48dp button.
+        //
+        // Label/disabled semantics live on the glyph child so the clickable
+        // Box's merged accessibility node carries the button label and state
+        // in one node (a separate semantics modifier on the Box split into a
+        // clickable node with no description plus a non-clickable label node).
+        Canvas(
+            modifier = Modifier
+                .size(width = UserMessageNavGlyphWidth, height = UserMessageNavGlyphHeight)
+                .semantics {
+                    contentDescription = label
+                    if (!enabled) disabled()
+                }
+                .testTag("$tag-glyph"),
+        ) {
+            val stroke = UserMessageNavGlyphStroke.toPx()
+            val halfStroke = stroke / 2f
+            val left = halfStroke
+            val right = size.width - halfStroke
+            val top = halfStroke
+            val bottom = size.height - halfStroke
+            val centerX = size.width / 2f
+            val path = Path().apply {
+                if (up) {
+                    moveTo(left, bottom)
+                    lineTo(centerX, top)
+                    lineTo(right, bottom)
+                } else {
+                    moveTo(left, top)
+                    lineTo(centerX, bottom)
+                    lineTo(right, top)
+                }
+            }
+            drawPath(
+                path = path,
+                color = iconColor,
+                style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+/** Visible width of a floating user-message arrow; 3x the former ~12dp glyph. */
+private val UserMessageNavGlyphWidth = 36.dp
+
+/** Visible height of a floating user-message arrow, kept close to the former ~7.4dp glyph. */
+private val UserMessageNavGlyphHeight = 7.5.dp
+
+/** Arrow stroke thickness, kept at the former 2dp Material chevron band. */
+private val UserMessageNavGlyphStroke = 2.dp
 
 /** Height of a top-level transcript entry, cached while it is composed. */
 private val EstimatedEntryHeight = 56.dp
@@ -886,6 +1298,27 @@ private suspend fun LazyListState.scrollProgrammatically(
     }
 }
 
+/**
+ * Scrolls a user-message target so its top aligns with the transcript viewport
+ * top (the transcript's top content padding is zero, so item offset 0 is
+ * exact). [autoScrolling] and [programmaticAnchor] mark this as an app scroll
+ * like [scrollProgrammatically], so the bottom-pin observer never mistakes the
+ * jump for the reader scrolling away.
+ */
+private suspend fun LazyListState.scrollToUserMessageTop(
+    targetIndex: Int,
+    autoScrolling: MutableState<Boolean>,
+    programmaticAnchor: MutableState<ScrollAnchor?>,
+) {
+    autoScrolling.value = true
+    try {
+        animateScrollToItem(targetIndex, 0)
+    } finally {
+        programmaticAnchor.value = ScrollAnchor(firstVisibleItemIndex, firstVisibleItemScrollOffset)
+        autoScrolling.value = false
+    }
+}
+
 /** Far past any single entry, so an item-index scroll reaches that entry's end and clamps at the bottom. */
 private const val BottomScrollOffsetPx = 1_000_000_000
 
@@ -911,6 +1344,7 @@ private fun TranscriptItemRow(
     item: TranscriptItem,
     state: ChatUiState,
     actions: ChatActions,
+    showWorkDetailsSeparator: Boolean = false,
     agentUpdateExpanded: Boolean = false,
     onToggleAgentUpdate: (String) -> Unit = {},
 ) {
@@ -929,53 +1363,139 @@ private fun TranscriptItemRow(
         // advertise agentUpdates, keep the existing notice rendering.
         item.kind == "notice" || item.kind == "error" -> SystemRow(item = item, state = state, actions = actions)
         item.role == "user" -> UserRow(item = item, state = state, actions = actions)
-        else -> AssistantRow(item = item, state = state, actions = actions)
+        else -> AssistantRow(
+            item = item,
+            state = state,
+            actions = actions,
+            showWorkDetailsSeparator = showWorkDetailsSeparator,
+        )
     }
 }
+
+private val UserBubbleHorizontalPadding = 14.dp
+private val UserBubbleVerticalPadding = 10.dp
+private val UserBubbleTickGap = 6.dp
 
 @Composable
 private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
     val chatRoles = agentLanChatTextRoles()
-    // Ticks follow the host's delivery state only: they are hidden for hosts
-    // that do not advertise deliveryTicks and absent while the host has no
-    // signal for this item (sending, legacy hosts, or omitted history).
-    val tick = if (state.capabilities.deliveryTicks) {
-        deliveryTickState(effectiveDelivery(item, state.deliveries))
-    } else {
-        null
-    }
+    // Both Sent and Read indicators are always drawn for every user message.
+    // The host capability still gates whether delivery events/snapshot state
+    // are honored: a host without deliveryTicks (or an item before any event)
+    // shows both indicators off/gray instead of hiding them.
+    val ticks = userDeliveryTicks(
+        hostSupportsDeliveryTicks = state.capabilities.deliveryTicks,
+        delivery = effectiveDelivery(item, state.deliveries),
+    )
+    val density = LocalDensity.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("item-${item.id}"),
         horizontalAlignment = Alignment.End,
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = chatRoles.userBubble,
-            modifier = Modifier
-                .widthIn(max = 340.dp)
-                .testTag("bubble-${item.id}"),
+        // Available width is the transcript content width (screen width minus
+        // the LazyColumn side margins). Long bubbles may grow to 17/20 (85%)
+        // of it; short messages wrap their own content instead.
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            // WhatsApp / pi-mobile convention: a drawn check mark sits at the
-            // bottom-right inside the bubble without taking a line of its own.
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
+            val maxBubbleWidth = with(density) {
+                UserBubbleLayout.maxBubbleWidthPx(maxWidth.toPx()).toDp()
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = chatRoles.userBubble,
+                modifier = Modifier
+                    .widthIn(max = maxBubbleWidth)
+                    .testTag("bubble-${item.id}"),
             ) {
-                SelectionContainer(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        item.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = chatRoles.userBubbleText,
+                BoxWithConstraints {
+                    val maxTextWidthPx = with(density) {
+                        (maxWidth - UserBubbleHorizontalPadding * 2f)
+                            .coerceAtLeast(0.dp)
+                            .roundToPx()
+                    }
+                    val textStyle = MaterialTheme.typography.bodyMedium
+                    val textMeasurer = rememberTextMeasurer()
+                    val textLayout = remember(textMeasurer, item.text, textStyle, maxTextWidthPx) {
+                        textMeasurer.measure(
+                            text = item.text,
+                            style = textStyle,
+                            constraints = Constraints(maxWidth = maxTextWidthPx),
+                        )
+                    }
+                    val ticksWidthDp = if (ticks.failed) FailedTickWidth else DeliveryTicksPairWidth
+                    val ticksWidthPx = with(density) { ticksWidthDp.toPx() }
+                    val tickGapPx = with(density) { UserBubbleTickGap.toPx() }
+                    val lastLineRight = if (textLayout.lineCount > 0) {
+                        textLayout.getLineRight(textLayout.lineCount - 1)
+                    } else {
+                        0f
+                    }
+                    val content = UserBubbleLayout.content(
+                        textWidthPx = textLayout.size.width.toFloat(),
+                        lineCount = textLayout.lineCount,
+                        lastLineRightPx = lastLineRight,
+                        maxTextWidthPx = maxTextWidthPx.toFloat(),
+                        ticksWidthPx = ticksWidthPx,
+                        tickGapPx = tickGapPx,
                     )
-                }
-                if (tick != null) {
-                    DeliveryTick(
-                        state = tick,
-                        itemId = item.id,
-                        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
-                    )
+                    val contentWidth = with(density) { content.widthPx.toDp() }
+                    Box(
+                        modifier = Modifier.padding(
+                            horizontal = UserBubbleHorizontalPadding,
+                            vertical = UserBubbleVerticalPadding,
+                        ),
+                    ) {
+                        if (content.ticksInline) {
+                            // Ticks sit at the end of the last text line in space
+                            // the text already leaves; no side column is reserved,
+                            // so earlier lines use the full bubble width.
+                            Box(
+                                modifier = Modifier
+                                    .width(contentWidth)
+                                    .testTag("bubble-content-${item.id}"),
+                            ) {
+                                UserBubbleText(
+                                    item = item,
+                                    style = textStyle,
+                                    color = chatRoles.userBubbleText,
+                                )
+                                DeliveryTicksView(
+                                    ticks = ticks,
+                                    itemId = item.id,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(bottom = 2.dp),
+                                )
+                            }
+                        } else {
+                            // The last line has no room for the ticks within the
+                            // resolved width: keep the full-width text and move
+                            // the ticks to a bottom-right row instead of narrowing
+                            // every line.
+                            Column(
+                                modifier = Modifier
+                                    .width(contentWidth)
+                                    .testTag("bubble-content-${item.id}"),
+                            ) {
+                                UserBubbleText(
+                                    item = item,
+                                    style = textStyle,
+                                    color = chatRoles.userBubbleText,
+                                )
+                                DeliveryTicksView(
+                                    ticks = ticks,
+                                    itemId = item.id,
+                                    modifier = Modifier
+                                        .align(Alignment.End)
+                                        .padding(top = 2.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -991,73 +1511,122 @@ private fun UserRow(item: TranscriptItem, state: ChatUiState, actions: ChatActio
     }
 }
 
+/** User message text with selection preserved and a stable tag for layout checks. */
+@Composable
+private fun UserBubbleText(item: TranscriptItem, style: TextStyle, color: Color) {
+    SelectionContainer {
+        Text(
+            text = item.text,
+            style = style,
+            color = color,
+            modifier = Modifier.testTag("bubble-text-${item.id}"),
+        )
+    }
+}
+
 /**
- * WhatsApp / pi-mobile style delivery tick drawn inside the user bubble: one
- * check for Sent, two overlapping checks for Read, and a small exclamation for
- * a failed delivery. The glyph is drawn instead of set as text so its fixed
- * 11dp height sits at the bottom-right without competing with the prompt for a
- * line of its own. Sent uses Subtle, Read uses Success and failure uses Error.
+ * Always-visible delivery indicators drawn inside the user bubble: two check
+ * marks for Sent then Read, placed close together with a slight 3dp horizontal
+ * overlap (19dp pair width for two 11dp glyphs), WhatsApp-style. Each check is
+ * Subtle gray while off and Accent blue while on; a failed send replaces both
+ * with the red Error exclamation. The glyphs are drawn instead of set as text
+ * so their fixed 11dp height sits at the bottom-right without competing with
+ * the prompt for a line of its own. Each check exposes its own content
+ * description and On/Off state for accessibility and tests; the outer pair
+ * keeps the stable ticks-<id> tag and each glyph its own tag.
  */
 @Composable
-private fun DeliveryTick(
-    state: DeliveryTickState,
+private fun DeliveryTicksView(
+    ticks: DeliveryTicks,
     itemId: String,
     modifier: Modifier = Modifier,
 ) {
-    val label = when (state) {
-        DeliveryTickState.READ -> "Read"
-        DeliveryTickState.SENT -> "Sent"
-        DeliveryTickState.FAILED -> "Delivery failed"
-    }
-    val color = when (state) {
-        DeliveryTickState.READ -> LocalAgentLanExtraColors.current.success
-        DeliveryTickState.SENT -> MaterialTheme.colorScheme.onSurfaceVariant
-        DeliveryTickState.FAILED -> MaterialTheme.colorScheme.error
-    }
-    val double = state == DeliveryTickState.READ
-    Canvas(
+    val colors = agentLanDeliveryTickColors()
+    Box(
         modifier = modifier
-            .size(width = if (double) 18.dp else 12.dp, height = 11.dp)
-            .semantics { contentDescription = label }
+            .size(
+                width = if (ticks.failed) FailedTickWidth else DeliveryTicksPairWidth,
+                height = DeliveryTickHeight,
+            )
             .testTag("ticks-$itemId"),
     ) {
-        // Round caps reach half a stroke past the path, so the checks are drawn
+        if (ticks.failed) {
+            Canvas(
+                modifier = Modifier
+                    .size(width = FailedTickWidth, height = DeliveryTickHeight)
+                    .semantics { contentDescription = "Delivery failed" }
+                    .testTag("failed-tick-$itemId"),
+            ) {
+                drawTickExclamation(color = colors.failed, stroke = size.height * 0.17f)
+            }
+        } else {
+            // Sent starts at the left edge; Read starts 3dp before Sent ends,
+            // so the two checks overlap slightly like WhatsApp's tick pair.
+            DeliveryTickGlyph(
+                on = ticks.sent,
+                color = if (ticks.sent) colors.on else colors.off,
+                label = "Sent",
+                tag = "sent-tick-$itemId",
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            DeliveryTickGlyph(
+                on = ticks.read,
+                color = if (ticks.read) colors.on else colors.off,
+                label = "Read",
+                tag = "read-tick-$itemId",
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = DeliveryTickWidth - DeliveryTickOverlap),
+            )
+        }
+    }
+}
+
+/** Width of one drawn Sent/Read check glyph; both stay full-size while overlapping. */
+private val DeliveryTickWidth = 11.dp
+
+/** Height of the delivery tick pair/exclamation; unchanged from the earlier glyphs. */
+private val DeliveryTickHeight = 11.dp
+
+/** Horizontal overlap between the Sent and Read checks (slight WhatsApp-like overlap). */
+private val DeliveryTickOverlap = 3.dp
+
+/** Width of the two overlapping checks: 11 + 11 - 3 = 19dp (previously 23dp with a gap). */
+private val DeliveryTicksPairWidth = 19.dp
+
+/** Width of the failed-delivery exclamation, unchanged from the earlier failed tick. */
+private val FailedTickWidth = 12.dp
+
+/** One always-visible Sent or Read check mark with its On/Off accessibility state. */
+@Composable
+private fun DeliveryTickGlyph(
+    on: Boolean,
+    color: Color,
+    label: String,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .size(width = DeliveryTickWidth, height = DeliveryTickHeight)
+            .semantics {
+                contentDescription = label
+                stateDescription = if (on) "On" else "Off"
+            }
+            .testTag(tag),
+    ) {
+        // Round caps reach half a stroke past the path, so the check is drawn
         // inside an inset box to keep both tips whole.
         val stroke = size.height * 0.17f
         val inset = stroke * 0.5f
-        val width = size.width - stroke
-        val height = size.height - stroke
-        when (state) {
-            DeliveryTickState.SENT -> drawTickCheck(
-                color = color,
-                stroke = stroke,
-                left = inset,
-                top = inset,
-                width = width,
-                height = height,
-            )
-
-            DeliveryTickState.READ -> {
-                drawTickCheck(
-                    color = color,
-                    stroke = stroke,
-                    left = inset,
-                    top = inset + height * 0.12f,
-                    width = width * 0.58f,
-                    height = height * 0.88f,
-                )
-                drawTickCheck(
-                    color = color,
-                    stroke = stroke,
-                    left = inset + width * 0.40f,
-                    top = inset,
-                    width = width * 0.60f,
-                    height = height * 0.88f,
-                )
-            }
-
-            DeliveryTickState.FAILED -> drawTickExclamation(color = color, stroke = stroke)
-        }
+        drawTickCheck(
+            color = color,
+            stroke = stroke,
+            left = inset,
+            top = inset,
+            width = size.width - stroke,
+            height = size.height - stroke,
+        )
     }
 }
 
@@ -1102,28 +1671,65 @@ private fun DrawScope.drawTickExclamation(color: Color, stroke: Float) {
 }
 
 @Composable
-private fun AssistantRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
+private fun AssistantRow(
+    item: TranscriptItem,
+    state: ChatUiState,
+    actions: ChatActions,
+    showWorkDetailsSeparator: Boolean = false,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("item-${item.id}"),
     ) {
+        if (showWorkDetailsSeparator) {
+            // Thin neutral-gray line between the unboxed Work details group and
+            // the assistant answer that follows it; the 8dp spacer below keeps
+            // the line clear of the Markdown without changing the 6dp entry
+            // spacing above it.
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("work-details-separator"),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
         if (item.text.isNotBlank()) {
             MarkdownView(
                 text = item.text,
                 onCopyCode = actions.onCopyCode,
                 showCodeCopy = item.status != "streaming",
+                onLinkClick = actions.onLinkClick,
             )
         } else if (item.status == "streaming") {
             Text("…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (item.status == "streaming") {
-            Text(
-                "Streaming…",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+            // Streaming rows have no action symbols yet, but a real timestamp
+            // still appears to the right of the "Streaming…" status, matching
+            // the assistant row's actions-left / time-right layout.
+            val time = ChatMessageTime.format(item.createdAt)
+            Row(
                 modifier = Modifier.padding(top = 2.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Streaming…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (time != null) {
+                    MessageTimeText(
+                        time = time,
+                        itemId = item.id,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
         } else {
             AssistantActionRow(item = item, state = state, actions = actions)
         }
@@ -1186,8 +1792,14 @@ private fun SystemRow(item: TranscriptItem, state: ChatUiState, actions: ChatAct
 @Composable
 private fun UserActionRow(item: TranscriptItem, state: ChatUiState, actions: ChatActions) {
     val hasText = item.text.isNotBlank()
+    val showCopy = hasText
     val showEdit = hasText && state.capabilities.editMessage
-    if (!hasText) return
+    // A real createdAt drives the DSH-web-like clock; a missing timestamp omits
+    // the text instead of inventing one. Time appears even when there are no
+    // Copy/Edit actions, so every user message row carries its time.
+    val time = ChatMessageTime.format(item.createdAt)
+    val hasActions = showCopy || showEdit
+    if (!hasActions && time == null) return
     val writeEnabled = state.canWrite && state.activeRun == null && !state.composer.sending
     Row(
         modifier = Modifier
@@ -1196,11 +1808,22 @@ private fun UserActionRow(item: TranscriptItem, state: ChatUiState, actions: Cha
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CopyIconButton(
-            description = "Copy message",
-            tag = "copy-${item.id}",
-            onClick = { actions.onCopyMessage(item) },
-        )
+        // Right-aligned row: the time sits on the left of Copy/Edit, toward the
+        // centre, like DSH web's user message clock ("start").
+        if (time != null) {
+            MessageTimeText(
+                time = time,
+                itemId = item.id,
+                modifier = Modifier.padding(end = if (hasActions) 8.dp else 0.dp),
+            )
+        }
+        if (showCopy) {
+            CopyIconButton(
+                description = "Copy message",
+                tag = "copy-${item.id}",
+                onClick = { actions.onCopyMessage(item) },
+            )
+        }
         if (showEdit) {
             MessageActionButton(
                 imageVector = Icons.Filled.Edit,
@@ -1219,7 +1842,12 @@ private fun AssistantActionRow(item: TranscriptItem, state: ChatUiState, actions
     if (item.status == "streaming") return
     val showCopy = item.text.isNotBlank()
     val showRetry = state.capabilities.retryMessage
-    if (!showCopy && !showRetry) return
+    // A real createdAt drives the DSH-web-like clock; a missing timestamp omits
+    // the text instead of inventing one. Time appears even when there are no
+    // Copy/Retry actions, so every settled assistant message carries its time.
+    val time = ChatMessageTime.format(item.createdAt)
+    val hasActions = showCopy || showRetry
+    if (!hasActions && time == null) return
     val writeEnabled = state.canWrite && state.activeRun == null && !state.composer.sending
     Row(
         modifier = Modifier.padding(top = 2.dp),
@@ -1241,6 +1869,35 @@ private fun AssistantActionRow(item: TranscriptItem, state: ChatUiState, actions
                 onClick = { actions.onRetry(item) },
             )
         }
+        // Left-aligned row: the time sits on the right of Copy/Retry, toward
+        // the centre, like DSH web's assistant turn-tail clock ("end").
+        if (time != null) {
+            MessageTimeText(
+                time = time,
+                itemId = item.id,
+                modifier = Modifier.padding(start = if (hasActions) 8.dp else 0.dp),
+            )
+        }
+    }
+}
+
+/** Visible Subtle timestamp in a message action row; the text is read as-is. */
+@Composable
+private fun MessageTimeText(
+    time: String,
+    itemId: String,
+    modifier: Modifier = Modifier,
+) {
+    // The row gap lives on the wrapper so the tagged text bounds are the visible
+    // clock itself (not padding), keeping layout tests and accessibility aligned.
+    Box(modifier = modifier) {
+        Text(
+            text = time,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.testTag("time-$itemId"),
+        )
     }
 }
 
@@ -1357,7 +2014,11 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.Bottom,
+                // Center the 48dp action targets on the message input box. Equal
+                // vertical padding keeps the row center on the rounded composer's
+                // center, and the symmetric Add/Send/Stop glyphs center optically
+                // inside their targets (no extra bottom offset on Send/Stop).
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (state.capabilities.images || state.capabilities.files) {
                     var menuOpen by remember { mutableStateOf(false) }
@@ -1455,7 +2116,6 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                             disabledContentColor = extra.disabledText,
                         ),
                         modifier = Modifier
-                            .padding(bottom = 2.dp)
                             .testTag("stop-button")
                             .semantics { contentDescription = "Stop response" },
                     ) {
@@ -1481,7 +2141,6 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                         enabled = state.canSend,
                         colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
                         modifier = Modifier
-                            .padding(bottom = 2.dp)
                             .testTag("send-button"),
                     ) {
                         if (state.composer.sending) {

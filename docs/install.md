@@ -2,9 +2,9 @@
 
 This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
-the Android app, how to pair a phone (including the first-run nearby-device
-permission), and how to stop and uninstall each part. The app version described
-here is **1.4** (`versionCode` 6).
+the Android app, how to pair a phone (including the first-run local-network
+and nearby-device permissions), and how to stop and uninstall each part. The
+app version described here is **1.5** (`versionCode` 7, targetSdk 37).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -12,13 +12,13 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1, v1.1, v1.2, v1.3 and v1.4:
+What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4 and v1.5:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission | ASUS Android 15 (API 35) testing phone for v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable); Android 15 testing phone for v1.0 |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
@@ -66,6 +66,12 @@ protocol listener; it is not a separate daemon.
 - PIN file: `~/.config/agentlan/dsh/pin` (mode `0600`), created on first start
   and printed on the DSH console and the pairing page. Helper data and staged
   uploads live under `~/.config/agentlan/dsh/`.
+- Console launch banner (v1.5): exactly one `Address: <lan-host>:<port>` line
+  per detected LAN address (or the no-address fallback) and one `PIN: <pin>`
+  line, with no title line, mDNS line, pairing URI, QR fields or pairing-page
+  URL (the loopback `/pair` page has no scannable QR bitmap). It prints at most
+  once per DSH process even when DSH re-applies the plugin on a profile
+  reload; `/pair` and the logs keep their existing content (PINs redacted).
 - Capabilities (see [`hosts/dsh/README.md`](../hosts/dsh/README.md) for the
   exact table of your installed helper version): rename, pin, archive, search,
   create, browse, model and thinking pickers (catalog-dependent), images and
@@ -82,6 +88,12 @@ protocol listener; it is not a separate daemon.
   chat. Search and folder browsing fall back to a bounded host-side
   implementation when DSH's own query/picker service is unavailable (see
   `hosts/dsh/README.md`).
+- From v1.5 the helper advertises `fileDownload` (authenticated
+  `GET /agentlan/v1/download` serving any readable regular file) and
+  `questionCustomAnswers` (DSH-web-style `Type your answer`, multi-select and
+  Skip answers), and a new chat follows DSH's own `agentDefaultModel`
+  default without saving or rewriting the profile patch. See
+  [`hosts/dsh/README.md`](../hosts/dsh/README.md).
 
 ### Install the helper
 
@@ -356,6 +368,12 @@ a run started there appears on the phone and vice versa:
   it (the launcher uses that so logs never contain the PIN). The standalone Pi
   terminal is not live-followed: only sessions owned/opened under the AgentLAN
   Pi host appear live.
+- From v1.5 the chat list owns its own scrolling area (minimum 160px) and the
+  search, pairing, footer and action blocks no longer shrink, so the list does
+  not overlap the Pair phone/QR/PIN/URI/LAN block at desktop or narrow widths
+  (<=860px; sidebar capped at `min(62vh, 520px)`). The Pi host also advertises
+  `fileDownload` and `questionCustomAnswers: false` in v1.5. Reload the page
+  after updating the host; the served assets are no-store.
 
 See [`hosts/pi/README.md`](../hosts/pi/README.md) for the desktop client and
 launcher details.
@@ -416,6 +434,12 @@ bash hosts/pi/launcher/install.sh uninstall  # remove menu + desktop entries
 - The launcher starts the host without loading a model (the Pi catalog probe
   uses control commands only; a Pi child is spawned only when a chat is
   prompted). A standalone Pi terminal session is not live-followed.
+- A monitored AgentLAN Pi desktop launcher (a local launcher entry that
+  supervises the host) prints the started host's `Address:` and `PIN:` lines in
+  its terminal once it is ready, matching the DSH banner's two-line form; the
+  log never contains the PIN. The in-repository launcher above
+  (`hosts/pi/scripts/agentlan-pi-live.sh`) keeps its page URL, pairing URI and
+  PIN summary.
 
 The DSH helper has no launcher: it is loaded by DSH when the DSH web profile
 starts.
@@ -451,8 +475,8 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.4`, versionCode 6,
-minSdk 29, targetSdk 36).
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.5`, versionCode 7,
+minSdk 29, targetSdk 37).
 
 ### Install and uninstall
 
@@ -478,12 +502,12 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.4** (`versionCode` 6). The v1.4 GitHub Release publishes
-a signed APK named `AgentLAN-v1.4.apk` with an `AgentLAN-v1.4.apk.sha256`
-checksum file; the v1.3, v1.2, v1.1 and v1.0 releases and their artifacts
-remain available and unchanged. All releases are signed with the same release
-key, so v1.4 installs as an update over v1.3, v1.2, v1.1 or v1.0. Build it from
-source with:
+The app version is **1.5** (`versionCode` 7, targetSdk 37). The v1.5 GitHub
+Release publishes a signed APK named `AgentLAN-v1.5.apk` with an
+`AgentLAN-v1.5.apk.sha256` checksum file; the v1.4, v1.3, v1.2, v1.1 and v1.0
+releases and their artifacts remain available and unchanged. All releases are
+signed with the same release key, so v1.5 installs as an update over v1.4,
+v1.3, v1.2, v1.1 or v1.0. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -513,26 +537,79 @@ APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
 clean builds of the same source produce the same release APK
-(32,528,090 bytes; SHA-256 `dc7971d2deca47c2aacab99b150a958b804f1673b1242daf90e7bdeb9b5910df`).
+(32,773,850 bytes; SHA-256
+`32fecca5621342c44c2b98ed277631d397bbe6f8844bb9eb14274632ebb238aa`).
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.4 app uses the v1.1 theme
+switch app icons with the system theme. The v1.5 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
-section 2 with the v1.2, v1.3 and v1.4 element mappings in [theme.md](theme.md)
-sections 7, 8 and 9 (v1.0 record is section 1-6 of [theme.md](theme.md)); the
-launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md).
+section 2 with the v1.2, v1.3, v1.4 and v1.5 element mappings in
+[theme.md](theme.md) sections 7, 8, 9 and 10 (v1.0 record is section 1-6 of
+[theme.md](theme.md)); the launcher icon provenance is in
+[assets/icon/README.md](../assets/icon/README.md).
 
-### v1.4 app behaviour
+### App behaviour (v1.5 current; v1.4 and earlier kept)
 
+- **Android 17 local network access (v1.5):** the app targets Android 17 and
+  requests `ACCESS_LOCAL_NETWORK` from its own `Allow local network access`
+  rationale before the nearby-devices flow. A denial or dismissal shows the
+  inline `Local network access is off...` banner with `Allow local network` or
+  `Open settings`; Settings > Local network shows the status and actions.
+  Discovery, manual entry, QR pairing, saved-host reconnects and `Find hosts on
+  Wi-Fi` are gated on it, and a cold start with saved hosts but no permission
+  opens the connect screen with guidance. On Android 10-16 the Local network
+  section says no permission is needed and no local-network UI appears. The
+  nearby-device flow follows (or is auto-granted through the same permission
+  group).
+- **Local-file downloads (v1.5):** tapping an absolute host path or `file://`
+  link in an answer opens a confirmation (`Download file?`, filename, host
+  path, `Save to Downloads`, `Cancel`, `Download`). Cancel makes no request;
+  Download streams from the active host's authenticated endpoint with
+  progress and saves to Android's Download folder, numbering duplicate names
+  `(1)`, `(2)`, ... and supporting unicode, spaces and large files. Clear
+  states cover download complete (saved name/size), failed (host message),
+  offline (`Connect to <name> to download files.`), unsupported host (`This
+  host doesn't support file downloads.`) and an invalid `file://` authority.
+  Web links open externally as before. The host can read any file its account
+  can read; see [security.md](security.md) section 5.2.
+- **Custom typed question answers (v1.5):** on a host with
+  `questionCustomAnswers` (DSH), choice and batch sheets show a `Type your
+  answer` row, multi-select checkboxes and `Skip` where the question allows an
+  empty answer; blank answers disable Submit, host errors stay inline. Pi
+  keeps the earlier option-only sheets. See
+  [host-protocol.md](host-protocol.md) section 8.6.
+- **Working state and viewed-chat notifications (v1.5):** a chat-list row no
+  longer stays `Working` for a settled session (terminal events, history
+  `activeRun`, reconnect, refresh and cached lists are reconciled, and the DSH
+  host settles and broadcasts on `turn/end`). Viewing a chat clears only that
+  chat's notifications, suppresses reposts of dismissed pending interactions
+  and still notifies for new ones. The composer Add/Send/Stop icons are
+  vertically centred; the thinking member row is titled `Think`.
+- **Agent Teams main-session work (v1.5):** the DSH host replays events that
+  arrive during `sessions.open` and keeps stream-start times, so the main
+  session's thinking/tool calls stay complete and ordered; the app starts a
+  new Work details group at each host run, so agent-team work stays with its
+  update rows and answer.
+- **Chat presentation (v1.5):** green user bubbles (light `#DCF2E0`, dark
+  `#1E3A2B`), 17/20 width with no blank strip, always-visible Sent/Read ticks
+  (gray off, Accent blue on, red exclamation on failure; 19dp pair with 3dp
+  overlap), bare black/white floating up/down user-message arrows with 48dp
+  targets and no background or gutter, a 1dp neutral separator before an
+  answer that follows Work details, real action-row timestamps (`HH:mm`,
+  `M/d HH:mm`, `y-M-d HH:mm`) and a fresh-open Previous jump that stays
+  top-aligned. Jump to latest, positional scrolling, keyboard lift and the
+  whole-app text sizes remain.
 - **Palette:** light page `#FFFFFF` with neutral near-white surfaces; dark page
   `#000000`; exact Body/Accent/Success/Error/Subtle/Muted and code tokens; the
-  user bubble is neutral `primaryContainer`. From v1.2 assistant prose is
-  unlabelled Markdown in Body colours (`#202124` light / `#E8EAED` dark), not
-  Success. Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md);
-  current mappings and measurements: [theme.md](theme.md) sections 7, 8 and 9.
+  user bubble is the v1.5 green (`#DCF2E0` light / `#1E3A2B` dark) with
+  unchanged Body text, and the Sent/Read ticks use Accent blue on / Subtle
+  gray off / Error red failed. From v1.2 assistant prose is unlabelled
+  Markdown in Body colours (`#202124` light / `#E8EAED` dark), not Success.
+  Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md); current
+  mappings and measurements: [theme.md](theme.md) sections 7, 8, 9 and 10.
 - **Whole-app text size (v1.4):** Settings > Appearance has a `Text size`
   section with `Small` (the current default), `Normal` and `Large` radio rows
   and a live preview card. The choice applies immediately across the whole app
@@ -548,15 +625,17 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
   horizontal rules, fenced code with language label, line-number gutter,
   syntax colours and symbol-only `Copy code`, inline code, bold, italic,
   strikethrough, links and autolinks.
-- **Delivery ticks:** one check (`Sent`), two checks (`Read`) and an exclamation
-  (`Delivery failed`) are drawn inside the user bubble at the bottom-right.
-  Pi/local is exact: Sent at prefill start after any model loading, Read when
-  prefill ends and the model starts thinking, calling a tool or answering; no
-  tick while the model loads into memory. DSH/cloud is approximate: Sent when
-  the request is sent to the engine and Read at the first thinking,
-  tool-calling or answering output. Ticks are shown only when the host
-  advertises `deliveryTicks`, never downgrade, and a restored transcript shows
-  only delivery state the host can reconstruct.
+- **Delivery ticks:** both check glyphs (`Sent` then `Read`) are always
+  visible at the bottom-right of every user bubble, inside the green bubble:
+  gray when off (Subtle), Accent blue when on, and a red exclamation when a
+  send failed. With no signal, or on a host that does not advertise delivery
+  state, both stay visible gray/off instead of being hidden. Pi/local is
+  exact: Sent at prefill start after any model loading, Read when prefill ends
+  and the model starts thinking, calling a tool or answering; no tick while
+  the model loads into memory. DSH/cloud is approximate: Sent when the request
+  is sent to the engine and Read at the first thinking, tool-calling or
+  answering output. Ticks never downgrade; each run has at most one of each;
+  a restored transcript only shows delivery state the host can reconstruct.
 - **Chat display:** Settings > Chat display has `Work details` (Compact,
   Standard, Detailed, Verbose; default Detailed) and `When to Collapse Work
   Details` (On completion, On next message; default On completion). Each
@@ -581,7 +660,11 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
   a model with no levels hides the chip; an invalid session level resolves to
   that model's default or first valid level. DeepSeek Flash showing exactly
   Off/Low/High/Max is the result of this mechanism, not a hardcoded list.
-  Legacy hosts without per-model fields use the top-level catalog.
+  Legacy hosts without per-model fields use the top-level catalog. A new chat
+  uses the harness's own new-chat default (DSH's saved selection or model
+  default; Pi's saved per-model/global default clamped to the chosen model's
+  levels), never a level from another chat, and creating a DSH chat no longer
+  rewrites the DSH profile.
 - **Background stop:** swiping AgentLAN from Recents, or `Stop AgentLAN` in
   Settings > Background or the ongoing notification, fully stops background
   alerts and withdraws all AgentLAN notifications; Back and Home do not stop
@@ -614,13 +697,20 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
   pinned, or when the chat is empty. Tapping it scrolls to the latest and
   pins new content; sending or retrying always jumps to the latest. The
   threshold is exact when the newest entry is composed or was measured, with a
-  56dp estimate for never-composed new rows.
+  56dp estimate for never-composed new rows. From v1.5 two bare up/down
+  arrows float over the right edge (black light / white dark, no background
+  or gutter, 48dp targets, `Previous user message` / `Next user message`)
+  and jump to the previous/next user message top-aligned; a fresh-open
+  Previous jump stays put instead of snapping back.
 - **Chat action sizing (v1.3, v1.4):** Copy, Edit and Retry glyphs under
   messages, notices and Work details are 16dp, and Add attachment, Send, Stop
   and Remove attachment in the composer are 18dp, at the default Small text
   size; from v1.4 they scale with the selected text size (20.8dp / 23.4dp at
   Large). Every action keeps its 48dp touch target, alignment, gating and
-  accessibility label.
+  accessibility label. From v1.5 the composer Add and Send/Stop glyphs are
+  vertically centred on the composer box and the message input; every message
+  action row also shows the message's real time in Subtle (user: right-aligned
+  time then Copy/Edit; assistant: Copy/Retry then time).
 - **Sandbox permissions (v1.3):** Settings has a read-only
   `Sandbox permissions` section (between Alerts and Background) for the active
   host. A supported host shows `Host default for new chats on <name>`, Mode,
@@ -644,10 +734,29 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
    screen opens; otherwise the chat list of the last-used connection opens.
 2. Start the host (DSH or Pi) on the computer and note the address and
    six-digit PIN from its console or loopback pairing page.
-3. On Android 13+, the first time the connect screen is active, the app shows
-   the in-app **Allow nearby devices** rationale before the system permission
-   dialog. The permission is `NEARBY_WIFI_DEVICES` with `neverForLocation`; no
-   location permission is requested and AgentLAN does not track location.
+3. On Android 17+, the first time the connect screen is active, the app shows
+   the in-app **Allow local network access** rationale first. It explains that
+   Android 17 requires local network access to connect to AgentLAN hosts on
+   the Wi-Fi and that AgentLAN never sends information off the network.
+   - `Allow` opens the system `ACCESS_LOCAL_NETWORK` request. If granted,
+     discovery, manual entry and QR pairing are usable.
+   - `Not now` closes the rationale without a request. Manual entry, QR
+     pairing and `Find hosts on Wi-Fi` re-open the rationale while the
+     permission is missing, and a saved-host cold start lands on the connect
+     screen with guidance.
+   - A denial shows the inline banner `Local network access is off. Allow it
+     to connect to AgentLAN hosts on your Wi-Fi.` with `Allow local network`;
+     a permanent denial changes the action to `Open settings`. Settings >
+     **Local network** shows the allowed/off/not-applicable state and the
+     same actions. Returning after a grant makes connections work.
+   - Android 10-16 shows `No local-network permission is needed on this
+     Android version.` in Settings and no local-network prompt, banner or
+     request appears.
+4. On Android 13+, after local network access is allowed (or when it is not
+   needed), the app shows the in-app **Allow nearby devices** rationale before
+   the system permission dialog. The permission is `NEARBY_WIFI_DEVICES` with
+   `neverForLocation`; no location permission is requested and AgentLAN does
+   not track location.
    - `Allow` launches the system dialog. If granted, discovery starts and
      results appear under **Found on this network**.
    - `Not now` closes the rationale without launching a request; manual entry
@@ -664,7 +773,7 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
      banner and stops auto-discovery.
    - Android 10-12 needs no nearby permission and auto-starts discovery while
      the connect screen is active.
-4. On the same Wi-Fi, add the connection:
+5. On the same Wi-Fi, add the connection:
    - **Wi-Fi discovery:** with the permission granted (or not needed), tap a
      host under **Found on this network**; the app fetches `/agentlan/v1/info`
      to detect `dsh` or `pi` and the display name and prefills the manual PIN
@@ -679,10 +788,10 @@ launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md)
      pairing page shows the URI and QR fields without drawing a QR bitmap). The
      app validates the URI and applies its LAN address policy before creating
      the connection.
-5. The PIN is sealed in Android Keystore-backed storage. The session cookie is
+6. The PIN is sealed in Android Keystore-backed storage. The session cookie is
    kept in memory and re-obtained from the sealed PIN after a host restart or
    expiry.
-6. In a chat, the composer's Model and Thinking chips appear only when the host
+7. In a chat, the composer's Model and Thinking chips appear only when the host
    advertises `modelPicker` / `thinkingPicker`; the Thinking sheet lists only
    the selected model's levels. The `Work details` group header shows a live
    activity title while the turn runs and `Completed in ...` when it finishes
@@ -711,15 +820,19 @@ QR pairing do not. After updating host code, run
 `bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
 both packages and triggers the live reload) or restart `dsh web` once if the
 helper does not return (that ends active DSH sessions); for Pi run
-`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.4 changes (the DSH
-helper activation guard, installer validation/rollback and launch diagnostic),
-the v1.3 changes (the DSH helper's read-only sandbox policy and
-subagent/Agent Teams update rows, and the shared toolkit's additive fields)
-and the v1.2/v1.1 host changes load only after that reload/restart; on the
-phone, discovery results are logged in redacted form by the app's
+`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.5 changes (file
+download, custom question answers, new-chat defaults and reliability, DSH
+banner, running and transcript fixes and the Pi desktop page), the v1.4
+changes (the DSH helper activation guard, installer validation/rollback and
+launch diagnostic), the v1.3 changes (the DSH helper's read-only sandbox
+policy and subagent/Agent Teams update rows, and the shared toolkit's additive
+fields) and the v1.2/v1.1 host changes load only after that reload/restart. An
+old host shows `This host doesn't support file downloads.` for local links.
+On the phone, discovery results are logged in redacted form by the app's
 `AgentLANDiscovery` tag; `adb logcat -s AgentLANDiscovery` helps compare the
-scan with the host diagnostic. The daily phone was unavailable for v1.4;
-device checks ran on the ASUS Android 15 testing phone.
+scan with the host diagnostic. QA's v1.5 device checks ran on the ASUS Android
+15 testing phone; the Android 17 daily phone was verified by the user (see the
+root README and [testing.md](testing.md) section 5.9).
 
 ### "The host refused the connection" on the phone
 
@@ -750,7 +863,8 @@ launch blocker (including the external port 8080 orphaned-router failure in
 "If DSH does not start" above) from a missing or inactive AgentLAN helper.
 
 1. Check the DSH launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`)
-   for the `AgentLAN DSH host:` pairing banner at startup. If the helper was
+   for the startup `Address:` and `PIN:` banner lines (v1.5 prints only those,
+   once, with no title). If the helper was
    active earlier and later started refusing connections, the usual cause is a
    live profile reload after host code changed while `hosts/shared` was not
    watched. Run `bash hosts/dsh/scripts/install-into-profile.sh` once: it links
@@ -791,9 +905,9 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5 for the v1.4 record, section 5.2 for
-  v1.3 and sections 5.3, 5.4 and 5.5 for the kept v1.2, v1.1 and v1.0
-  records).
+  [docs/testing.md](testing.md) section 5.9 for the v1.5 record, section 5.1
+  for v1.4, section 5.2 for v1.3 and sections 5.3, 5.4 and 5.5 for the kept
+  v1.2, v1.1 and v1.0 records).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -804,19 +918,26 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   `app/build.gradle.kts`; the Android verification record notes the build and
   test results and APK path. No step in this guide requires a local language
   model; real Pi runs need a Pi model configured by you.
-- The v1.4 whole-app text sizes, chat scrolling and half-viewport Jump to
-  latest button, keyboard lift, the DSH launch safeguards and diagnostic, live
-  DSH/Pi read-only connections and the v1.3/v1.2/v1.1 regressions (keyboard
-  resume, action-symbol sizing, read-only sandbox permissions, agent update
-  rows, Markdown, assistant colours, delivery ticks, work-details headers,
-  dynamic thinking, permission, background stop, settings, icon and theme)
-  were verified on the ASUS Android 15 testing phone with protocol-faithful
-  fixture hosts plus read-only real DSH and Pi connections; the daily phone
-  was unavailable. See the root [README](../README.md) and
-  [testing.md](testing.md) section 5.1 for the recorded limitations, and
+- The v1.5 Android 17 local-network permission flow (first-run rationale and
+  request, denial/dismissal banner, Settings > Local network, discovery and
+  connection gating) was verified by the user on the Android 17 daily phone;
+  QA's device runs were on the ASUS Android 15 testing phone with
+  protocol-faithful fixture hosts and read-only real DSH and Pi connections.
+  The ASUS runs verified Android 10-16 gating and the v1.5 regressions: local
+  file downloads (dialog, cancel, duplicate/unicode names, missing file,
+  invalid link, unsupported host, offline), custom/multi/skip typed question
+  answers, the new-chat defaults and connection fixes, viewed-chat
+  notification dismissal, Working-state settlement, composer centring and
+  `Think`, Agent Teams main-session thinking/tool calls, green user bubbles at
+  17/20 width with closer overlapping ticks, the bare black/white arrows, the
+  Work details separator and action-row timestamps, plus v1.4 text sizes,
+  scroll pinning, Jump to latest, keyboard lift and the v1.3/v1.2/v1.1
+  features. See the root [README](../README.md) and
+  [testing.md](testing.md) section 5.9 for the recorded limitations, and
   [verification/README.md](verification/README.md) for the screenshots and
   measured values.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.4/6), the release signing variables and `android.includeDependencyInfoInApks=false`.
-  The release APK named in section 6 is the v1.4 artifact; the v1.3, v1.2,
-  v1.1 and v1.0 records are in their releases.
+  (1.5/7, targetSdk 37), the release signing variables and
+  `android.includeDependencyInfoInApks=false`. The release APK named in
+  section 6 is the v1.5 artifact; the v1.4, v1.3, v1.2, v1.1 and v1.0 records
+  are in their releases.

@@ -42,6 +42,22 @@ class ConnectContentTest {
         sdkInt = 29, granted = false, shouldShowRationale = false, promptSeen = false, requested = false,
     )
 
+    private fun localFirstRunView() = LocalNetworkPermissionRules.view(
+        sdkInt = 37, granted = false, shouldShowRationale = false, promptSeen = false, requested = false,
+    )
+
+    private fun localDeniedView() = LocalNetworkPermissionRules.view(
+        sdkInt = 37, granted = false, shouldShowRationale = true, promptSeen = true, requested = true,
+    )
+
+    private fun localPermanentlyDeniedView() = LocalNetworkPermissionRules.view(
+        sdkInt = 37, granted = false, shouldShowRationale = false, promptSeen = true, requested = true,
+    )
+
+    private fun localNotApplicableView() = LocalNetworkPermissionRules.view(
+        sdkInt = 29, granted = false, shouldShowRationale = false, promptSeen = false, requested = false,
+    )
+
     private fun state(
         nearby: NearbyPermissionView = NearbyPermissionView(),
         rationaleVisible: Boolean = false,
@@ -51,6 +67,9 @@ class ConnectContentTest {
         discovered: List<DiscoveredHost> = emptyList(),
         discoveryNotice: String? = null,
         busy: Boolean = false,
+        localNetwork: LocalNetworkPermissionView = LocalNetworkPermissionView(),
+        localRationaleVisible: Boolean = false,
+        localRequestInFlight: Boolean = false,
     ) = ConnectUiState(
         nearby = nearby,
         rationaleVisible = rationaleVisible,
@@ -60,6 +79,9 @@ class ConnectContentTest {
         discovered = discovered,
         discoveryNotice = discoveryNotice,
         busy = busy,
+        localNetwork = localNetwork,
+        localRationaleVisible = localRationaleVisible,
+        localRequestInFlight = localRequestInFlight,
     )
 
     private fun setContent(state: ConnectUiState, actions: ConnectActions = ConnectActions()) {
@@ -232,5 +254,134 @@ class ConnectContentTest {
         rule.onNodeWithText("192.168.1.20:3083 · DSH", substring = true).assertExists()
         rule.onNodeWithTag("discovery-result-192.168.1.20:7691").performScrollTo().performClick()
         assertEquals(listOf("192.168.1.20" to "7691"), opened)
+    }
+
+    // ---- Android 17+ local-network permission -------------------------------
+
+    @Test
+    fun localNetworkFirstRunRationaleShowsCopyAndHandlesAllowAndNotNow() {
+        var allows = 0
+        var dismisses = 0
+        setContent(
+            state(localNetwork = localFirstRunView(), localRationaleVisible = true),
+            ConnectActions(
+                onLocalRationaleAllow = { allows += 1 },
+                onLocalRationaleDismiss = { dismisses += 1 },
+            ),
+        )
+        rule.onNodeWithTag("local-network-rationale").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.RATIONALE_TITLE).assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.RATIONALE_BODY).assertExists()
+        rule.onNodeWithText("Allow").assertExists()
+        rule.onNodeWithText("Not now").assertExists()
+        rule.onNodeWithTag("nearby-rationale").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-not-now").performClick()
+        assertEquals(1, dismisses)
+        assertEquals(0, allows)
+        rule.onNodeWithTag("local-network-allow").performClick()
+        assertEquals(1, allows)
+        assertEquals(1, dismisses)
+    }
+
+    @Test
+    fun localNetworkDeniedBannerOffersAllowAndSettingsRecovery() {
+        var allows = 0
+        setContent(
+            state(localNetwork = localDeniedView()),
+            ConnectActions(onLocalDeniedAllow = { allows += 1 }),
+        )
+        rule.onNodeWithTag("local-network-denied-banner").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.DENIED_BANNER).assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.DENIED_ACTION).assertExists()
+        rule.onNodeWithTag("local-network-allow").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, allows)
+        rule.onNodeWithTag("local-network-rationale").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkPermanentlyDeniedBannerOpensAndroidSettings() {
+        var opened = 0
+        setContent(
+            state(localNetwork = localPermanentlyDeniedView()),
+            ConnectActions(onOpenLocalNetworkSettings = { opened += 1 }),
+        )
+        rule.onNodeWithTag("local-network-denied-banner").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.PERMANENTLY_DENIED_BANNER).assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.PERMANENTLY_DENIED_ACTION).assertExists()
+        rule.onNodeWithTag("local-network-open-settings").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+        rule.onNodeWithTag("local-network-allow").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkBannerIsHiddenWhileItsRationaleIsShown() {
+        setContent(
+            state(localNetwork = localDeniedView(), localRationaleVisible = true),
+            ConnectActions(),
+        )
+        rule.onNodeWithTag("local-network-rationale").assertExists()
+        rule.onNodeWithTag("local-network-denied-banner").assertDoesNotExist()
+        // Only one allow action exists, inside the rationale dialog.
+        rule.onNodeWithTag("local-network-allow").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.RATIONALE_TITLE).assertExists()
+    }
+
+    @Test
+    fun localNetworkDeniedKeepsManualAndQrEntryActive() {
+        var scans = 0
+        val manual = mutableListOf<Pair<String, String>>()
+        setContent(
+            state(nearby = notApplicableView(), localNetwork = localDeniedView()),
+            ConnectActions(
+                onScan = { scans += 1 },
+                onOpenManual = { host, port -> manual.add(host to port) },
+            ),
+        )
+        rule.onNodeWithText("Scan pairing code").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, scans)
+        rule.onNodeWithText("Enter address and PIN").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf("" to "3083"), manual)
+        // The Android 17 banner remains visible as clear recovery guidance.
+        rule.onNodeWithTag("local-network-denied-banner").assertExists()
+    }
+
+    @Test
+    fun localNetworkDeniedFindHostsRemainsAvailableForThePermissionFlow() {
+        var searches = 0
+        setContent(
+            state(localNetwork = localDeniedView()),
+            ConnectActions(onSearch = { searches += 1 }),
+        )
+        rule.onNodeWithTag("local-network-denied-banner").assertExists()
+        rule.onNodeWithTag("find-hosts").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, searches)
+    }
+
+    @Test
+    fun allowedLocalNetworkOnAndroid17ShowsNoPermissionUi() {
+        setContent(
+            state(
+                nearby = notApplicableView(),
+                localNetwork = LocalNetworkPermissionRules.view(
+                    sdkInt = 37, granted = true, shouldShowRationale = false, promptSeen = false, requested = false,
+                ),
+            ),
+            ConnectActions(),
+        )
+        rule.onNodeWithTag("local-network-rationale").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-denied-banner").assertDoesNotExist()
+        rule.onNodeWithText("Find hosts on Wi-Fi").assertExists()
+    }
+
+    @Test
+    fun localNetworkNotApplicableOnOlderAndroidShowsNoPermissionUi() {
+        setContent(
+            state(nearby = notApplicableView(), localNetwork = localNotApplicableView()),
+            ConnectActions(),
+        )
+        rule.onNodeWithTag("local-network-rationale").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-denied-banner").assertDoesNotExist()
+        rule.onNodeWithText("Find hosts on Wi-Fi").assertExists()
     }
 }

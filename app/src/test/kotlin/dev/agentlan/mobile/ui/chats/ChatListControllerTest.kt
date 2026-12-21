@@ -3,6 +3,7 @@ package dev.agentlan.mobile.ui.chats
 import dev.agentlan.mobile.data.CachedTranscript
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HostCommands
 import dev.agentlan.mobile.proto.InteractionEvent
@@ -57,6 +58,7 @@ class ChatListControllerTest {
         updatedAt: Long = 10,
         pinned: Boolean = false,
         archived: Boolean = false,
+        running: Boolean = false,
     ) = SessionSummary(
         id = id,
         title = title,
@@ -65,6 +67,7 @@ class ChatListControllerTest {
         updatedAt = updatedAt,
         pinned = pinned,
         archived = archived,
+        running = running,
     )
 
     private fun sessionJson(session: SessionSummary): String =
@@ -629,5 +632,277 @@ class ChatListControllerTest {
 
         assertNull(controller.delete("s1"))
         assertTrue(controller.state.value.search.results.isEmpty())
+    }
+
+    // ---- Working (running) state reconciliation -------------------------------
+
+    @Test
+    fun liveFinishedRunClearsWorkingEvenWhenTheAttachedSummaryStillSaysRunning() = runBlocking {
+        val active = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+        assertTrue(controller.state.value.sessions.single().running)
+
+        // DSH can publish the terminal run before its agent status flips the
+        // cached summary, so the event's own summary still says running = true.
+        val stale = active.copy(title = "Fix login done", running = true, updatedAt = 30)
+        val callsBefore = transport.calls.size
+        controller.onHostEvent(
+            RunEvent(sessionId = "s1", runId = "r1", status = "finished", endedAt = 40, session = stale),
+        )
+        val row = controller.state.value.sessions.single()
+        assertEquals("Fix login done", row.title)
+        assertFalse(row.running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
+        // The event summary updates the row without another host request.
+        assertEquals(callsBefore, transport.calls.size)
+    }
+
+    @Test
+    fun stoppedAndFailedRunsClearWorkingWithStaleSummaries() = runBlocking {
+        val running = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(running) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        for (status in listOf("stopped", "error")) {
+            // Restart the row each time so it is Working before the terminal event.
+            controller.onHostEvent(RunEvent(sessionId = "s1", runId = "run-$status", status = "started", session = running))
+            assertTrue(status, controller.state.value.sessions.single().running)
+            controller.onHostEvent(
+                RunEvent(
+                    sessionId = "s1",
+                    runId = "run-$status",
+                    status = status,
+                    endedAt = 50,
+                    session = running.copy(title = "After $status", running = true),
+                ),
+            )
+            assertFalse(status, controller.state.value.sessions.single().running)
+            assertFalse(status, cache.loadSessionList("c1")!!.sessions.single().running)
+        }
+    }
+
+    @Test
+    fun aLiveRunStartMarksTheRowWorkingWithoutARefetch() = runBlocking {
+        val idle = session("s1", "Fix login", running = false)
+        respondWith("sessions.list" to { sessionsOk(idle) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+        assertFalse(controller.state.value.sessions.single().running)
+
+        val callsBefore = transport.calls.size
+        // Pi-style started event has no embedded summary.
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "started", startedAt = 20))
+        assertTrue(controller.state.value.sessions.single().running)
+        assertTrue(cache.loadSessionList("c1")!!.sessions.single().running)
+        assertEquals(callsBefore, transport.calls.size)
+    }
+
+    @Test
+    fun aTerminalRunWithoutSummaryForcesTheRefetchedRowSettledEvenIfTheListStillSaysRunning() = runBlocking {
+        val active = session("s1", "Fix login", running = true, updatedAt = 10)
+        val other = session("s2", "Other chat", running = true, updatedAt = 20)
+        respondWith("sessions.list" to { sessionsOk(active, other) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        // Pi-style terminal event: no summary; the list response still reports
+        // the finished chat as running, plus a different active chat.
+        val staleFinished = session("s1", "Pi derived title", running = true, updatedAt = 30)
+        respondWith("sessions.list" to { sessionsOk(staleFinished, other) })
+        clock = 6_000L
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "finished", endedAt = 40))
+        val rows = controller.state.value.sessions.associateBy { it.id }
+        assertEquals("Pi derived title", rows.getValue("s1").title)
+        assertFalse(rows.getValue("s1").running)
+        assertTrue(rows.getValue("s2").running)
+        val cached = cache.loadSessionList("c1")!!.sessions.associateBy { it.id }
+        assertFalse(cached.getValue("s1").running)
+        assertTrue(cached.getValue("s2").running)
+    }
+
+    @Test
+    fun aTerminalRunWithoutSummaryStillClearsWorkingWhenTheReloadFails() = runBlocking {
+        val active = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        transport.responder = { _, _ -> HostResult.Err("offline", "The host went offline.") }
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "finished"))
+        assertFalse(controller.state.value.sessions.single().running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
+    }
+
+    @Test
+    fun historyLoadSettlesAStaleRunningSummaryAndFollowsTheActiveRun() = runBlocking {
+        val staleRunning = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(staleRunning) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+        assertTrue(controller.state.value.sessions.single().running)
+
+        // sessions.open for a settled chat: activeRun is null even though the
+        // summary attached to the history response still says running = true.
+        controller.observeHistory("s1", staleRunning.copy(title = "History title"), activeRun = null)
+        val settled = controller.state.value.sessions.single()
+        assertEquals("History title", settled.title)
+        assertFalse(settled.running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
+
+        // While a run is active the history activeRun keeps the row Working.
+        controller.observeHistory(
+            "s1",
+            staleRunning.copy(title = "History title", running = false),
+            activeRun = ActiveRun("r9", 100),
+        )
+        assertTrue(controller.state.value.sessions.single().running)
+        assertTrue(cache.loadSessionList("c1")!!.sessions.single().running)
+    }
+
+    @Test
+    fun historyLoadedBeforeTheListIsReadyReconcilesWhenTheCachedListAppears() = runBlocking {
+        cache.saveSessionList(
+            "c1",
+            listOf(session("s1", "Cached title", running = true)),
+            TestCapabilities.full,
+            now = 100,
+        )
+        val controller = controller()
+        controller.setConnection(ChatConnectionUi.Offline("Host unreachable"))
+
+        // A deep link can load chat history before the cached list is read.
+        controller.observeHistory("s1", session("s1", "History title", running = true), activeRun = null)
+        assertTrue(controller.state.value.sessions.isEmpty())
+
+        controller.loadCached()
+        val row = controller.state.value.sessions.single()
+        assertEquals("Cached title", row.title)
+        assertFalse(row.running)
+    }
+
+    @Test
+    fun aStaleSessionUpdatedAfterARunFinishesDoesNotRekindleWorking() = runBlocking {
+        val active = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        controller.onHostEvent(
+            RunEvent(
+                sessionId = "s1",
+                runId = "r1",
+                status = "finished",
+                session = active.copy(title = "Done", running = true),
+            ),
+        )
+        assertFalse(controller.state.value.sessions.single().running)
+
+        // A late catalog/rename summary still carrying running=true must not flip
+        // the settled row back to Working until a fresh list refresh says otherwise.
+        controller.onHostEvent(SessionEvent("updated", "s1", active.copy(title = "Done again", running = true)))
+        val row = controller.state.value.sessions.single()
+        assertEquals("Done again", row.title)
+        assertFalse(row.running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
+    }
+
+    @Test
+    fun refreshReconcilesWorkingFromTheHostList() = runBlocking {
+        val active = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+        assertTrue(controller.state.value.sessions.single().running)
+
+        val settled = active.copy(running = false, updatedAt = 30)
+        respondWith("sessions.list" to { sessionsOk(settled) })
+        controller.refresh()
+        assertFalse(controller.state.value.sessions.single().running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
+    }
+
+    @Test
+    fun reconnectRefreshClearsAStaleWorkingRowButKeepsAnActuallyActiveChat() = runBlocking {
+        val stale = session("s1", "Settled chat", running = true, updatedAt = 10)
+        val active = session("s2", "Running chat", running = true, updatedAt = 20)
+        respondWith("sessions.list" to { sessionsOk(stale, active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        // Reconnect: the host now reports s1 settled and s2 still working.
+        respondWith("sessions.list" to { sessionsOk(stale.copy(running = false), active) })
+        controller.refresh()
+        val rows = controller.state.value.sessions.associateBy { it.id }
+        assertFalse(rows.getValue("s1").running)
+        assertTrue(rows.getValue("s2").running)
+    }
+
+    @Test
+    fun loadCachedClearsStaleWorkingUntilARefreshConfirmsIt() = runBlocking {
+        cache.saveSessionList(
+            "c1",
+            listOf(session("s1", "Cached running", running = true)),
+            TestCapabilities.full,
+            now = 100,
+        )
+        val controller = controller()
+        controller.setConnection(ChatConnectionUi.Offline("Host unreachable"))
+        controller.loadCached()
+        assertFalse(controller.state.value.sessions.single().running)
+
+        // Only a host-confirmed refresh restores Working.
+        respondWith("sessions.list" to { sessionsOk(session("s1", "Cached running", running = true)) })
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+        assertTrue(controller.state.value.sessions.single().running)
+    }
+
+    @Test
+    fun aTerminalRunDuringAnInFlightRefreshWinsOverTheStaleListResponse() = runBlocking {
+        val active = session("s1", "Fix login", running = true)
+        respondWith("sessions.list" to { sessionsOk(active) })
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        controller.refresh()
+
+        val gate = CompletableDeferred<HostResult<JsonObject>>()
+        transport.responder = { command, _ ->
+            if (command == "sessions.list") gate.await() else HostResult.Err("bad-request", "Unexpected: $command")
+        }
+        val callsBefore = transport.calls.size
+        val refresh = async(Dispatchers.Default) { controller.refresh() }
+        withTimeout(2_000) {
+            while (transport.calls.size <= callsBefore) delay(5)
+        }
+        // The run finishes while the (stale) list request is still in flight.
+        controller.onHostEvent(
+            RunEvent(sessionId = "s1", runId = "r1", status = "finished", endedAt = 40, session = active.copy(running = true)),
+        )
+        gate.complete(sessionsOk(active))
+        refresh.await()
+        assertFalse(controller.state.value.sessions.single().running)
+        assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
     }
 }

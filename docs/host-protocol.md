@@ -203,7 +203,8 @@ strings containing secrets.
 
 ## 5. HTTP API
 
-All HTTP responses are JSON with `Content-Type: application/json; charset=utf-8`,
+All HTTP responses except the streaming `GET /agentlan/v1/download` response
+(section 5.5) are JSON with `Content-Type: application/json; charset=utf-8`,
 `Cache-Control: no-store` and an accurate `Content-Length`. Successful
 responses use the documented object shape; failures use:
 
@@ -248,6 +249,7 @@ harness behind a discovered or manually entered address.
     "login": "/agentlan/v1/login",
     "logout": "/agentlan/v1/logout",
     "upload": "/agentlan/v1/upload",
+    "download": "/agentlan/v1/download",
     "ws": "/agentlan/v1/ws"
   },
   "upload": { "maxFileBytes": 26214400, "maxFiles": 4 }
@@ -317,10 +319,12 @@ Authenticated multipart upload for images and files.
   `name` is the original filename for display. `workspacePath`, when present,
   is the host-relative path where the file was stored inside the session's
   workspace (Pi general files). `sha256` may be present.
-- Hosts sanitize filenames, store uploads under the session and MUST NOT serve
-  them back over HTTP in v1. On Pi, general files are stored in a host-managed
-  folder inside the chosen workspace and the path reference is given to the
-  model.
+- Hosts sanitize filenames and store uploads under the session; uploads are not
+  exposed through an upload-return URL in v1. The authenticated download
+  endpoint (section 5.5) can still stream any regular readable file, including
+  an uploaded file, when its host path is requested. On Pi, general files are
+  stored in a host-managed folder inside the chosen workspace and the path
+  reference is given to the model.
 - Errors:
   - `400 bad-request`: malformed multipart, missing/empty `sessionId`, or no
     files.
@@ -331,7 +335,43 @@ Authenticated multipart upload for images and files.
     the session/workspace cannot accept uploads.
   - `500 upload-failed` (`Upload failed.`): unexpected host failure.
 
-### 5.5 Host HTTP extension
+### 5.5 `GET /agentlan/v1/download`
+
+Authenticated streaming download of a local host file. Capability:
+`capabilities.fileDownload` (section 7).
+
+- Requires the session cookie on every request (`401 unauthorized` otherwise);
+  the LAN peer guard and general HTTP rate limit apply before this handler.
+- Query parameter `path` (required): an absolute host filesystem path or a
+  `file://` URI. Clients MUST percent-encode the value (spaces, `#`, `?`,
+  unicode). The host accepts any regular file readable by the host account,
+  not only files under the workspace or configured roots; symlinks are
+  followed to a regular file. Relative paths, empty values, NUL bytes,
+  directories and non-regular files (FIFOs, sockets, devices) are rejected;
+  unreadable files are rejected too.
+- A successful `200` response streams the file bytes with:
+  - `Content-Type: application/octet-stream`
+  - exact `Content-Length` from the opened file's size; there is no artificial
+    download size cap, and large files are streamed rather than buffered
+  - `Content-Disposition: attachment; filename="<ASCII fallback>";
+    filename*=UTF-8''<RFC 5987 value>` derived from the file basename, so
+    spaces and unicode names download safely
+  - `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
+  The body is raw file bytes, not JSON.
+- Errors:
+  - `400 bad-request`: missing or empty `path`, a relative path or invalid
+    `file://` URI, NUL or over-long path, a directory, a non-regular file, or a
+    file the host account cannot read.
+  - `401 unauthorized`: missing or invalid session cookie.
+  - `403 not-supported`: `capabilities.fileDownload` is false.
+  - `404 not-found`: the file does not exist.
+  - `405 bad-request`: any method other than `GET` (`Allow: GET`).
+  - `429 unauthorized`: the general HTTP rate limit was exceeded.
+- `GET` only; `HEAD` and Range requests are not part of v1.
+- Hosts MUST NOT log the path, file bytes, cookie or token; clients MUST NOT
+  put credentials in the URL.
+
+### 5.6 Host HTTP extension
 
 A host adapter MAY handle HTTP paths outside `/agentlan/v1/` through
 `adapter.handleHttp`. This is how the DSH loopback pairing page and the Pi
@@ -512,9 +552,16 @@ The first message on every WebSocket connection:
   absent, a client uses the legacy fallback: no levels when
   `supportsThinking` is `false`, otherwise the top-level `thinking` catalog.
 - `models[].defaultThinking` (optional): the model's default level id. It MUST
-  be one of that model's `thinking` ids; an unknown value is ignored.
+  be one of that model's `thinking` ids; an unknown value is ignored. It is
+  absent when the harness has no model default for that model (for example a
+  DSH model without `reasoning.defaultEffort`, which uses the provider
+  default), and for a model with no levels.
 - Top-level `thinking` remains the union catalog for old clients and is not
-  removed. Top-level `defaultThinking` remains the host default model's level.
+  removed. Top-level `defaultThinking` remains the new-chat level for the host
+  default model, which can differ from that model's `models[].defaultThinking`
+  when the harness has a saved default selection (DSH `agentDefaultModel`,
+  Pi's saved default level). It is omitted when the harness default model has
+  no level (no levels, or a provider default).
   Old clients ignore the per-model additions and keep using the union; hosts
   still reject a level that is not valid for the session's model, so an old
   client can receive `bad-request` and must not treat that as support for the
@@ -527,7 +574,11 @@ The first message on every WebSocket connection:
   ids in the current catalog (the initial `hello` or the latest `catalog`
   event). Hosts normalize pairs on `session.setModel`, `sessions.create` and
   every summary they return, and republish affected summaries when a catalog
-  refresh changes a model's levels.
+  refresh changes a model's levels. A summary omits `thinking` when the model
+  has no levels, and may also omit it when the harness uses its provider
+  default (DSH model without `reasoning.defaultEffort`, no explicit session
+  effort); clients show their model-default/first-level fallback without
+  writing it back as an explicit level.
 - Selected-model changes are session updates: when the session's selected model
   or its valid thinking level changes (from AgentLAN, the desktop, or a catalog
   refresh), hosts publish a `session` `updated` event to connections that have
@@ -550,6 +601,23 @@ The first message on every WebSocket connection:
   `transcript` events. DSH advertises `true`; Pi advertises `false` (it has no
   subagent or agent-team runtime). The rows are ordinary transcript items, so
   they add no command, event type or data object of their own.
+- `fileDownload` (optional, additive within protocol 1, v1.5): when true the
+  host serves authenticated `GET /agentlan/v1/download` (section 5.5), which
+  streams any regular file readable by the host account to the phone. DSH and
+  Pi advertise `true`. The capability gates only the download affordance; the
+  endpoint still requires the session cookie and enforces the LAN peer guard
+  on every request. Hosts without the shared download endpoint advertise
+  `false` and clients MUST hide the download action.
+- `questionCustomAnswers` (optional, additive within protocol 1, v1.5): when
+  true, option-based ask-questions interactions may carry the additive
+  `allowCustom` and `multiSelect` fields (section 8.6) and answers may carry
+  `custom` and `selected`. DSH advertises `true` (its web asking-question tool
+  accepts an "Other"/custom typed answer for single-select, multi-select and
+  batched questions); Pi advertises `false` (Pi's extension dialogs are
+  confirm/select/input/editor without a custom option row). Hosts without these
+  rich fields keep the original `optionId`/`text` shape; clients MUST hide the
+  custom-answer and multi-select affordances unless the capability is advertised
+  and the interaction/question carries the matching field.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
@@ -573,6 +641,8 @@ The first message on every WebSocket connection:
 | `liveFollow` | Live-follow events for opened sessions | DSH and Pi `true` |
 | `sandboxPolicy` | Host reports its current read-only sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`) | DSH `true` when its sandbox-policy service is mounted; Pi `false` (no sandbox/permission layer); see section 8.8 |
 | `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `agentUpdate` transcript rows | DSH `true` (DSH subagent settlements, native agent/team messages and the Agent Teams plugin's member reports, notices and team creation cards); Pi `false` (no subagent/agent-team runtime); see section 8.9 |
+| `fileDownload` | `GET /agentlan/v1/download` streams any regular file readable by the host account to an authenticated LAN client | DSH and Pi advertise `true`; authenticated endpoint with LAN peer guard, absolute-path validation and streamed bytes; see section 5.5 |
+| `questionCustomAnswers` | Option-based question interactions may advertise `allowCustom`/`multiSelect` and accept `custom` typed answers plus `selected` option ids | DSH `true`; Pi `false` (no ask-questions batch/custom option row); additive fields and answer shapes in section 8.6 |
 
 Each connection offers only the actions its host advertises through
 capabilities: clients MUST hide an action whose capability is `false` and MUST
@@ -754,14 +824,27 @@ or `null`. Run lifecycle details are delivered with `run` events (section 10).
   `options` is omitted the host normalizes them to
   `[{id:"yes",label:"Yes"},{id:"no",label:"No"}]`.
 - `choice`: at least two `options` (`id`, `label`, optional `description`).
+  With `questionCustomAnswers: true` a choice MAY also carry:
+  - `allowCustom: true`: the client may show an "Other"/custom typed answer
+    field in addition to the options. For a single-select choice, typing a
+    custom answer is exclusive with choosing an option (DSH web clears the
+    selected option); for a `multiSelect` choice, the custom answer can
+    accompany selected options.
+  - `multiSelect: true`: more than one option may be selected. DSH multi-select
+    questions use this field instead of the old comma-separated text fallback.
+  - `allowEmpty: true`: a blank `{ "selected": [] }` answer (DSH web's Skip) is
+    accepted. `allowEmpty` already existed for `text`/`editor`.
+  Hosts MUST omit `allowCustom`/`multiSelect` when the capability is false.
+  Rich fields are only valid on `choice` interactions/questions.
 - `text`: free text; `defaultValue` optional; `allowEmpty` defaults to false.
 - `editor`: multi-line content; `defaultValue` carries the initial content,
   `detail` may describe it; empty is allowed only with `allowEmpty: true`.
 - `questions`: `questions` holds one or more entries
-  `{ id, prompt, kind, options?, required?, allowEmpty?, defaultValue? }` where
-  the nested `kind` is `confirm`, `choice`, `text` or `editor`. `required`
-  defaults to true. Nested `confirm` defaults to yes/no options; nested
-  `choice` requires options.
+  `{ id, prompt, kind, options?, required?, allowEmpty?, allowCustom?, multiSelect?, defaultValue? }`
+  where the nested `kind` is `confirm`, `choice`, `text` or `editor`.
+  `required` defaults to true. Nested `confirm` defaults to yes/no options;
+  nested `choice` requires options and supports the same additive
+  `allowCustom`, `multiSelect` and `allowEmpty` fields as a top-level `choice`.
 - `title`, `detail`, `expiresAt` are optional. `status` is `pending`,
   `answered`, `expired` or `cancelled`.
 - `resolution` is present once settled:
@@ -770,20 +853,48 @@ or `null`. Run lifecycle details are delivered with `run` events (section 10).
 
 ```json
 { "optionId": "yes" }
+{ "custom": "Other typed answer" }
+{ "selected": ["a", "b"], "custom": "extra note" }
+{ "selected": [] }
 { "text": "free form" }
 { "answers": [ { "questionId": "q1", "optionId": "yes" }, { "questionId": "q2", "text": "note" } ] }
 ```
 
-  For `confirm`/`choice` an `optionId` from `options` is required. For
-  `text`/`editor` a `text` string is required (`allowEmpty` controls empty
+  For `confirm`/`choice` an `optionId` from `options` is required, except:
+  - On a `choice` with `allowCustom: true`, `custom` (a typed "Other" answer)
+    is accepted in place of `optionId`. Custom text is trimmed and must be at
+    most 65536 characters. If a single-select answer contains both `optionId`
+    and `custom`, the custom answer wins and the option is dropped, matching
+    DSH web's exclusive custom row. `custom` is rejected with `bad-request`
+    when `allowCustom` is not true.
+  - On a `choice` with `multiSelect: true`, `selected` is an array of option
+    ids. It may be combined with `custom` (DSH web keeps selected labels while
+    the custom answer is edited); `custom` alone is sent as `selected: []` plus
+    `custom`. Option ids are validated against `options`, duplicates are
+    rejected, and `optionId` is accepted as a backward-compatible one-item
+    selection (clients MUST NOT combine `optionId` and `selected`).
+  - When `allowEmpty: true`, `{ "selected": [] }` with no custom answer is the
+    skip answer (DSH web's Skip); otherwise an empty selection or blank custom
+    is rejected.
+  For `text`/`editor` a `text` string is required (`allowEmpty` controls empty
   input). For `questions`, `answers` entries carry `questionId` plus
-  `optionId` or `text`; every required question needs an answer and optional
-  questions may be omitted. The shared helper `validateInteractionAnswer`
-  enforces these rules; hosts MUST call it before accepting an answer.
+  `optionId`, `selected`, `custom` or `text` according to that question's
+  kind; choice entries support the same `allowCustom`/`multiSelect`/
+  `allowEmpty` rules as a top-level choice. Every required question needs an
+  answer and optional questions may be omitted; an explicit
+  `{ "questionId": "q", "selected": [] }` skip is preserved when the question
+  allows empty. The shared helper `validateInteractionAnswer` enforces these
+  rules; hosts MUST call it before accepting an answer.
   The shared `InteractionStore` wraps validation with the pending/settled
   lifecycle (first accepted answer wins, later answers get
   `interaction-closed`, timeouts and cancellation cannot overwrite an answer);
   hosts SHOULD use it or reproduce the same rules.
+  DSH maps these fields to its user-questions answer shape
+  `{ "answers": [ { "id": "q", "selected": [...], "custom"?: "..." } ] }`:
+  single-select custom => `selected: []` plus `custom`; multi-select =>
+  selected labels plus optional `custom`; free text => `selected: []` plus
+  `custom`; batches name every question once. Resolved AgentLAN answers keep
+  the normalized protocol shape (`optionId`, `custom`, `selected`, `text`).
 
 ### 8.7 Turn timing and Work details headers (v1.2, additive)
 
@@ -935,6 +1046,18 @@ expand them inline without the side window.
   (section 10.2) as full replacement snapshots. They add no command, event
   type, or new `kind`, so v1 clients that do not know `agentUpdate` keep
   showing a plain notice row.
+- **Ordering with main-session work (v1.5).** Agent update rows are
+  interleaved with the captain/main session's ordinary `thinking`, `assistant`
+  and `tool` items in durable event order; hosts MUST NOT drop or fold those
+  main-session items around update rows. A streamed thinking or answer item's
+  `createdAt` is its stream start time (and history rebuilds use the same
+  stored stream timestamp), while update rows use the durable event time. A
+  `sessions.open` built from history MUST include live events/frames that
+  arrive while the history read is pending, so the snapshot and subsequent live
+  state stay complete. With these rules a client that sorts transcript items by
+  `createdAt` (as Android does) keeps the same order as the host across live
+  follow, history open and reconnect, including when an update row arrives
+  while the main session is streaming.
 - **Payload.** `agentUpdate` has required `family`, `type` and `title`; every
   other field is optional so a host sends only what it knows:
   - `family`: producer family. Known values: `agentTeam`, `subagent`.
@@ -1077,15 +1200,33 @@ not exist. Unknown extra params are ignored.
   chat.
 - Selection: `model` defaults to the host default model. When `thinking` is
   supplied it MUST be one of the chosen model's `thinking` ids (otherwise
-  `bad-request`). When `thinking` is omitted and the chosen model has levels,
-  hosts use that model's `defaultThinking` if valid, otherwise its first
-  level. A model with no levels (`thinking: []`) has no `thinking` in the
-  returned summary.
+  `bad-request`). When `thinking` is omitted, hosts MUST use the default the
+  harness's own web/TUI client uses for a new chat on the chosen model: for
+  the host default model, the harness's saved default selection/level when it
+  is valid (DSH `agentDefaultModel`; Pi's per-model setting and then its saved
+  default level); otherwise the chosen model's own default level when the
+  harness defines one, following the harness's own clamp/fallback rules (Pi
+  clamps the saved default to that model's supported levels; DSH keeps the
+  provider default when the model has no `reasoning.defaultEffort`). Hosts
+  MUST NOT carry a level from another chat, from a previous model selection,
+  or from a client's retained picker value into a new chat. A model with no
+  levels (`thinking: []`) has no `thinking` in the returned summary; when the
+  harness default is its provider default with no explicit level, the returned
+  summary also omits `thinking`.
 - Result: `{ "session": SessionSummary }`; the returned session already has
   the normalized model/thinking pair.
 - Errors: `workspace-invalid` (outside roots / not a folder), `not-found`
   (folder missing), `bad-request` (unknown model id or a thinking level not
   valid for the chosen model), `not-supported`.
+- Reliability: new-chat creation may take a few seconds while the harness
+  starts a new agent/preset. Hosts SHOULD build the returned summary from
+  creation metadata instead of forcing a full session-list scan, and MUST
+  answer the command on the same WebSocket: a slow create returns its normal
+  `result` (or error envelope) rather than dropping the connection, and a
+  failed create leaves the connection usable for a retry. A session-local
+  model/thinking selection during creation MUST NOT save the harness's global
+  default or rewrite its profile as a side effect. Clients SHOULD allow at
+  least 20 seconds for `sessions.create`.
 
 ### 9.4 `sessions.open`
 
@@ -1715,7 +1856,8 @@ A host or client conforms to v1 when:
 - [ ] Private-LAN peer guard rejects public, CGNAT and unparseable peers on
       HTTP and WebSocket upgrades.
 - [ ] `/agentlan/v1/info`, `/agentlan/v1/login`, `/agentlan/v1/logout`,
-      `/agentlan/v1/upload`, `/agentlan/v1/ws` behave as specified.
+      `/agentlan/v1/upload`, `/agentlan/v1/download`, `/agentlan/v1/ws` behave
+      as specified.
 - [ ] Login failures and general requests are rate limited; lockout and
       general limits return `429 unauthorized` with `Retry-After`.
 - [ ] WebSocket upgrade requires the session cookie; `hello` is first with
@@ -1751,6 +1893,17 @@ A host or client conforms to v1 when:
       interaction, terminal run and error events with a `session` summary.
 - [ ] Uploads are authenticated multipart uploads with kind, size and count
       limits; Pi general files land in the workspace.
+- [ ] File downloads: hosts with `fileDownload: true` stream readable regular
+      files through `GET /agentlan/v1/download` with session authentication,
+      LAN guard, absolute-path validation, exact length/disposition headers and
+      clear errors; unauthenticated, relative, directory, non-regular and
+      unreadable requests are rejected.
+- [ ] Ask-questions custom typed answers: hosts with `questionCustomAnswers:
+      true` may send `allowCustom`/`multiSelect`/`allowEmpty` on choice
+      interactions and nested choice questions; `interactions.answer` accepts
+      and validates `custom` and `selected`, resolved answers preserve them,
+      and single-select custom overrides option selection exactly as DSH web
+      does; hosts without the capability omit those fields and reject `custom`.
 - [ ] `sessions.open` and `alerts.watch` snapshots are sufficient for reconnect
       resync without duplicate prompts or lost resolutions.
 - [ ] Workspace browsing and workspace selection stay inside allowed roots,
@@ -1770,9 +1923,13 @@ A host or client conforms to v1 when:
   capability/command/event set. Clients that do not know the harness show a
   clear "not supported yet" message; hosts of unknown harnesses still serve
   `/info`, mDNS and `hello` so the client can identify them.
-- The eight error codes, sixteen commands, twenty capability keys and nine
+- The eight error codes, sixteen commands, twenty-two capability keys and nine
   event types in this document are frozen for v1. v1.3 adds the additive
   `sandboxPolicy` and `agentUpdates` capability keys, the `SandboxPolicy`
   object on `hello`, `catalog` and `SessionSummary`, the `agentUpdate` payload
   on `notice` transcript items (section 8.9), and no new command, item kind or
-  event type.
+  event type. v1.5 adds the additive `fileDownload` capability key, the
+  `/agentlan/v1/download` endpoint and the `endpoints.download` path, plus the
+  additive `questionCustomAnswers` capability key and the interaction
+  `allowCustom`/`multiSelect` fields and `custom`/`selected` answer fields
+  (section 8.6); it adds no command, error code, item kind or event type.

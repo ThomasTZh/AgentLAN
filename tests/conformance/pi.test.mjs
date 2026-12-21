@@ -9,7 +9,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { decodeDnsName, encodeDnsQuery } from '../../hosts/shared/src/index.js';
 import {
@@ -83,11 +84,14 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(info.body.capabilities.liveFollow, true);
   // Pi has no sandbox/permission layer: the capability is false and no policy is sent.
   assert.equal(info.body.capabilities.sandboxPolicy, false);
+  assert.equal(info.body.capabilities.questionCustomAnswers, false);
   assert.equal('sandbox' in info.body, false);
   // Pi has no subagent/agent-team runtime: no normalized agentUpdate rows.
   assert.equal(info.body.capabilities.agentUpdates, false);
+  assert.equal(info.body.capabilities.fileDownload, true);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
+  assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
   assert.ok(info.body.upload.maxFileBytes > 0);
   assert.ok(info.body.upload.maxFiles > 0);
   assert.equal(info.text.includes(env.pin), false, '/info must never contain the PIN');
@@ -145,6 +149,31 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(upgradeNoCookie.upgraded, false);
   assert.equal(upgradeNoCookie.status, 401);
   assert.equal(upgradeNoCookie.body.code, 'unauthorized');
+
+  // Local-file downloads: authenticated stream of an arbitrary readable file,
+  // unauthenticated rejection and directory rejection.
+  const downloadDir = await mkdtemp(path.join(os.tmpdir(), 'agentlan-pi-conformance-'));
+  t.after(() => rm(downloadDir, { recursive: true, force: true }));
+  const downloadFile = path.join(downloadDir, 'Conformance résumé.txt');
+  const downloadText = 'Pi conformance download outside workspace\n';
+  await writeFile(downloadFile, downloadText);
+  const downloadUrl = `/agentlan/v1/download?path=${encodeURIComponent(downloadFile)}`;
+  const downloadNoCookie = await httpRequest(env.baseUrl, downloadUrl);
+  assert.equal(downloadNoCookie.status, 401);
+  assert.equal(downloadNoCookie.body.code, 'unauthorized');
+  const downloaded = await httpRequest(env.baseUrl, downloadUrl, { headers: { Cookie: cookie } });
+  assert.equal(downloaded.status, 200);
+  assert.match(downloaded.headers.get('content-type'), /^application\/octet-stream/);
+  assert.equal(Number(downloaded.headers.get('content-length')), Buffer.byteLength(downloadText));
+  assert.match(downloaded.headers.get('content-disposition'), /filename\*=UTF-8''Conformance%20r%C3%A9sum%C3%A9\.txt/);
+  assert.equal(downloaded.text, downloadText);
+  const directoryDownload = await httpRequest(
+    env.baseUrl,
+    `/agentlan/v1/download?path=${encodeURIComponent(downloadDir)}`,
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(directoryDownload.status, 400);
+  assert.equal(directoryDownload.body.code, 'bad-request');
 
   const ws = await connectHello(env.wsUrl, cookie);
   t.after(() => ws.close());

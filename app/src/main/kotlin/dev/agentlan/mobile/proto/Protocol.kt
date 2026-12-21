@@ -11,6 +11,7 @@ object Protocol {
     const val LOGIN_PATH = "/agentlan/v1/login"
     const val LOGOUT_PATH = "/agentlan/v1/logout"
     const val UPLOAD_PATH = "/agentlan/v1/upload"
+    const val DOWNLOAD_PATH = "/agentlan/v1/download"
     const val WS_PATH = "/agentlan/v1/ws"
     const val PIN_LENGTH = 6
     const val MAX_NAME = 128
@@ -38,7 +39,7 @@ object Protocol {
         "rename", "delete", "pin", "archive", "search", "create", "browse",
         "modelPicker", "thinkingPicker", "images", "files", "editMessage",
         "retryMessage", "stop", "interactions", "alerts", "deliveryTicks", "liveFollow",
-        "sandboxPolicy", "agentUpdates",
+        "sandboxPolicy", "agentUpdates", "fileDownload", "questionCustomAnswers",
     )
 
     val COMMANDS: List<String> = listOf(

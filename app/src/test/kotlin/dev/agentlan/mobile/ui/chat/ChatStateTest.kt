@@ -135,10 +135,124 @@ class ChatStateTest {
         )
         assertEquals(DeliveryTickState.FAILED, deliveryTickState(DeliveryState(failedAt = 30)))
         // Read is terminal: even a malformed state carrying both read and
-        // failed timestamps keeps the double check, never a failure tick.
+        // failed timestamps keeps the read signal, never a failure tick.
         assertEquals(
             DeliveryTickState.READ,
             deliveryTickState(DeliveryState(sentAt = 10, readAt = 20, failedAt = 40)),
+        )
+    }
+
+    @Test
+    fun deliveryTicksAlwaysResolveBothIndicatorsIncludingNoSignalState() {
+        // No delivery signal keeps both indicators present and off (gray).
+        assertEquals(DeliveryTicks(), deliveryTicks(null))
+        assertEquals(DeliveryTicks(), deliveryTicks(DeliveryState()))
+
+        // Sent turns only the Sent indicator on; Read stays off.
+        assertEquals(
+            DeliveryTicks(sent = true, read = false, failed = false),
+            deliveryTicks(DeliveryState(sentAt = 10)),
+        )
+
+        // Read turns both indicators on, even if only the read timestamp is present.
+        assertEquals(
+            DeliveryTicks(sent = true, read = true, failed = false),
+            deliveryTicks(DeliveryState(sentAt = 10, readAt = 20)),
+        )
+        assertEquals(
+            DeliveryTicks(sent = true, read = true, failed = false),
+            deliveryTicks(DeliveryState(readAt = 20)),
+        )
+
+        // A failed send without Read replaces the indicators with the exclamation.
+        assertEquals(DeliveryTicks(failed = true), deliveryTicks(DeliveryState(failedAt = 30)))
+        assertEquals(
+            DeliveryTicks(failed = true),
+            deliveryTicks(DeliveryState(sentAt = 10, failedAt = 30, error = "lost")),
+        )
+
+        // Read wins over a late failure: both indicators stay on, no exclamation.
+        assertEquals(
+            DeliveryTicks(sent = true, read = true, failed = false),
+            deliveryTicks(DeliveryState(sentAt = 10, readAt = 20, failedAt = 40)),
+        )
+    }
+
+    @Test
+    fun userDeliveryTicksGateSnapshotStateOnHostCapabilityWithoutHidingIndicators() {
+        val sent = DeliveryState(sentAt = 10)
+        val read = DeliveryState(sentAt = 10, readAt = 20)
+        val failed = DeliveryState(sentAt = 10, failedAt = 30, error = "lost")
+
+        // Supported host: indicators follow the resolved delivery state.
+        assertEquals(DeliveryTicks(sent = true, read = false, failed = false), userDeliveryTicks(true, sent))
+        assertEquals(DeliveryTicks(sent = true, read = true, failed = false), userDeliveryTicks(true, read))
+        assertEquals(DeliveryTicks(failed = true), userDeliveryTicks(true, failed))
+        assertEquals(DeliveryTicks(), userDeliveryTicks(true, null))
+
+        // Unsupported host: both indicators remain visible but all off, even if
+        // the item carries delivery snapshot fields the host cannot provide.
+        assertEquals(DeliveryTicks(), userDeliveryTicks(false, null))
+        assertEquals(DeliveryTicks(), userDeliveryTicks(false, DeliveryState()))
+        assertEquals(DeliveryTicks(), userDeliveryTicks(false, sent))
+        assertEquals(DeliveryTicks(), userDeliveryTicks(false, read))
+        assertEquals(DeliveryTicks(), userDeliveryTicks(false, failed))
+    }
+
+    @Test
+    fun deliveryTicksTransitionsFollowBothHostSemanticsWithoutDowngrade() {
+        // Pi/local (exact prefill boundaries) and DSH/cloud (approximation) drive
+        // the same phases; the two indicators advance monotonically and a late
+        // failure never downgrades Read.
+        val initial = deliveryTicks(null)
+        assertEquals(DeliveryTicks(sent = false, read = false, failed = false), initial)
+
+        val sent = mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "sent", 10, null)))
+        assertEquals(DeliveryTicks(sent = true, read = false, failed = false), deliveryTicks(sent))
+
+        val read = mergeDelivery(sent, deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "read", 20, null)))
+        assertEquals(DeliveryTicks(sent = true, read = true, failed = false), deliveryTicks(read))
+
+        val readAfterLateFailure = mergeDelivery(
+            read,
+            deliveryFromEvent(DeliveryEvent("s1", "u1", "r1", "failed", 30, "late")),
+        )
+        assertEquals(
+            DeliveryTicks(sent = true, read = true, failed = false),
+            deliveryTicks(readAfterLateFailure),
+        )
+
+        val failed = mergeDelivery(
+            deliveryFromEvent(DeliveryEvent("s1", "u2", "r2", "sent", 10, null)),
+            deliveryFromEvent(DeliveryEvent("s1", "u2", "r2", "failed", 15, "dead")),
+        )
+        assertEquals(DeliveryTicks(failed = true), deliveryTicks(failed))
+
+        val unknown = mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u3", phase = "unknown", at = 1)))
+        assertEquals(DeliveryTicks(), deliveryTicks(unknown))
+        assertEquals(
+            DeliveryTicks(),
+            deliveryTicks(effectiveDelivery(item("u4", role = "user"), emptyMap())),
+        )
+    }
+
+    @Test
+    fun deliveryTicksCombineSnapshotAndLiveDelivery() {
+        val sentSnapshot = item("u1", role = "user").copy(delivery = DeliveryState(sentAt = 10))
+        assertEquals(
+            DeliveryTicks(sent = true, read = false, failed = false),
+            deliveryTicks(effectiveDelivery(sentSnapshot, emptyMap())),
+        )
+        assertEquals(
+            DeliveryTicks(sent = true, read = true, failed = false),
+            deliveryTicks(
+                effectiveDelivery(sentSnapshot, mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20))),
+            ),
+        )
+        val failedLive = mapOf("u1" to DeliveryState(failedAt = 30, error = "lost"))
+        assertEquals(
+            DeliveryTicks(failed = true),
+            deliveryTicks(effectiveDelivery(sentSnapshot, failedLive)),
         )
     }
 
@@ -173,7 +287,7 @@ class ChatStateTest {
         )
         assertEquals(DeliveryTickState.FAILED, deliveryTickState(failedAfterLateSent))
 
-        // A legacy/unknown phase or a host with no signal never invents a tick.
+        // A legacy/unknown phase or a host with no signal never invents a semantic tick.
         val unknown = mergeDelivery(null, deliveryFromEvent(DeliveryEvent("s1", "u3", phase = "unknown", at = 1)))
         assertNull(deliveryTickState(unknown))
         assertNull(deliveryTickState(effectiveDelivery(item("u4", role = "user"), emptyMap())))

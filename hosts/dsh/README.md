@@ -23,14 +23,16 @@ chat on default port **3083**.
 | `delete` | `false` | DSH host services expose no session-deletion seam; `sessions.delete` returns `Not supported yet: deleting chats.` |
 | `search`, `create` | `true` | Session title + message search, new chats in a workspace. DSH full-text search is used when its session-query index is enabled; otherwise message search falls back to a literal event scan (see "Search and folder browse fallbacks"). |
 | `browse` | `true` | Folder browse inside allowed roots. Uses DSH `directoryPickerController.list` when the composed picker serves `browse`; when it serves `native`, a host-side bounds-safe browser over `roots` is used (see "Search and folder browse fallbacks"). |
-| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog. Each model mirrors the levels of the same live DSH model catalog the DSH picker uses (`sessionController.modelCatalog` -> `llm.resolveModelInfo`): `reasoning.efforts` ids/names in DSH order and `reasoning.defaultEffort`; a model without reasoning advertises `thinking: []`; top-level `thinking` remains the union for old clients. `session.setModel`, `session.setThinking` and `sessions.create` validate per-model pairs and normalize invalid thinking in the documented fallback order. The catalog is refreshed from the runtime before `hello`/`/info`, on DSH catalog/provider changes and on model selection; changes broadcast the additive `catalog` event (see "Model and thinking catalogs"). |
+| `modelPicker`, `thinkingPicker` | catalog-dependent | Enabled when DSH returns a model catalog. Each model mirrors the levels of the same live DSH model catalog the DSH picker uses (`sessionController.modelCatalog` -> `llm.resolveModelInfo`): `reasoning.efforts` ids/names in DSH order and `reasoning.defaultEffort`; a model without reasoning advertises `thinking: []`; top-level `thinking` remains the union for old clients. `session.setModel`, `session.setThinking` and `sessions.create` validate per-model pairs and normalize invalid thinking in the documented fallback order. New chats follow DSH's own default selection and per-model defaults; see "New-chat default thinking" below. The catalog is refreshed from the runtime before `hello`/`/info`, on DSH catalog/provider changes and on model selection; changes broadcast the additive `catalog` event (see "Model and thinking catalogs"). |
 | `images`, `files` | `true` when the DSH services exist | Images become DSH image prompt parts; general files become DSH upload receipts. |
 | `editMessage`, `retryMessage` | `false` | Not exposed by the DSH host controller. |
 | `stop`, `alerts`, `liveFollow` | `true` | Stop cancels the active DSH turn; alert subscribers get run finished/stopped/error events. |
-| `interactions` | `true` | DSH approvals become `confirm` interactions; DSH user questions become `choice`, text, editor or question batches (plan review is a generic question batch). Any attached client can answer; the first accepted answer settles the interaction. |
+| `interactions` | `true` | DSH approvals become `confirm` interactions; DSH user questions become `choice` (single or multi-select with custom answers), text, editor or question batches (plan review is a generic question batch). Any attached client can answer; the first accepted answer settles the interaction. |
+| `questionCustomAnswers` | `true` | DSH `ask_user_question` custom typed ("Other") answers and multi-select option choices are exposed through the additive `allowCustom` / `multiSelect` / `allowEmpty` fields and `custom` / `selected` answer fields (protocol section 8.6). DSH web's answer shape `{ answers: [{ id, selected, custom? }] }` is produced exactly: single-select custom clears selected, multi-select keeps selected plus custom, free text and batches map the same way. `capabilities: { questionCustomAnswers: false }` hides the rich fields and keeps the legacy multi-select text fallback. |
 | `deliveryTicks` | `true` | Cloud approximation of the Sent/Read phases; see "Delivery ticks" below. |
 | `sandboxPolicy` | `true` when DSH's `sandboxPolicy` service is mounted | Read-only current sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`); see "Sandbox permissions" below. |
 | `agentUpdates` | `true` | Collapsed main-chat subagent and Agent Teams update rows (`notice` transcript items with the additive `agentUpdate` payload); see "Agent and team updates" below. |
+| `fileDownload` | `true` | Authenticated `GET /agentlan/v1/download` streams any regular file readable by the host account (absolute path or `file://` URI) to the phone; LAN peer guard and session cookie are required and the path is not limited to workspace roots. See `docs/host-protocol.md` section 5.5. |
 
 Other DSH-specific behavior:
 
@@ -64,6 +66,51 @@ Other DSH-specific behavior:
 - **Known live-follow limitation:** if the phone opens a chat while a DSH step
   is already streaming, text produced before the open appears when that step's
   `assistant/message` commits; later steps stream live.
+- **Running state and activeRun (v1.5).** A summary's `running` flag is derived
+  from the host's tracked active run, otherwise DSH's live `services.isRunning`
+  status, never from a stale session-list row or cached `info.running` value.
+  - `turn/end` deletes the tracked run, marks the session settled (until a new
+    `turn/start` or accepted prompt), sets the cached `info.running` to false,
+    and publishes the terminal `run` event with a summary whose `running` is
+    false. It also broadcasts an updated `session` summary so list clients see
+    the settled state. A delayed `agent/status` idle after `turn/end` therefore
+    cannot rekindle `Running`, and a settled session is never advertised as
+    running while DSH's status/list row still lags. The late status event may
+    broadcast a corrected summary on its own when no tracked run exists.
+  - `sessions.open` reconstructs a `run_turn_N` from a durable open turn only
+    when DSH's live agent is actually running. A turn/start left without
+    turn/end in a history-only or uncleanly stopped session reports
+    `activeRun: null`, a settled summary and no phantom run. Reconnect and
+    history reopen keep that result.
+  - `sessions.list` and alert copies use the same rule, so a list row with a
+    stale `running=true` is not shown as Working once the agent is idle or the
+    turn is settled. A new prompt clears the settled marker, and a new durable
+    turn start clears it before publishing the next run.
+- **Main-chat thinking and tool calls in Agent Teams sessions (v1.5).** The
+  captain's main-session items are ordinary `thinking`/`tool`/`assistant`
+  transcript items interleaved with the collapsed `update_<seq>` rows in DSH
+  durable event order; they are never folded into or replaced by an update row.
+  Two host fixes keep them present and ordered when the session is busy:
+  - `sessions.open` buffers live durable events and assistant-stream frames
+    that arrive while `readSessionEvents` is pending (the log read can take
+    about a second for a large Agent Teams history). After installing the log
+    snapshot it replays the buffered entries in arrival order, so a thinking,
+    `tool/call`/`tool/result` or update event emitted during the open is in the
+    returned snapshot and in live state instead of being dropped. The buffer is
+    also flushed into the normal live queue if the open fails.
+  - Streamed thinking and answer items keep their stream start `createdAt` on
+    commit; a history rebuild uses the same first-delta time stored in
+    `assistant/message.data.stream`. This keeps live, history and reconnect
+    ordering stable for clients that sort by `createdAt` (such as Android) when
+    an Agent Teams member report or subagent settlement arrives while the
+    captain is still streaming. The thinking row always precedes the step's
+    answer row.
+  - `test/agent-team-transcript.test.js` covers this with a sanitized slice of
+    a real saved Agent Teams main-session transcript
+    (`test-support/saved-agent-team-transcript.json`): complete thinking and
+    tool rows around the `update_*` rows, an open during which late events
+    arrive, and a mid-stream Agent Teams notice with pre-commit streaming
+    frames.
 - **Sandbox permissions (v1.3, read-only).** The helper reports DSH's current
   permission policy from DSH's own services: `ctx.sandboxPolicy` owns the
   file-effect mode (`read-only`, `workspace-write`, `danger-full-access`) and
@@ -146,6 +193,62 @@ Other DSH-specific behavior:
   changed are then republished with `session` `updated`, including
   selected-model changes made from the DSH desktop. Runtime refresh failures or
   timeouts keep the last known catalog rather than clearing it.
+- **New-chat default thinking (v1.5).** A new chat follows the same default
+  the DSH web/TUI creates, not a level remembered from another chat:
+  - With no `model`/`thinking` params, `sessions.create` passes no selection to
+    DSH, so DSH creates from its own `agentDefaultModel.currentSelection()`
+    (default provider/model and its saved `reasoningEffort` when configured).
+    The helper does not call `selectModel` here, so it cannot rewrite DSH's
+    saved default with a model default or the last chat's level.
+  - With an explicit `model` and no `thinking`, the helper selects that model
+    with its `reasoning.defaultEffort` when DSH advertises one; a model without
+    `reasoning.defaultEffort` is selected with no explicit effort, keeping
+    DSH's provider default. This mirrors choosing the model in the DSH picker.
+  - `hello.defaultThinking` is the default model's new-chat level: the saved
+    `agentDefaultModel` effort when valid, otherwise the default model's
+    `reasoning.defaultEffort`; `models[].defaultThinking` stays that model's own
+    `reasoning.defaultEffort`. A saved effort invalidated by a catalog change
+    normalizes to the default model's own default (or no explicit effort) for
+    the next new chat instead of leaking an invalid pair.
+  - Session summaries report an explicit valid effort, otherwise the model's
+    `reasoning.defaultEffort`, otherwise no `thinking` (DSH is using the
+    provider default; the model may still list levels). A model with no levels
+    never has `thinking`. An explicit effort made invalid by a catalog change
+    degrades to the model default and then the first level, so no summary
+    advertises an invalid pair.
+  - Model transitions in `model/selection` events and `session.setModel` keep
+    the protocol's keep/default/first normalization; only new chats follow the
+    DSH default selection described above.
+- **Fast new-chat creation and session-local selection (v1.5).** Two DSH-side
+  costs could make new chats slow or drop the connection while the app waited
+  for `sessions.create`:
+  - The helper now builds the new chat's summary from what creation already
+    knows (workspace, title, selection/DSH default, sandbox) instead of calling
+    `getSession`/`listSessions` immediately after creation. A full DSH session
+    list over a large store (hundreds of sessions) takes seconds, so this
+    removes it from the new-chat path. `sessions.open` and `sessions.list`
+    still read the actual DSH row as before.
+  - AgentLAN-initiated `session.setModel`/`session.setThinking` and explicit
+    selections during `sessions.create` install the selection session-locally
+    through DSH's `sessionController.agents.resolveAgent` +
+    `selectForNextRequest` (the durable `model/selection` event and pending
+    call selection) instead of `sessionController.selectModel`. The public
+    `selectModel` also saves the global `agentDefaultModel`, which rewrites
+    `cordis.patch.yml`; with DSH's live profile reload this can reload the
+    whole profile and close every connected AgentLAN WebSocket with a 1001
+    "host shutting down" frame while the new-chat command is still in flight.
+    The session-local path still validates the pair through `ctx.llm.resolveCallConfig`
+    and keeps the DSH default untouched. It falls back to `controller.selectModel`
+    only when a DSH runtime does not expose the agent selection API (test
+    fixtures and older versions). Selections made in the DSH desktop itself
+    keep DSH's own behavior (they may still save the default and reload the
+    desktop profile).
+  - A `model/selection` event for a session the helper has no cached row for
+    only refreshes the catalog; it no longer triggers a full session-list
+    lookup. The next list/open reads the actual DSH state.
+  - A slow `sessions.create` returns its normal result on the open WebSocket
+    (heartbeats continue), and a failure returns the documented protocol error
+    envelope while leaving the connection usable for a retry.
 - **Work details timing (v1.2).** The helper records each durable `turn/start`
   and `turn/end` event time in the transcript state and attaches the additive
   `turn: { startedAt, endedAt?, status }` block to the user message item that
@@ -200,10 +303,21 @@ answer the same request.
   `allow`/`deny` options. The answer resolves the DSH waterfall as
   `allowed-once` or `rejected`.
 - **User questions** (`user-questions/request`) become `choice` (single-select
-  options), `text` (free-form, optionally with option labels for multi-select),
-  `editor` (free-form with `detail` content) or a `questions` batch when DSH
-  sends several questions. A `plan-review` intent is a generic one-question
-  `questions` batch with the plan in `detail`.
+  or multi-select options, with `allowCustom: true` and `allowEmpty: true` so
+  the client can show DSH web's "Other" typed answer and Skip), `text`
+  (free-form), `editor` (free-form with `detail` content) or a `questions`
+  batch when DSH sends several questions. Multi-select questions use
+  `choice` with `multiSelect: true` and `allowCustom: true`; nested batch
+  choices carry the same additive fields. A `plan-review` intent is a generic
+  one-question `questions` batch with the plan in `detail` and no custom row.
+  Answers map to DSH's `{ answers: [{ id, selected, custom? }] }` exactly:
+  single-select custom is sent as `selected: []` plus `custom` and overrides
+  any selected option; multi-select keeps selected option labels plus optional
+  custom; free text is `custom`; every question appears once in a batch.
+  When `capabilities.questionCustomAnswers` is false, the rich fields are
+  omitted and multi-select uses the legacy comma-separated text fallback.
+  DSH web's own answers (`custom` or `selected` arrays) are normalized back to
+  `custom` / `selected` / `optionId` on the resolved AgentLAN interaction.
 - **First accepted answer settles.** Any attached client or the DSH web UI can
   answer; the first accepted answer wins, later answers get
   `interaction-closed`, and exactly one `interaction` `resolved` event is
@@ -318,8 +432,9 @@ curl -s -X POST http://127.0.0.1:3083/agentlan/v1/login \
 ```
 
 Open the pairing page on the computer: `http://127.0.0.1:3083/pair`
-(loopback only). The same pairing info, including the PIN, pairing URI and QR
-fields, is printed to the DSH console when the helper starts.
+(loopback only). The DSH console launch banner prints only the full LAN
+address (`host:port`) and PIN, once per DSH process; the page still shows the
+pairing URI and QR fields.
 
 **Stop:** stop `dsh web` (stops the listener with the DSH process), or remove
 the plugin row from the profile patch to have patch reload unload it.
@@ -477,12 +592,13 @@ Plugin row config in the DSH profile (`cordis.patch.yml`):
 | `dataDir` | `~/.config/agentlan/dsh` | Helper data; `uploads/` holds staged images for prompts. |
 | `roots` | `[home]` | Folders allowed for `workspace.browse` and for new workspaces. Existing DSH workspaces are always listed. |
 | `pairingPage` | `true` | Serve the loopback pairing page at `/pair`. |
-| `printPairing` | `true` | Print pairing info (including PIN) to the DSH console on start. Logs stay redacted. |
+| `printPairing` | `true` | Print the brief launch banner (full LAN address `host:port`(s) and PIN only, no title) to the DSH console once per DSH process; DSH plugin re-applies on a live profile reload do not reprint it. Logs stay redacted. |
 | `mdns` | `true` | Advertise `_agentlan._tcp` with TXT `version=1`, `harness=dsh`, `name=<name>`. An object may set `hostLabel`, `addresses` (IPv4 A records; default detected LAN address on the main-route physical interface) or `enabled: false`. Each address is announced on the interface that owns it, bypassing VPN/overlay multicast routes. |
 | `capabilities` | `{}` | Capability overrides (booleans); catalog-dependent flags still follow the catalog. |
 | `logLevel` | `info` | `debug`, `info`, `warn`, `error` or `silent` for the AgentLAN logger. |
 | `httpRateLimit` | shared default (300/min) | Per-IP HTTP/upgrade limit, for example `{ limit: 600, windowMs: 60000 }`. |
 | `upload` | shared default | Upload limits (`maxFileBytes`, `maxFiles`, `maxRequestBytes`). |
+| `sessionCreateTimeoutMs` | `18000` | Upper bound for workspace resolution plus DSH session creation before `sessions.create` answers `busy` with a diagnostic log. It is below the Android 20 s command timeout and only applies while the DSH event loop is still responsive; an event-loop block cannot be timed out in-process. |
 | `allowLoopback` | `true` | Accept loopback peers (desktop/tests). |
 
 Environment overrides: `AGENTLAN_DSH_PORT`, `AGENTLAN_DSH_BIND`,
@@ -496,15 +612,26 @@ depend on mDNS.
 
 ## Pairing and security
 
+- **Launch banner:** when the helper starts, the DSH console prints exactly:
+  one `Address: <host>:<port>` line per detected LAN address (or
+  `<no private LAN address detected>`), and `PIN: <pin>`. There is no title
+  line (no `AgentLAN DSH host: <name>` name header). It does not print mDNS,
+  pairing URIs, QR fields or the pairing-page URL. The loopback page is not
+  advertised because it does not render a scannable QR code. The banner is
+  printed once per DSH process: DSH re-applies the plugin row on a live profile
+  reload (for example after a config-editor write or a host code update), which
+  restarts the helper, but the process-wide `PAIRING_BANNER_PRINTED` guard
+  (`Symbol.for`) suppresses a repeated banner.
 - **PIN:** six digits in `~/.config/agentlan/dsh/pin` (mode `0600`). The PIN is
-  printed to the console pairing block and shown on the loopback pairing page;
-  it is never written to logs, `hello`, `/info` or error messages.
+  printed in the brief console launch banner and shown on the loopback pairing
+  page; it is never written to logs, `hello`, `/info` or error messages.
 - **Pairing page:** `GET http://127.0.0.1:3083/pair` responds only to loopback
   peers; LAN peers receive `403` with no PIN. The page shows name, harness,
   LAN address/port rows, PIN, the `agentlan://pair?...` pairing URI (the QR
   payload) and the QR fields (`host`, `port`, `pin`, `harness`, `name`). This
   host does not render a QR bitmap; the pairing page for Pi is the QR-displaying
-  desktop page.
+  desktop page. Because there is no scannable QR code on this page, the launch
+  banner omits its URL.
 - **Peer guard:** HTTP and WebSocket peers must be private LAN or loopback
   addresses; public and overlay (CGNAT) addresses are refused.
 - **Auth:** `POST /agentlan/v1/login` exchanges the PIN for an HttpOnly,
@@ -524,9 +651,9 @@ no DSH package; services are resolved from the Cordis context by name.
 | --- | --- |
 | `listSessions`, `getSession` | `ctx.sessionController.list` (summaries, running/blank/projection hints) + `ctx.sessionQuery.listSessions` (createdAt headers) + `ctx.workspaceRegistry` (`archivedSessionIds`, `pinnedSessionIds`, workspace paths) + title projection / `ctx.sessionQuery.readTitleSnapshots`; subagent sessions are filtered out. Rows also carry the session `sandbox` policy from the `permissions` projection hint (cold) or the live session's DSH services. |
 | `searchSessions` | `ctx.sessionController.search` (message content; title matches are merged by the adapter). If that fails with `gateway/internal` (the shipped web profile mounts `session-query-sqlite` with `openAt: "never"`, so FTS search throws `SESSION_QUERY_SEARCH_DISABLED`), falls back to `ctx.sessionQuery.listSessions` + `ctx.sessionQuery.filterEvents` literal scans over `user/message`/`assistant/message` documents. |
-| `createSession` | `ctx.sessionController.create` with a DSH workspace id, then `rename`/`selectModel` when requested. |
+| `createSession` | `ctx.sessionController.create` with a DSH workspace id, then `rename` and the session-local selection path (`ctx.sessionController.agents.resolveAgent` + `selectForNextRequest`, validated through `ctx.llm.resolveCallConfig`) when requested. It does not save `agentDefaultModel` or rewrite the profile patch; `controller.selectModel` remains the compatibility fallback when the DSH agent selection API is absent. |
 | `readSessionEvents` | `ctx.sessionQuery.readSession` (complete durable log, cold or live). |
-| `prompt`, `cancel`, `renameSession`, `selectModel`, `modelCatalog` | `ctx.sessionController.prompt` (`mode: 'queue'`, request id from the adapter), `.cancel`, `.rename`, `.selectModel`, `.modelCatalog`; `cancel` checks `ctx.agents.get(id).status === 'running'`. |
+| `prompt`, `cancel`, `renameSession`, `selectModel`, `modelCatalog` | `ctx.sessionController.prompt` (`mode: 'queue'`, request id from the adapter), `.cancel`, `.rename`, `.modelCatalog`; `selectModel` uses the session-local agent path above (validating through `ctx.llm.resolveCallConfig`) so AgentLAN selections never rewrite the DSH saved default/profile, with `controller.selectModel` as the compatibility fallback; `cancel` checks `ctx.agents.get(id).status === 'running'`. |
 | `archiveSession`, `pinSession`, `listWorkspaces`, `resolveWorkspace` | `ctx.workspaceRegistry.list/resolveByPath/create/archiveSession/unarchiveSession/pinSession/unpinSession`; archive passes `stopActivity: true`. |
 | `browseDirectories` | `ctx.directoryPickerController.list` when `ctx.directoryPicker.capability().kind` is `browse` (or the seam is absent, as in the fake). When the composed picker serves `native` (an OS chooser on the host display that a phone cannot drive), or `list` throws `directory-picker/unavailable`, falls back to `createWorkspaceBrowser({ roots, home })` from the shared package (directories only, bounds-safe, dot-folders hidden). |
 | `saveUpload`, `buildPromptContent` | Images are staged by `writeUploadFile` under `<dataDir>/uploads/<session hash>/` and sent as DSH image prompt parts; files go through `ctx.fileUploads.uploadStream` and are sent as DSH file-receipt prompt parts. |
@@ -598,8 +725,14 @@ node --test
 
 No live DSH, no model and no install are needed. `test/` covers transcript
 normalization round-trips (including agentUpdate history/live parity),
-subagent and Agent Teams update normalization, the adapter over fixture DSH
-services through the
+subagent and Agent Teams update normalization, main-chat thinking/tool
+completeness and ordering from a sanitized saved Agent Teams transcript
+(`test-support/saved-agent-team-transcript.json`, including events arriving
+during `sessions.open` and a notice landing mid-stream), Running/activeRun
+settlement (stale `agent/status` idle after `turn/end`, settled list/open
+summaries, and live-status gating of a durable open turn so history-only opens
+have no phantom run), the adapter over
+fixture DSH services through the
 real shared HTTP/WebSocket server, interaction normalization and the
 interaction lifecycle (approval/question kinds, concurrent answers, web
 answers, timeouts and continued questions, reconnect snapshots and capability
@@ -638,5 +771,26 @@ synthetic listening port.
   pending requests are left untouched rather than guessing.
 - Streaming text for a step already in flight when the phone opens the chat
   appears at commit rather than mid-step (see Live follow above).
+- **Upstream DSH new-chat stall/hang (observed with DSH 0.2.1-rc.2).** With the
+  Android app connected and auto-reconnecting across an isolated DSH restart,
+  the first new chat could leave `storages/workspace.json` unchanged, a complete
+  `storages/.<uuid>.tmp` workspace record containing the new session id, and
+  only `session.lock` in the new session directory. In the direct repro DSH's
+  main thread stopped answering both DSH web and the AgentLAN host, and the V8
+  inspector could not service `Runtime.enable` or `Debugger.pause`, so the block
+  was not JavaScript on the AgentLAN plugin path. A proxy run showed a second
+  variant where creation stalled asynchronously while `/info` and
+  `sessions.list` still answered, then recovered. Protocol-only creates
+  (single, concurrent, with `alerts.watch`), app-like main+alerts WebSocket
+  reconnect simulators, and starting from the preserved hung homes did not
+  reproduce it. The exact DSH-internal native trigger was not identified; treat
+  it as an upstream DSH/Node or host filesystem issue rather than an AgentLAN
+  helper deadlock. Workaround: stop the Android app (or let it finish
+  reconnecting) before starting an isolated DSH host and before creating the
+  first chat; after a stall, restart DSH and remove stale `storages/.*.tmp` and
+  an empty half-created session directory only if the chat never appears.
+  `sessionCreateTimeoutMs` bounds the responsive-event-loop variant with a
+  `busy` error and a stage log; an event-loop block cannot be timed out
+  in-process because timers run on the same loop.
 - The pairing page shows the pairing URI and QR fields, not a rendered QR
-  bitmap.
+  bitmap; the launch banner therefore prints only the LAN address and PIN.

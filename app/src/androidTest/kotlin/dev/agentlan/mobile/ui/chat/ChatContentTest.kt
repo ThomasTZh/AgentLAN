@@ -1,6 +1,8 @@
 package dev.agentlan.mobile.ui.chat
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -15,6 +17,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.DeliveryState
@@ -32,15 +36,20 @@ import org.junit.runner.RunWith
 /**
  * Compose UI tests for the native chat screen: transcript item rendering,
  * message action rows and capability gating, thinking/tool/system cards,
- * host-gated delivery ticks drawn inside user bubbles (sent/read/failed),
- * composer send/stop, attachments, model/thinking chips, offline read-only
- * state and approval banners.
+ * always-visible Sent/Read delivery indicators inside user bubbles (gray off,
+ * blue on, red failed exclamation), composer send/stop, attachments,
+ * model/thinking chips, offline read-only state and approval banners.
  */
 @RunWith(AndroidJUnit4::class)
 class ChatContentTest {
 
     @get:Rule
     val rule = createComposeRule()
+
+    private fun px(value: Dp): Float = with(rule.density) { value.toPx() }
+
+    private fun stateDescription(tag: String): String? =
+        rule.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
 
     private fun setContent(
         state: ChatUiState,
@@ -137,7 +146,7 @@ class ChatContentTest {
     }
 
     @Test
-    fun workDetailsGroupKeepsHistoryCollapsedAndShowsMemberBriefAndThoughtProcess() {
+    fun workDetailsGroupKeepsHistoryCollapsedAndShowsMemberBriefAndThink() {
         setContent(
             ChatFixtures.state(
                 items = listOf(
@@ -160,7 +169,8 @@ class ChatContentTest {
         rule.waitForIdle()
         rule.onNodeWithTag("item-th1").assertExists()
         rule.onNodeWithTag("thinking-toggle-th1").assertExists()
-        rule.onNodeWithText("Thought Process").assertExists()
+        rule.onNodeWithText("Think").assertExists()
+        rule.onNodeWithText("Thought Process").assertDoesNotExist()
         rule.onNodeWithText("Let me check the logs", substring = true).assertExists()
         rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
         rule.onNodeWithText("second line").assertDoesNotExist()
@@ -272,22 +282,90 @@ class ChatContentTest {
     }
 
     @Test
-    fun deliveryTicksShowSentReadAndFailedOnlyWhenAdvertised() {
+    fun deliveryTicksShowBothIndicatorsForSentReadNoSignalAndFailureStates() {
         val items: List<TranscriptItem> = listOf(
             ChatFixtures.user(id = "u1", createdAt = 1, delivery = DeliveryState(sentAt = 10)),
             ChatFixtures.user(id = "u2", createdAt = 2, delivery = DeliveryState(sentAt = 10, readAt = 20)),
             ChatFixtures.user(id = "u3", createdAt = 3, delivery = null),
             ChatFixtures.user(id = "u4", createdAt = 4, delivery = DeliveryState(failedAt = 30, error = "lost")),
+            ChatFixtures.user(
+                id = "u5",
+                createdAt = 5,
+                delivery = DeliveryState(sentAt = 10, failedAt = 30, error = "lost"),
+            ),
+            ChatFixtures.user(
+                id = "u6",
+                createdAt = 6,
+                delivery = DeliveryState(sentAt = 10, readAt = 20, failedAt = 30, error = "late"),
+            ),
+            ChatFixtures.user(id = "u7", createdAt = 7, delivery = DeliveryState(readAt = 20)),
         )
         setContent(ChatFixtures.state(capabilities = UiFixtures.full.copy(deliveryTicks = true), items = items))
+
+        // Sent: both indicators are visible; only Sent is blue/on.
         scrollTo("item-u1")
-        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Sent")
+        rule.onNodeWithTag("sent-tick-u1").assertContentDescriptionEquals("Sent")
+        assertEquals("On", stateDescription("sent-tick-u1"))
+        rule.onNodeWithTag("read-tick-u1").assertContentDescriptionEquals("Read")
+        assertEquals("Off", stateDescription("read-tick-u1"))
+        rule.onNodeWithTag("failed-tick-u1").assertDoesNotExist()
+
+        // Read: both indicators are visible and both are blue/on.
         scrollTo("item-u2")
-        rule.onNodeWithTag("ticks-u2").assertContentDescriptionEquals("Read")
+        assertEquals("On", stateDescription("sent-tick-u2"))
+        assertEquals("On", stateDescription("read-tick-u2"))
+        rule.onNodeWithTag("failed-tick-u2").assertDoesNotExist()
+
+        // No signal: both indicators are still visible, both gray/off.
         scrollTo("item-u3")
-        rule.onNodeWithTag("ticks-u3").assertDoesNotExist()
+        rule.onNodeWithTag("ticks-u3").assertExists()
+        assertEquals("Off", stateDescription("sent-tick-u3"))
+        assertEquals("Off", stateDescription("read-tick-u3"))
+        rule.onNodeWithTag("failed-tick-u3").assertDoesNotExist()
+
+        // Failed send: the red exclamation replaces the two indicators.
         scrollTo("item-u4")
-        rule.onNodeWithTag("ticks-u4").assertContentDescriptionEquals("Delivery failed")
+        rule.onNodeWithTag("ticks-u4").assertExists()
+        rule.onNodeWithTag("failed-tick-u4").assertContentDescriptionEquals("Delivery failed")
+        rule.onNodeWithTag("sent-tick-u4").assertDoesNotExist()
+        rule.onNodeWithTag("read-tick-u4").assertDoesNotExist()
+
+        // A failed state that also carries an earlier sent timestamp still
+        // replaces both checks with the exclamation.
+        scrollTo("item-u5")
+        rule.onNodeWithTag("failed-tick-u5").assertContentDescriptionEquals("Delivery failed")
+        rule.onNodeWithTag("sent-tick-u5").assertDoesNotExist()
+        rule.onNodeWithTag("read-tick-u5").assertDoesNotExist()
+
+        // Read wins over a late failure: both indicators stay blue/on.
+        scrollTo("item-u6")
+        assertEquals("On", stateDescription("sent-tick-u6"))
+        assertEquals("On", stateDescription("read-tick-u6"))
+        rule.onNodeWithTag("failed-tick-u6").assertDoesNotExist()
+
+        // A read-only delivery signal still turns both indicators on.
+        scrollTo("item-u7")
+        assertEquals("On", stateDescription("sent-tick-u7"))
+        assertEquals("On", stateDescription("read-tick-u7"))
+        rule.onNodeWithTag("failed-tick-u7").assertDoesNotExist()
+    }
+
+    @Test
+    fun noEventUserMessageShowsBothGrayTicksBeforeDeliverySignals() {
+        val state = mutableStateOf(
+            ChatFixtures.state(
+                capabilities = UiFixtures.piLike,
+                items = listOf(ChatFixtures.user(id = "u1", text = "Hello")),
+            ),
+        )
+        rule.setContent { ChatContent(state = state.value, actions = ChatActions()) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("ticks-u1").assertExists()
+        rule.onNodeWithTag("sent-tick-u1").assertContentDescriptionEquals("Sent")
+        assertEquals("Off", stateDescription("sent-tick-u1"))
+        rule.onNodeWithTag("read-tick-u1").assertContentDescriptionEquals("Read")
+        assertEquals("Off", stateDescription("read-tick-u1"))
+        rule.onNodeWithTag("failed-tick-u1").assertDoesNotExist()
     }
 
     @Test
@@ -305,20 +383,42 @@ class ChatContentTest {
             ),
         )
         val bubble = rule.onNodeWithTag("bubble-u1").fetchSemanticsNode().boundsInRoot
-        val tick = rule.onNodeWithTag("ticks-u1").fetchSemanticsNode().boundsInRoot
+        val ticks = rule.onNodeWithTag("ticks-u1").fetchSemanticsNode().boundsInRoot
+        val sent = rule.onNodeWithTag("sent-tick-u1").fetchSemanticsNode().boundsInRoot
+        val read = rule.onNodeWithTag("read-tick-u1").fetchSemanticsNode().boundsInRoot
         rule.onNodeWithTag("item-u1").assertExists()
         assertTrue(
-            "tick must be laid out inside the bubble: bubble=$bubble tick=$tick",
-            tick.left >= bubble.left && tick.right <= bubble.right &&
-                tick.top >= bubble.top && tick.bottom <= bubble.bottom,
+            "both indicators must be laid out inside the bubble: bubble=$bubble ticks=$ticks",
+            ticks.left >= bubble.left && ticks.right <= bubble.right &&
+                ticks.top >= bubble.top && ticks.bottom <= bubble.bottom,
         )
-        assertTrue("tick must sit on the right side of the bubble", tick.right > bubble.center.x)
-        assertTrue("tick must sit at the bottom of the bubble", tick.bottom > bubble.center.y)
+        assertTrue("Sent indicator must be inside the bubble", sent.left >= bubble.left && sent.right <= bubble.right)
+        assertTrue("Read indicator must be inside the bubble", read.left >= bubble.left && read.right <= bubble.right)
+        assertTrue("indicators must sit on the right side of the bubble", ticks.right > bubble.center.x)
+        assertTrue("indicators must sit at the bottom of the bubble", ticks.bottom > bubble.center.y)
+        assertTrue("Sent must start before Read left-to-right", sent.left < read.left)
+        // WhatsApp-like close pair: Sent and Read overlap slightly instead of
+        // sitting apart with a gap; the pair is 19dp for two full 11dp glyphs.
+        assertTrue(
+            "Sent and Read must overlap slightly: sent=$sent read=$read",
+            read.left < sent.right,
+        )
+        assertEquals("Sent/Read horizontal overlap must be 3dp", px(3.dp), sent.right - read.left, 1.0f)
+        assertEquals("tick pair width must be 19dp (11 + 11 - 3 overlap)", px(19.dp), ticks.width, 1.0f)
+        assertEquals("Sent glyph width must stay 11dp", px(11.dp), sent.width, 1.0f)
+        assertEquals("Read glyph width must stay 11dp", px(11.dp), read.width, 1.0f)
+        assertEquals("Sent starts at the pair's left edge", ticks.left, sent.left, 0.5f)
+        assertEquals("Read ends at the pair's right edge", ticks.right, read.right, 0.5f)
+        assertEquals(sent.bottom, read.bottom, 0.5f)
 
-        // The drawn glyph replaces visible label text; TalkBack gets the state.
+        // Drawn glyphs do not add visible Sent/Read label text; TalkBack gets
+        // each indicator's name and On/Off state.
         rule.onNodeWithText("Sent").assertDoesNotExist()
         rule.onNodeWithText("Read").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Sent").assertExists()
         rule.onNodeWithContentDescription("Read").assertExists()
+        assertEquals("On", stateDescription("sent-tick-u1"))
+        assertEquals("On", stateDescription("read-tick-u1"))
 
         // Actions stay below the bubble as before.
         rule.onNodeWithTag("copy-u1").assertExists()
@@ -326,7 +426,7 @@ class ChatContentTest {
     }
 
     @Test
-    fun deliveryTicksAdvanceOnLiveStateFromNoSignalToSentToRead() {
+    fun deliveryTicksAdvanceOnLiveStateFromNoSignalToSentToReadToFailure() {
         val state = mutableStateOf(
             ChatFixtures.state(
                 capabilities = UiFixtures.piLike,
@@ -334,33 +434,69 @@ class ChatContentTest {
             ),
         )
         rule.setContent { ChatContent(state = state.value, actions = ChatActions()) }
-        rule.onNodeWithTag("ticks-u1").assertDoesNotExist()
+        assertEquals("Off", stateDescription("sent-tick-u1"))
+        assertEquals("Off", stateDescription("read-tick-u1"))
 
         state.value = state.value.copy(deliveries = mapOf("u1" to DeliveryState(sentAt = 10)))
         rule.waitForIdle()
-        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Sent")
+        assertEquals("On", stateDescription("sent-tick-u1"))
+        assertEquals("Off", stateDescription("read-tick-u1"))
+        rule.onNodeWithTag("failed-tick-u1").assertDoesNotExist()
 
         state.value = state.value.copy(deliveries = mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20)))
         rule.waitForIdle()
-        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Read")
+        assertEquals("On", stateDescription("sent-tick-u1"))
+        assertEquals("On", stateDescription("read-tick-u1"))
 
-        // A late failure never downgrades the read double check.
+        // A late failure never downgrades the read state or replaces the ticks.
         state.value = state.value.copy(
             deliveries = mapOf("u1" to DeliveryState(sentAt = 10, readAt = 20, failedAt = 30, error = "late")),
         )
         rule.waitForIdle()
-        rule.onNodeWithTag("ticks-u1").assertContentDescriptionEquals("Read")
+        assertEquals("On", stateDescription("sent-tick-u1"))
+        assertEquals("On", stateDescription("read-tick-u1"))
+        rule.onNodeWithTag("failed-tick-u1").assertDoesNotExist()
     }
 
     @Test
-    fun hostWithoutDeliveryTicksNeverShowsTicks() {
+    fun failedSendReplacesBothTicksWithTheRedExclamation() {
+        val state = mutableStateOf(
+            ChatFixtures.state(
+                capabilities = UiFixtures.piLike,
+                items = listOf(ChatFixtures.user(id = "u1", text = "Hello")),
+            ),
+        )
+        rule.setContent { ChatContent(state = state.value, actions = ChatActions()) }
+        state.value = state.value.copy(
+            deliveries = mapOf("u1" to DeliveryState(sentAt = 10, failedAt = 30, error = "lost")),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("ticks-u1").assertExists()
+        rule.onNodeWithTag("failed-tick-u1").assertContentDescriptionEquals("Delivery failed")
+        rule.onNodeWithTag("sent-tick-u1").assertDoesNotExist()
+        rule.onNodeWithTag("read-tick-u1").assertDoesNotExist()
+    }
+
+    @Test
+    fun hostWithoutDeliveryTicksShowsBothIndicatorsOffInsteadOfHidingThem() {
         val items = listOf(
             ChatFixtures.user(id = "u1", delivery = DeliveryState(sentAt = 10, readAt = 20)),
+            ChatFixtures.user(id = "u2", delivery = DeliveryState(failedAt = 30, error = "lost")),
         )
         setContent(ChatFixtures.state(capabilities = UiFixtures.piLike.copy(deliveryTicks = false), items = items))
-        rule.onNodeWithTag("ticks-u1").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Sent").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Read").assertDoesNotExist()
+        scrollTo("item-u1")
+        rule.onNodeWithTag("ticks-u1").assertExists()
+        rule.onNodeWithTag("sent-tick-u1").assertContentDescriptionEquals("Sent")
+        assertEquals("Off", stateDescription("sent-tick-u1"))
+        rule.onNodeWithTag("read-tick-u1").assertContentDescriptionEquals("Read")
+        assertEquals("Off", stateDescription("read-tick-u1"))
+        rule.onNodeWithTag("failed-tick-u1").assertDoesNotExist()
+        // Unsupported hosts ignore delivery snapshot state entirely: failure data
+        // still renders the two gray off indicators, never an exclamation.
+        scrollTo("item-u2")
+        assertEquals("Off", stateDescription("sent-tick-u2"))
+        assertEquals("Off", stateDescription("read-tick-u2"))
+        rule.onNodeWithTag("failed-tick-u2").assertDoesNotExist()
         rule.onNodeWithText("Sent").assertDoesNotExist()
         rule.onNodeWithText("Read").assertDoesNotExist()
     }

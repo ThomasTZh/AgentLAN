@@ -255,9 +255,12 @@ test('serve/status/stop scripts start the host with a stub Pi and never prompt a
     assert.ok(spawns.length >= 1, 'the catalog probe used the stub Pi process');
     assert.equal(spawns.every((record) => record.probe === true), true, 'no session child starts before a prompt');
     const commands = stubRecords.filter((record) => record.event === 'command');
-    assert.deepEqual(commands.map((record) => record.command).sort(), [
-      'get_available_models', 'get_available_thinking_levels', 'get_state',
-    ]);
+    // The catalog probe also asks Pi for each model's new-chat thinking level
+    // through set_model/get_state (control commands only, never a prompt).
+    assert.deepEqual(
+      [...new Set(commands.map((record) => record.command))].sort(),
+      ['get_available_models', 'get_available_thinking_levels', 'get_state', 'set_model', 'set_thinking_level'],
+    );
     assert.equal(commands.some((record) => record.command === 'prompt'), false);
     assert.equal(stubRecords.some((record) => record.event === 'run_end'), false);
 

@@ -1,0 +1,340 @@
+{
+  "source": "Sanitized slice of a real saved DSH Agent Teams main-session transcript (captain session, turn 147): event types, turn/step, tool names, call ids, source kinds, catalog shape, timestamps and ordering are preserved; message/reasoning text is shortened and redacted.",
+  "sessionId": "session-agent-team-sample",
+  "events": [
+    {
+      "type": "subagent/catalog",
+      "seq": 3394,
+      "time": 1797803651800,
+      "data": {
+        "version": 0,
+        "childId": "38a7d9f8-47f1-4608-b71b-fd2a5bf1809d",
+        "childCreatedAt": 1797803656800,
+        "mode": "continuable",
+        "label": "agent-teams:sample-team:host"
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "turn/start",
+      "seq": 3509,
+      "time": 1797803696800,
+      "data": {
+        "turn": 147
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "user/message",
+      "seq": 3512,
+      "time": 1797803696844,
+      "data": {
+        "role": "user",
+        "id": "msg-agent-team-report",
+        "source": {
+          "kind": "agent-teams"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "AgentTeams message from member host:\n\n[Source task t4, attempt_id att-4, status=completed]\nt4 completed (attempt 1).\n\nSanitized real Agent Teams member report for the main-session transcript."
+          }
+        ]
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "assistant/message",
+      "seq": 3514,
+      "time": 1797803718978,
+      "data": {
+        "turn": 147,
+        "step": 1,
+        "message": {
+          "role": "assistant",
+          "id": "msg-assistant-147-1",
+          "source": {
+            "kind": "model",
+            "provider": "deepseek-official",
+            "model": "deepseek-flash"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "A member report arrived; schedule the next follow-up task."
+            },
+            {
+              "type": "tool-call",
+              "id": "call_00_vALnW0KpITAn1zi7oBUs4768",
+              "name": "agent_teams_create_task",
+              "arguments": "{\"subject\":\"Reduce banner to address and PIN only\",\"assignee\":\"host\"}"
+            }
+          ]
+        },
+        "stream": [
+          {
+            "type": "chunk",
+            "time": 1797803705711,
+            "chunk": {
+              "type": "block-start",
+              "index": 0,
+              "blockType": "reasoning"
+            }
+          },
+          {
+            "type": "reasoning-chunks",
+            "time0": 1797803705711,
+            "index": 0,
+            "dt": [
+              0
+            ],
+            "texts": [
+              "A member report arrived; schedule the next follow-up task."
+            ]
+          }
+        ]
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "tool/call",
+      "seq": 3515,
+      "time": 1797803718980,
+      "data": {
+        "turn": 147,
+        "step": 1,
+        "callId": "call_00_vALnW0KpITAn1zi7oBUs4768",
+        "name": "agent_teams_create_task",
+        "arguments": "{\"subject\":\"Reduce banner to address and PIN only\",\"assignee\":\"host\"}"
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "tool/result",
+      "seq": 3516,
+      "time": 1797803719040,
+      "data": {
+        "turn": 147,
+        "step": 1,
+        "message": {
+          "role": "tool",
+          "source": {
+            "kind": "tool",
+            "callId": "call_00_vALnW0KpITAn1zi7oBUs4768"
+          },
+          "toolCallId": "call_00_vALnW0KpITAn1zi7oBUs4768",
+          "content": [
+            {
+              "type": "text",
+              "text": "Task created as t13 (status pending, assigned to host)."
+            }
+          ],
+          "isError": false,
+          "id": "tool-result-3516"
+        }
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "user/message",
+      "seq": 3520,
+      "time": 1797803719047,
+      "data": {
+        "role": "user",
+        "id": "msg-agent-team-settled",
+        "source": {
+          "kind": "subagent-settled",
+          "form": "notice",
+          "summary": "Background subagent 38a7d9f8-47f1-4608-b71b-fd2a5bf1809d finished and will do no further work unless you send it more.",
+          "senderSessionId": "38a7d9f8-47f1-4608-b71b-fd2a5bf1809d"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Background subagent 38a7d9f8-47f1-4608-b71b-fd2a5bf1809d finished and will do no further work unless you send it more."
+          },
+          {
+            "type": "text",
+            "text": "Its closing message:\nSanitized member closing report."
+          }
+        ]
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "assistant/message",
+      "seq": 3521,
+      "time": 1797803729021,
+      "data": {
+        "turn": 147,
+        "step": 2,
+        "message": {
+          "role": "assistant",
+          "id": "msg-assistant-147-2",
+          "source": {
+            "kind": "model",
+            "provider": "deepseek-official",
+            "model": "deepseek-flash"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "Update the QA task dependency after creating t13."
+            },
+            {
+              "type": "tool-call",
+              "id": "call_00_GUSzpt2cMLmhLaqtzEJV9293",
+              "name": "agent_teams_edit_plan",
+              "arguments": "{\"operations\":[{\"action\":\"update_task\",\"task_id\":\"t11\",\"dependencies\":[\"t1\",\"t10\",\"t12\",\"t13\"]}]}"
+            }
+          ]
+        },
+        "stream": [
+          {
+            "type": "chunk",
+            "time": 1797803728028,
+            "chunk": {
+              "type": "block-start",
+              "index": 0,
+              "blockType": "reasoning"
+            }
+          },
+          {
+            "type": "reasoning-chunks",
+            "time0": 1797803728028,
+            "index": 0,
+            "dt": [
+              0
+            ],
+            "texts": [
+              "Update the QA task dependency after creating t13."
+            ]
+          }
+        ]
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "tool/call",
+      "seq": 3522,
+      "time": 1797803729022,
+      "data": {
+        "turn": 147,
+        "step": 2,
+        "callId": "call_00_GUSzpt2cMLmhLaqtzEJV9293",
+        "name": "agent_teams_edit_plan",
+        "arguments": "{\"operations\":[{\"action\":\"update_task\",\"task_id\":\"t11\",\"dependencies\":[\"t1\",\"t10\",\"t12\",\"t13\"]}]}"
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "tool/result",
+      "seq": 3523,
+      "time": 1797803729090,
+      "data": {
+        "turn": 147,
+        "step": 2,
+        "message": {
+          "role": "tool",
+          "source": {
+            "kind": "tool",
+            "callId": "call_00_GUSzpt2cMLmhLaqtzEJV9293"
+          },
+          "toolCallId": "call_00_GUSzpt2cMLmhLaqtzEJV9293",
+          "content": [
+            {
+              "type": "text",
+              "text": "Pending task graph updated atomically (4 members, 13 tasks, 16 dependencies)."
+            }
+          ],
+          "isError": false,
+          "id": "tool-result-3523"
+        }
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "assistant/message",
+      "seq": 3526,
+      "time": 1797803744487,
+      "data": {
+        "turn": 147,
+        "step": 3,
+        "message": {
+          "role": "assistant",
+          "id": "msg-assistant-147-3",
+          "source": {
+            "kind": "model",
+            "provider": "deepseek-official",
+            "model": "deepseek-flash"
+          },
+          "content": [
+            {
+              "type": "reasoning",
+              "text": "Reply to the report and note the follow-up task."
+            },
+            {
+              "type": "text",
+              "text": "t4 accepted. The follow-up task t13 is queued; QA now waits for it too."
+            }
+          ]
+        },
+        "stream": [
+          {
+            "type": "chunk",
+            "time": 1797803742417,
+            "chunk": {
+              "type": "block-start",
+              "index": 0,
+              "blockType": "reasoning"
+            }
+          },
+          {
+            "type": "reasoning-chunks",
+            "time0": 1797803742417,
+            "index": 0,
+            "dt": [
+              0
+            ],
+            "texts": [
+              "Reply to the report and note the follow-up task."
+            ]
+          },
+          {
+            "type": "chunk",
+            "time": 1797803743417,
+            "chunk": {
+              "type": "block-start",
+              "index": 1,
+              "blockType": "text"
+            }
+          },
+          {
+            "type": "text-chunks",
+            "time0": 1797803743417,
+            "index": 1,
+            "dt": [
+              0
+            ],
+            "texts": [
+              "t4 accepted. The follow-up task t13 is queued; QA now waits for it too."
+            ]
+          }
+        ]
+      },
+      "surfaceOp": "append"
+    },
+    {
+      "type": "turn/end",
+      "seq": 3528,
+      "time": 1797803744491,
+      "data": {
+        "turn": 147,
+        "reason": {
+          "kind": "completed"
+        }
+      },
+      "surfaceOp": "append"
+    }
+  ]
+}

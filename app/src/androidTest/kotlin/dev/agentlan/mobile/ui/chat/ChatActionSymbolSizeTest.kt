@@ -73,6 +73,43 @@ class ChatActionSymbolSizeTest {
         rule.waitForIdle()
     }
 
+    /**
+     * The composer Add, Send and Stop symbols sit on the geometric center of the
+     * message input box: the 48dp touch target centered in the rounded composer
+     * box and its text input, and the text-sized glyph centered optically inside
+     * that target (the Add, Send and Stop glyphs are vertically symmetric, so
+     * geometric and optical centers coincide).
+     */
+    private fun assertComposerCentered(buttonTag: String, glyphTag: String) {
+        val composer = bounds("composer")
+        val input = bounds("composer-input")
+        val buttonNode = rule.onNodeWithTag(buttonTag).fetchSemanticsNode()
+        val touchTarget = buttonNode.touchBoundsInRoot
+        val glyph = glyphBounds(glyphTag)
+        val tolerance = px(1.dp)
+        assertEquals(
+            "$buttonTag must be vertically centered in the composer box",
+            composer.center.y,
+            touchTarget.center.y,
+            tolerance,
+        )
+        assertEquals(
+            "$buttonTag must be vertically centered with the message input",
+            input.center.y,
+            touchTarget.center.y,
+            tolerance,
+        )
+        assertEquals(
+            "$glyphTag must be vertically centered in $buttonTag",
+            touchTarget.center.y,
+            glyph.center.y,
+            tolerance,
+        )
+    }
+
+    private fun touchCenterY(tag: String): Float =
+        rule.onNodeWithTag(tag).fetchSemanticsNode().touchBoundsInRoot.center.y
+
     @Test
     fun messageCodeAndNoticeActionsUseTextSizedGlyphsWithFortyEightDpTargets() {
         val code = "```kotlin\nval x = 1\n```"
@@ -170,6 +207,8 @@ class ChatActionSymbolSizeTest {
         assertGlyphSize("attach-button", "attach-button-glyph", ChatActionSizing.ComposerGlyph)
         assertGlyphSize("remove-attachment-a1", "remove-attachment-a1-glyph", ChatActionSizing.ComposerGlyph)
         assertGlyphSize("stop-button", "stop-button-glyph", ChatActionSizing.ComposerGlyph)
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("stop-button", "stop-button-glyph")
         rule.onNodeWithTag("stop-button").assertContentDescriptionEquals("Stop response")
         rule.onNodeWithTag("attach-button").assertContentDescriptionEquals("Add attachment")
         rule.onNodeWithTag("remove-attachment-a1").assertContentDescriptionEquals("Remove note.txt")
@@ -179,7 +218,49 @@ class ChatActionSymbolSizeTest {
         holder.value = holder.value.copy(activeRun = null)
         rule.waitForIdle()
         assertGlyphSize("send-button", "send-button-glyph", ChatActionSizing.ComposerGlyph)
+        assertComposerCentered("send-button", "send-button-glyph")
         rule.onNodeWithTag("send-button").assertIsEnabled()
+        rule.onNodeWithTag("send-button").assertContentDescriptionEquals("Send")
+    }
+
+    @Test
+    fun composerAddAndSendOrStopSymbolsAreVerticallyCenteredInTheMessageInputBox() {
+        val holder = mutableStateOf(ChatFixtures.state(composer = ComposerState(text = "Draft")))
+        rule.setContent { ChatContent(state = holder.value, actions = ChatActions()) }
+        rule.waitForIdle()
+
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("send-button", "send-button-glyph")
+        assertEquals(
+            "Add and Send must share one vertical center",
+            touchCenterY("attach-button"),
+            touchCenterY("send-button"),
+            px(1.dp),
+        )
+
+        // A running chat replaces Send with Stop at the same centered position.
+        holder.value = holder.value.copy(activeRun = ActiveRun("r1", 1))
+        rule.waitForIdle()
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("stop-button", "stop-button-glyph")
+        assertEquals(
+            "Add and Stop must share one vertical center",
+            touchCenterY("attach-button"),
+            touchCenterY("stop-button"),
+            px(1.dp),
+        )
+
+        // A multi-line draft grows the input box; both symbols stay centered on
+        // the box instead of sitting low or being pushed outside it.
+        holder.value = holder.value.copy(
+            activeRun = null,
+            composer = ComposerState(text = "line one\nline two\nline three"),
+        )
+        rule.waitForIdle()
+        assertGlyphSize("attach-button", "attach-button-glyph", ChatActionSizing.ComposerGlyph)
+        assertGlyphSize("send-button", "send-button-glyph", ChatActionSizing.ComposerGlyph)
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("send-button", "send-button-glyph")
         rule.onNodeWithTag("send-button").assertContentDescriptionEquals("Send")
     }
 
@@ -233,6 +314,8 @@ class ChatActionSymbolSizeTest {
         assertGlyphSize("retry-a1", "retry-a1-glyph", contentGlyph)
         assertGlyphSize("copy-n1", "copy-n1-glyph", contentGlyph)
         assertGlyphSize("send-button", "send-button-glyph", composerGlyph)
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("send-button", "send-button-glyph")
         rule.onNodeWithTag("copy-u1").assertContentDescriptionEquals("Copy message")
         rule.onNodeWithTag("edit-u1").assertContentDescriptionEquals("Edit message")
         rule.onNodeWithTag("copy-a1").assertContentDescriptionEquals("Copy response")

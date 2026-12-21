@@ -331,6 +331,69 @@ class ChatScrollPolicyTest {
     }
 
     @Test
+    fun aProgrammaticJumpAwayFromTheBottomDoesNotRepinOnItsTransientAtBottomFrame() {
+        // Previous/next user-message jump from the pinned bottom: the caller
+        // sets pinned=false before starting the app-driven scroll. The initial
+        // at-bottom frame arrives while autoScrolling=true and must leave the
+        // pin false, otherwise the jump's final frame sees pinned=true and snaps
+        // back to the newest entry.
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = true,
+                readerScrolling = false,
+                autoScrolling = true,
+            ),
+        )
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = false,
+                readerScrolling = false,
+                autoScrolling = true,
+            ),
+        )
+        // Once the jump finishes (autoScrolling=false) at the older user
+        // message, the view stays unpinned.
+        assertFalse(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = false,
+                readerScrolling = false,
+                autoScrolling = false,
+            ),
+        )
+        // A pinned app-driven scroll (initial open, Jump to latest, prompt,
+        // pin-to-growth) keeps its pin through the in-flight frames.
+        assertTrue(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = true,
+                atBottom = true,
+                readerScrolling = false,
+                autoScrolling = true,
+            ),
+        )
+        assertTrue(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = true,
+                atBottom = false,
+                readerScrolling = false,
+                autoScrolling = true,
+            ),
+        )
+        // Once the app scroll settles at the true bottom, the normal at-bottom
+        // rule pins again.
+        assertTrue(
+            ChatScrollPolicy.pinnedAfterChange(
+                pinned = false,
+                atBottom = true,
+                readerScrolling = false,
+                autoScrolling = false,
+            ),
+        )
+    }
+
+    @Test
     fun aReaderScrollUnpinsUntilTheBottomSettles() {
         assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = true, atBottom = false, readerScrolling = true))
         assertFalse(ChatScrollPolicy.pinnedAfterChange(pinned = false, atBottom = false, readerScrolling = true))

@@ -15,7 +15,11 @@
  *   STUB_PI_STEP_MS         Delay between scripted stream events (default 5).
  *   STUB_PI_HOLD_MS         Safety timeout for a held prompt (default 30000).
  *   STUB_PI_MODELS          JSON array of available models.
- *   STUB_PI_THINKING        JSON array of thinking levels.
+ *   STUB_PI_THINKING        JSON array of thinking levels (for models without
+ *                           a thinkingLevelMap and as the catalog-wide list).
+ *   STUB_PI_DEFAULT_THINKING  Pi settings defaultThinkingLevel (optional).
+ *   STUB_PI_MODEL_THINKING  JSON object of Pi per-model thinking settings,
+ *                           keyed by "provider/modelId".
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -132,7 +136,54 @@ const models = readJsonEnv('STUB_PI_MODELS', [
   { id: 'stub-model', name: 'Stub Model', provider: 'stub', reasoning: true, input: ['text', 'image'] },
 ]);
 const thinkingLevels = readJsonEnv('STUB_PI_THINKING', ['off', 'low', 'medium', 'high']);
+const defaultThinkingSetting = typeof process.env.STUB_PI_DEFAULT_THINKING === 'string' && process.env.STUB_PI_DEFAULT_THINKING.length > 0
+  ? process.env.STUB_PI_DEFAULT_THINKING
+  : undefined;
+const modelThinkingSettings = readJsonEnv('STUB_PI_MODEL_THINKING', {});
 const stateModel = readJsonEnv('STUB_PI_STATE_MODEL', models[0] ?? null);
+
+// Pi's canonical thinking ordering and clamp rules (pi-ai getSupportedThinkingLevels
+// / clampThinkingLevel), so the stub selects the same per-model default in tests.
+const EXTENDED_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function supportedThinkingLevelsForModel(model) {
+  if (!model) return [...thinkingLevels];
+  if (model.reasoning === false) return ['off'];
+  const map = model.thinkingLevelMap;
+  if (map && typeof map === 'object' && !Array.isArray(map)) {
+    return EXTENDED_THINKING_LEVELS.filter((level) => {
+      const mapped = map[level];
+      if (mapped === null) return false;
+      if (level === 'xhigh' || level === 'max') return mapped !== undefined;
+      return true;
+    });
+  }
+  return [...thinkingLevels];
+}
+
+function clampThinkingLevel(level, levels) {
+  const available = Array.isArray(levels) ? levels : [];
+  if (available.length === 0) return 'off';
+  if (available.includes(level)) return level;
+  const requestedIndex = EXTENDED_THINKING_LEVELS.indexOf(level);
+  if (requestedIndex === -1) return available[0];
+  for (let index = requestedIndex; index < EXTENDED_THINKING_LEVELS.length; index += 1) {
+    if (available.includes(EXTENDED_THINKING_LEVELS[index])) return EXTENDED_THINKING_LEVELS[index];
+  }
+  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
+    if (available.includes(EXTENDED_THINKING_LEVELS[index])) return EXTENDED_THINKING_LEVELS[index];
+  }
+  return available[0];
+}
+
+function thinkingLevelForModelSwitch(model, currentLevel) {
+  if (!model) return clampThinkingLevel(defaultThinkingSetting ?? currentLevel ?? 'low', thinkingLevels);
+  const perModel = modelThinkingSettings && typeof modelThinkingSettings === 'object'
+    ? modelThinkingSettings[`${model.provider}/${model.id}`]
+    : undefined;
+  const requested = perModel ?? defaultThinkingSetting ?? currentLevel ?? 'medium';
+  return clampThinkingLevel(requested, supportedThinkingLevelsForModel(model));
+}
 
 const noSession = argv.includes('--no-session');
 const sessionIdArg = argValue('--session-id');
@@ -152,7 +203,7 @@ const state = {
   activeRun: null,
   abortRequested: false,
   model: stateModel ? { ...stateModel } : null,
-  thinkingLevel: 'low',
+  thinkingLevel: thinkingLevelForModelSwitch(stateModel, 'low'),
   sessionInfoWritten: false,
   uiCounter: 0,
   pendingUi: new Map(),
@@ -629,7 +680,7 @@ async function handleCommand(command) {
       return;
     case 'get_available_thinking_levels':
       log({ event: 'command', command: 'get_available_thinking_levels', id: command.id });
-      respond(command.id, 'get_available_thinking_levels', { levels: thinkingLevels });
+      respond(command.id, 'get_available_thinking_levels', { levels: supportedThinkingLevelsForModel(state.model) });
       return;
     case 'get_messages':
       log({ event: 'command', command: 'get_messages', id: command.id });
@@ -663,17 +714,18 @@ async function handleCommand(command) {
         return;
       }
       state.model = { ...found };
+      // Pi's setModel picks the target model's new-chat default (per-model
+      // setting, else the settings/current default), clamped to that model.
+      state.thinkingLevel = thinkingLevelForModelSwitch(found, state.thinkingLevel);
       respond(command.id, 'set_model', state.model);
       return;
     }
     case 'set_thinking_level': {
       log({ event: 'command', command: 'set_thinking_level', id: command.id, level: command.level });
-      if (!thinkingLevels.includes(command.level)) {
-        respondError(command.id, 'set_thinking_level', `Thinking level not supported: ${command.level}`);
-        return;
-      }
-      state.thinkingLevel = command.level;
-      emit({ type: 'thinking_level_changed', level: command.level });
+      const available = supportedThinkingLevelsForModel(state.model);
+      const effective = clampThinkingLevel(command.level, available);
+      state.thinkingLevel = effective;
+      emit({ type: 'thinking_level_changed', level: effective });
       respond(command.id, 'set_thinking_level', undefined);
       return;
     }

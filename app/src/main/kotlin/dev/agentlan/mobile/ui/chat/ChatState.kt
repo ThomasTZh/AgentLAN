@@ -102,6 +102,8 @@ data class ChatUiState(
      * session summary reconciles (spec 6.3 error recovery).
      */
     val thinkingSelectionSuppressed: Boolean = false,
+    /** Active local-file download confirmation/progress/result dialog, if any. */
+    val download: ChatDownloadUiState? = null,
 ) {
     val online: Boolean get() = connection is ChatConnectionUi.Online
     val running: Boolean get() = activeRun != null
@@ -223,15 +225,16 @@ fun effectiveDelivery(item: TranscriptItem, deliveries: Map<String, DeliveryStat
     mergeDelivery(item.delivery, deliveries[item.id])
 
 /**
- * Tick indicator shown inside a user bubble. Both semantic paths (Pi/local exact
- * prefill boundaries and DSH/cloud approximation) arrive as the same delivery
- * states, so the client never branches on the harness name. [READ] wins over
- * [FAILED], which wins over [SENT], matching [mergeDelivery]; null means the
- * host gave no signal and no tick is drawn.
+ * Strongest semantic delivery signal for a user item. Both semantic paths
+ * (Pi/local exact prefill boundaries and DSH/cloud approximation) arrive as the
+ * same delivery states, so the client never branches on the harness name.
+ * [READ] wins over [FAILED], which wins over [SENT], matching [mergeDelivery];
+ * null means the host gave no signal. The user bubble always renders the
+ * two-indicator [DeliveryTicks] display even when this is null.
  */
 enum class DeliveryTickState { SENT, READ, FAILED }
 
-/** Resolves the strongest tick state from a user item's delivery state. */
+/** Resolves the strongest semantic tick state from a user item's delivery state. */
 fun deliveryTickState(delivery: DeliveryState?): DeliveryTickState? = when {
     delivery == null -> null
     delivery.readAt != null -> DeliveryTickState.READ
@@ -239,6 +242,41 @@ fun deliveryTickState(delivery: DeliveryState?): DeliveryTickState? = when {
     delivery.sentAt != null -> DeliveryTickState.SENT
     else -> null
 }
+
+/**
+ * Always-visible Sent and Read indicators for a user message. Both indicators
+ * are drawn at the bottom-right of every bubble; [sent] and [read] turn on
+ * independently (Read also implies Sent), while [failed] replaces both with the
+ * red exclamation. An absent/empty delivery state, or a host without delivery
+ * events, resolves to both indicators off (gray) rather than hiding them.
+ */
+data class DeliveryTicks(
+    val sent: Boolean = false,
+    val read: Boolean = false,
+    val failed: Boolean = false,
+)
+
+/**
+ * Resolves the two always-visible delivery indicators from a delivery state.
+ * Read wins over failure and implies Sent; a failure without Read replaces the
+ * indicators with the failed exclamation; Sent alone turns only Sent on.
+ */
+fun deliveryTicks(delivery: DeliveryState?): DeliveryTicks = when {
+    delivery == null -> DeliveryTicks()
+    delivery.readAt != null -> DeliveryTicks(sent = true, read = true)
+    delivery.failedAt != null -> DeliveryTicks(failed = true)
+    delivery.sentAt != null -> DeliveryTicks(sent = true)
+    else -> DeliveryTicks()
+}
+
+/**
+ * Resolves the indicators shown on a user bubble for the host capability.
+ * A host without `deliveryTicks` still shows both indicators, all off (gray):
+ * delivery snapshot state is ignored rather than showing blue or a failure
+ * exclamation the host cannot provide.
+ */
+fun userDeliveryTicks(hostSupportsDeliveryTicks: Boolean, delivery: DeliveryState?): DeliveryTicks =
+    if (hostSupportsDeliveryTicks) deliveryTicks(delivery) else DeliveryTicks()
 
 /** Transcript ordering: by createdAt, then array order (stable sort). */
 fun sortTranscript(items: List<TranscriptItem>): List<TranscriptItem> = items.sortedBy { it.createdAt }

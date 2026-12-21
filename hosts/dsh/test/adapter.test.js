@@ -112,6 +112,8 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
     liveFollow: true,
     sandboxPolicy: true,
     agentUpdates: true,
+    fileDownload: true,
+    questionCustomAnswers: true,
   });
   // The host default policy for new sessions travels on the authenticated hello.
   assert.deepEqual(hello.sandbox, {
@@ -138,6 +140,36 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
   assert.equal(info.body.capabilities.sandboxPolicy, true);
   assert.equal('sandbox' in info.body, false, '/info is unauthenticated and carries no workspace paths');
   assert.equal(info.body.capabilities.delete, false);
+  assert.equal(info.body.capabilities.fileDownload, true);
+  assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
+});
+
+test('authenticated host download streams a readable file outside workspace roots', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { cookie } = await openClient(server, t);
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'agentlan-dsh-download-'));
+  const file = path.join(outside, 'Release résumé 2026.txt');
+  const content = 'DSH host download outside workspace roots\n';
+  await writeFile(file, content);
+  t.after(() => rm(outside, { recursive: true, force: true }));
+
+  const url = `${server.baseUrl}/agentlan/v1/download?path=${encodeURIComponent(file)}`;
+  const unauth = await fetch(url);
+  assert.equal(unauth.status, 401);
+  const response = await fetch(url, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(content)));
+  assert.match(response.headers.get('content-disposition'), /filename\*=UTF-8''Release%20r%C3%A9sum%C3%A9%202026\.txt/);
+  assert.equal(await response.text(), content);
+
+  const directory = await fetch(
+    `${server.baseUrl}/agentlan/v1/download?path=${encodeURIComponent(server.fixture.home)}`,
+    { headers: { Cookie: cookie } },
+  );
+  assert.equal(directory.status, 400);
+  assert.equal((await directory.json()).code, 'bad-request');
 });
 
 test('sessions.list sorts by activity, applies filters and paginates', async (t) => {
@@ -388,6 +420,128 @@ test('sessions.open returns the normalized transcript and live-follows new event
   assert.equal(reopened.activeRun, null);
 });
 
+test('turn/end settles the DSH summary even when agent/status idle arrives later', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.list', {});
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  // DSH starts the turn and reports the agent running. The durable turn/end is
+  // processed before the delayed agent/status idle updates the cached row.
+  server.fixture.beginTurn('s1', { turn: 2, text: 'Team wake-up' });
+  const started = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'run_turn_2' && message.status === 'started',
+  );
+  assert.equal(started.session.running, true);
+
+  server.fixture.emit('s1', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+  const finished = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'run_turn_2' && message.status === 'finished',
+  );
+  assert.equal(finished.session.running, false, 'terminal run summary must not carry stale running=true');
+  const updated = await client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.running === false,
+    1000,
+  );
+  assert.equal(updated.session.running, false);
+
+  // Even while the delayed idle status still leaves row.running/live isRunning
+  // true, list/open report the settled session and activeRun stays null.
+  assert.equal(server.fixture.sessions.get('s1').running, true);
+  const listed = await client.request('sessions.list', {});
+  assert.equal(listed.sessions.find((session) => session.id === 's1').running, false);
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.session.running, false);
+  assert.equal(opened.activeRun, null);
+
+  // The delayed agent/status idle must not rekindle Running or create a run.
+  server.fixture.setRunning('s1', false);
+  await sleep(50);
+  const after = await client.request('sessions.list', {});
+  assert.equal(after.sessions.find((session) => session.id === 's1').running, false);
+  assert.equal((await client.request('sessions.open', { sessionId: 's1' })).activeRun, null);
+});
+
+test('an idle agent/status settles list and activeRun before turn/end arrives', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.list', {});
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  server.fixture.beginTurn('s1', { turn: 2, text: 'Idle status first' });
+  const started = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'run_turn_2' && message.status === 'started',
+  );
+  assert.equal(started.session.running, true);
+
+  // DSH's live agent reports idle; the durable turn/end is still in flight.
+  server.fixture.setRunning('s1', false);
+  const updated = await client.waitFor(
+    (message) =>
+      message.type === 'session' &&
+      message.action === 'updated' &&
+      message.sessionId === 's1' &&
+      message.session.running === false,
+    1000,
+  );
+  assert.equal(updated.session.running, false);
+  const listed = await client.request('sessions.list', {});
+  assert.equal(listed.sessions.find((session) => session.id === 's1').running, false);
+  const opened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(opened.session.running, false);
+  assert.equal(opened.activeRun, null, 'an idle agent must not be reported as an active run');
+
+  // The terminal turn/end still arrives with a settled summary.
+  server.fixture.emit('s1', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+  const finished = await client.waitFor(
+    (message) => message.type === 'run' && message.runId === 'run_turn_2' && message.status === 'finished',
+  );
+  assert.equal(finished.session.running, false);
+});
+
+test('sessions.open and sessions.list use live status instead of a durable open turn', async (t) => {
+  const fixture = await createDshFixture();
+  // s1: history-only/unclean stop (turn/start with no turn/end). Its list row
+  // still says running=true (stale cache), but DSH's live agent is idle.
+  fixture.beginTurn('s1', { turn: 2, text: 'Interrupted history' });
+  fixture.sessions.get('s1').running = true;
+  // s2: same durable shape, but DSH's live agent is actually running.
+  fixture.beginTurn('s2', { turn: 2, text: 'Live history' });
+  fixture.sessions.get('s2').running = true;
+  const originalIsRunning = fixture.services.isRunning.bind(fixture.services);
+  fixture.services.isRunning = (sessionId) => sessionId === 's2';
+  t.after(() => {
+    fixture.services.isRunning = originalIsRunning;
+  });
+
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  assert.equal(fixture.sessions.get('s1').running, true, 'list row is stale true while the live agent is idle');
+  const historyOnly = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(historyOnly.activeRun, null, 'a durable open turn alone must not create a phantom run');
+  assert.equal(historyOnly.session.running, false);
+
+  const live = await client.request('sessions.open', { sessionId: 's2' });
+  assert.equal(live.activeRun.runId, 'run_turn_2');
+  assert.equal(live.session.running, true);
+
+  const listed = await client.request('sessions.list', {});
+  assert.equal(listed.sessions.find((session) => session.id === 's1').running, false);
+  assert.equal(listed.sessions.find((session) => session.id === 's2').running, true);
+  // Reconnect/history reopen of the settled session stays settled.
+  const reopened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(reopened.activeRun, null);
+  assert.equal(reopened.session.running, false);
+});
+
 test('session.prompt starts a run, rejects busy prompts, publishes user items and stops', async (t) => {
   const server = await startDshTestHost();
   t.after(() => server.close());
@@ -625,14 +779,15 @@ test('setModel and sessions.create normalize model-specific thinking without inv
     reasoningEffort: 'low',
   });
 
-  // An explicit model without thinking uses that model's default/first level.
+  // An explicit model without thinking uses that model's own default. Pro has
+  // no reasoning.defaultEffort, so DSH keeps its provider default: no explicit
+  // effort is sent and the summary carries no level (never the first level).
   const proDefault = await client.request('sessions.create', { workspaceId: server.fixture.projectA, model: proId });
   assert.equal(proDefault.session.model, proId);
-  assert.equal(proDefault.session.thinking, 'low');
+  assert.equal(proDefault.session.thinking, undefined);
   assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
     provider: 'deepseek-official',
     model: 'deepseek-pro',
-    reasoningEffort: 'low',
   });
   const proHigh = await client.request('sessions.create', {
     workspaceId: server.fixture.projectA,
@@ -775,11 +930,215 @@ test('sessions.create resolves the workspace, applies title and selection, and r
   assert.equal(flashDefault.session.title, '');
   assert.equal(flashDefault.session.model, flashId);
   assert.equal(flashDefault.session.thinking, 'low');
-  assert.deepEqual(server.fixture.calls.createSession.at(-1).selection, {
+  // No model/thinking params: the host passes no selection and lets DSH create
+  // the chat from its own agentDefaultModel default (exactly like DSH's web).
+  assert.equal(server.fixture.calls.createSession.at(-1).selection, null);
+  assert.equal(server.fixture.calls.selectModel.length, 0);
+});
+
+test('new chats follow the DSH default selection instead of the model default or a previous chat', async (t) => {
+  const fixture = await createDshFixture();
+  const catalog = fixture.getModelCatalog();
+  // DSH's saved default is deepseek-flash at high; the model's own default is low.
+  catalog.default = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' };
+  fixture.setModelCatalog(catalog);
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client, hello } = await openClient(server, t);
+  const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
+  const proId = encodeDshModelId('deepseek-official', 'deepseek-pro');
+
+  // hello advertises the saved agent default; the model entry keeps its own default.
+  assert.equal(hello.defaultModel, flashId);
+  assert.equal(hello.defaultThinking, 'high');
+  assert.equal(hello.models.find((model) => model.id === flashId).defaultThinking, 'low');
+
+  const first = await client.request('sessions.create', { workspaceId: fixture.projectA });
+  assert.equal(first.session.model, flashId);
+  assert.equal(first.session.thinking, 'high');
+  assert.equal(fixture.calls.createSession.at(-1).selection, null);
+
+  // A chat created with an explicit model and level never becomes the next new chat's default.
+  const explicit = await client.request('sessions.create', {
+    workspaceId: fixture.projectA,
+    model: proId,
+    thinking: 'high',
+  });
+  assert.equal(explicit.session.model, proId);
+  assert.equal(explicit.session.thinking, 'high');
+  const second = await client.request('sessions.create', { workspaceId: fixture.projectA });
+  assert.equal(second.session.model, flashId);
+  assert.equal(second.session.thinking, 'high');
+  assert.equal(fixture.calls.createSession.at(-1).selection, null);
+});
+
+test('stale DSH default efforts and provider-default or no-level models normalize new-chat thinking', async (t) => {
+  const fixture = await createDshFixture();
+  const catalog = fixture.getModelCatalog();
+  // The saved default effort is no longer one of flash's levels.
+  catalog.default = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'ultra' };
+  fixture.setModelCatalog(catalog);
+  const server = await startDshTestHost({ fixture });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
+  const proId = encodeDshModelId('deepseek-official', 'deepseek-pro');
+  const chatId = encodeDshModelId('deepseek-official', 'deepseek-chat');
+
+  // A stale effort normalizes to the model's own default instead of leaking.
+  const normalized = await client.request('sessions.create', { workspaceId: fixture.projectA });
+  assert.equal(normalized.session.model, flashId);
+  assert.equal(normalized.session.thinking, 'low');
+  assert.deepEqual(fixture.calls.createSession.at(-1).selection, {
     provider: 'deepseek-official',
     model: 'deepseek-flash',
     reasoningEffort: 'low',
   });
+
+  // Catalog change to a model with no reasoning.defaultEffort: DSH's provider
+  // default is kept (no explicit effort) and the summary omits thinking.
+  const proCatalog = fixture.getModelCatalog();
+  proCatalog.default = { provider: 'deepseek-official', model: 'deepseek-pro' };
+  fixture.setModelCatalog(proCatalog);
+  fixture.emitCatalogChanged();
+  const proEvent = await client.waitFor((message) => message.type === 'catalog' && message.defaultModel === proId, 2000);
+  assert.equal(proEvent.defaultThinking, undefined);
+  const providerDefault = await client.request('sessions.create', { workspaceId: fixture.projectA });
+  assert.equal(providerDefault.session.model, proId);
+  assert.equal(providerDefault.session.thinking, undefined);
+  assert.equal(fixture.calls.createSession.at(-1).selection, null);
+
+  // Catalog change to a model with no thinking levels: no default level exists
+  // and an otherwise invalid saved effort is dropped.
+  const chatCatalog = fixture.getModelCatalog();
+  chatCatalog.default = { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'high' };
+  fixture.setModelCatalog(chatCatalog);
+  fixture.emitCatalogChanged();
+  const chatEvent = await client.waitFor((message) => message.type === 'catalog' && message.defaultModel === chatId, 2000);
+  assert.equal(chatEvent.defaultThinking, undefined);
+  const noLevels = await client.request('sessions.create', { workspaceId: fixture.projectA });
+  assert.equal(noLevels.session.model, chatId);
+  assert.equal(noLevels.session.thinking, undefined);
+  assert.deepEqual(fixture.calls.createSession.at(-1).selection, {
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  });
+});
+
+test('sessions.create builds the new-chat summary without a full session list', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const flashId = encodeDshModelId('deepseek-official', 'deepseek-flash');
+  const originalList = server.fixture.services.listSessions.bind(server.fixture.services);
+  const listBefore = server.fixture.calls.listSessions;
+  server.fixture.services.listSessions = async (...args) => {
+    await sleep(800);
+    return originalList(...args);
+  };
+  t.after(() => {
+    server.fixture.services.listSessions = originalList;
+  });
+
+  const started = Date.now();
+  const created = await client.request('sessions.create', { workspaceId: server.fixture.projectA });
+  const elapsed = Date.now() - started;
+  assert.equal(created.session.model, flashId);
+  assert.equal(created.session.thinking, 'low');
+  assert.ok(elapsed < 400, `sessions.create waited ${elapsed}ms on the slow session list`);
+  assert.equal(server.fixture.calls.listSessions, listBefore, 'sessions.create must not call listSessions');
+
+  // A selection event for a session the helper has not cached also skips the
+  // full session-list lookup (the next list/open will read the actual state).
+  server.fixture.emit('s1', 'model/selection', {
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    reasoningEffort: 'high',
+  });
+  await sleep(60);
+  assert.equal(server.fixture.calls.listSessions, listBefore);
+});
+
+test('new chats stay connected through slow DSH creates and recover from a failed create', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const originalCreate = server.fixture.services.createSession.bind(server.fixture.services);
+  t.after(() => {
+    server.fixture.services.createSession = originalCreate;
+  });
+
+  server.fixture.services.createSession = async (args) => {
+    await sleep(500);
+    return originalCreate(args);
+  };
+  const started = Date.now();
+  const created = await client.request('sessions.create', {
+    workspaceId: server.fixture.projectA,
+    title: 'Slow but fine',
+  });
+  assert.ok(Date.now() - started >= 400);
+  assert.equal(created.session.title, 'Slow but fine');
+  assert.equal(client.ws.readyState, 1, 'the WebSocket stays open after a slow create');
+
+  // A create that fails after the wait must return a clear error envelope and
+  // leave the same connection usable for the next new chat.
+  server.fixture.services.createSession = async () => {
+    await sleep(100);
+    throw new HostError('bad-request', 'DSH session creation failed for the test.');
+  };
+  const failed = await client.sendCommand('sessions.create', { workspaceId: server.fixture.projectA });
+  assert.equal(failed.type, 'error');
+  assert.equal(failed.code, 'bad-request');
+  assert.match(failed.message, /DSH session creation failed for the test/);
+  assert.equal(client.ws.readyState, 1);
+
+  server.fixture.services.createSession = originalCreate;
+  const after = await client.request('sessions.create', { workspaceId: server.fixture.projectA });
+  assert.match(after.session.id, /^s_\d+$/);
+  assert.equal(client.ws.readyState, 1);
+});
+
+test('sessions.create returns busy when DSH creation stalls while the host stays responsive', async (t) => {
+  const server = await startDshTestHost({ config: { sessionCreateTimeoutMs: 150 } });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  const originalCreate = server.fixture.services.createSession.bind(server.fixture.services);
+  t.after(() => {
+    server.fixture.services.createSession = originalCreate;
+  });
+
+  let settleCreate;
+  server.fixture.services.createSession = () =>
+    new Promise((resolve) => {
+      settleCreate = resolve;
+    });
+
+  const started = Date.now();
+  const failed = await client.sendCommand('sessions.create', { workspaceId: server.fixture.projectA });
+  const elapsed = Date.now() - started;
+  assert.equal(failed.type, 'error');
+  assert.equal(failed.code, 'busy');
+  assert.match(failed.message, /did not finish creating the chat in time/);
+  assert.ok(elapsed >= 100 && elapsed < 1500, `timed out after ${elapsed}ms`);
+  assert.ok(
+    server.logs.some((line) => line.includes('DSH session creation timed out')),
+    'the timeout is logged with its creation stage',
+  );
+  assert.equal(client.ws.readyState, 1, 'the WebSocket stays open after a creation timeout');
+
+  // A stalled DSH create does not wedge the helper: the next create succeeds.
+  server.fixture.services.createSession = originalCreate;
+  const retry = await client.request('sessions.create', { workspaceId: server.fixture.projectA });
+  assert.match(retry.session.id, /^s_\d+$/);
+
+  // If the abandoned DSH call settles later, it is only logged, never applied.
+  settleCreate({ sessionId: 's_late' });
+  await sleep(20);
+  assert.ok(
+    server.logs.some((line) => line.includes('DSH session creation completed after timeout')),
+    'late settlement is logged for diagnostics',
+  );
 });
 
 test('uploads become DSH prompt content and are consumed by the prompt', async (t) => {
@@ -961,13 +1320,14 @@ test('logs never contain the PIN, cookie or upload bytes; pairing output is sepa
   t.after(() => server.close());
   assert.equal(server.printed.length, 1);
   const pairingText = server.printed[0];
-  assert.match(pairingText, /AgentLAN DSH host: Test DSH/);
-  assert.match(pairingText, new RegExp(`PIN: ${server.pin}`));
-  assert.match(pairingText, /192\.168\.0\.15:\d+/);
-  assert.match(pairingText, /agentlan:\/\/pair\?v=1&host=192\.168\.0\.15&port=\d+&pin=\d{6}&harness=dsh&name=Test\+DSH/);
-  assert.match(pairingText, /QR fields: host=192\.168\.0\.15 port=\d+ pin=\d{6} harness=dsh name=Test DSH/);
-  assert.match(pairingText, /http:\/\/127\.0\.0\.1:\d+\/pair/);
-  assert.match(pairingText, /mDNS: _agentlan\._tcp\.local TXT version=1 harness=dsh name=Test DSH/);
+  const bannerLines = pairingText.trimEnd().split('\n');
+  assert.equal(bannerLines.length, 2, 'the launch banner is the address and PIN lines only');
+  assert.match(bannerLines[0], /^  Address: 192\.168\.0\.15:\d+$/);
+  assert.equal(bannerLines[1], `  PIN: ${server.pin}`);
+  assert.ok(!pairingText.includes('AgentLAN DSH host'), 'the launch banner has no title line');
+  for (const verbose of ['mDNS:', 'Pairing URI', 'QR fields', 'Pairing page', '/pair', 'stored in']) {
+    assert.ok(!pairingText.includes(verbose), `launch banner must not contain ${verbose}`);
+  }
   assert.equal(server.pairingInfo.primaryUri, server.pairingInfo.uris[0].uri);
 
   // Loopback pairing page includes the pairing fields.

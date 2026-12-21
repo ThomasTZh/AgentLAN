@@ -54,6 +54,7 @@ export const MAX_PENDING_UPLOADS = 64;
 const CATALOG_REFRESH_TIMEOUT_MS = 6000;
 /** Coalesce bursts of DSH catalog-change events into one refresh. */
 const CATALOG_REFRESH_DEBOUNCE_MS = 25;
+const SESSION_CREATE_TIMEOUT_MESSAGE = 'DSH session creation timed out';
 
 function withTimeout(promise, ms, message = 'The DSH model catalog refresh timed out.') {
   let timer;
@@ -221,14 +222,44 @@ export function buildCatalogPresentation(rawCatalog) {
     };
   }
 
+  const defaultModel = defaultSelection ? encodeDshModelId(defaultSelection.provider, defaultSelection.model) : undefined;
+  const defaultInfo = defaultModel ? modelMap.get(defaultModel) : undefined;
   return {
     models,
     thinking,
     modelMap,
     defaultSelection,
-    defaultModel: defaultSelection ? encodeDshModelId(defaultSelection.provider, defaultSelection.model) : undefined,
-    defaultThinking: defaultSelection?.reasoningEffort,
+    defaultModel,
+    // The new-chat default follows DSH's own selection: agentDefaultModel's
+    // reasoningEffort when valid for the default model, otherwise that model's
+    // reasoning.defaultEffort. A provider-default model advertises no level.
+    defaultThinking: defaultInfo
+      ? resolveDshSessionThinking(defaultInfo, defaultSelection?.reasoningEffort)
+      : defaultSelection?.reasoningEffort,
   };
+}
+
+/**
+ * Resolve the thinking level a DSH session summary reports for one model.
+ *
+ * DSH call config uses an explicit selection effort when valid; without one it
+ * materializes the model's `reasoning.defaultEffort`; a model with neither
+ * keeps the provider default and reports no level. An explicit effort
+ * invalidated by a catalog change degrades to the model default and then the
+ * first level so a summary never advertises an invalid pair.
+ *
+ * @param {object} modelInfo catalog model-map entry
+ * @param {string} [explicitEffort] DSH's recorded model/selection reasoningEffort
+ */
+function resolveDshSessionThinking(modelInfo, explicitEffort) {
+  const ids = modelThinkingIds(modelInfo);
+  if (ids.length === 0) return undefined;
+  if (typeof explicitEffort === 'string' && explicitEffort.length > 0) {
+    return ids.includes(explicitEffort) ? explicitEffort : resolveModelThinking(modelInfo, undefined);
+  }
+  return typeof modelInfo.defaultThinking === 'string' && ids.includes(modelInfo.defaultThinking)
+    ? modelInfo.defaultThinking
+    : undefined;
 }
 
 /** A DSH row's optional sandbox policy; malformed policy data is ignored, never fatal. */
@@ -301,12 +332,20 @@ export class DshAdapter {
     this.transcripts = new Map();
     this.runs = new Map();
     this.turnRuns = new Map();
+    // Sessions whose latest turn ended (or whose live agent reported idle).
+    // DSH's list row and cached info.running can lag behind turn/end; a settled
+    // session must not be advertised as Running until a new turn starts.
+    this.settledSessions = new Set();
     // Delivery state that survives a reconnect/session reopen inside this host
     // process: sessionId -> Map(userItemId -> delivery block).
     this.deliveries = new Map();
     this.lastSeq = new Map();
     this.uploads = new Map();
     this.queues = new Map();
+    // Live events/frames that arrive while sessions.open is rebuilding history
+    // from the durable log. They are replayed after the log snapshot is
+    // installed so an event that lands during the read is never dropped.
+    this.opening = new Map();
     this.interactions = new InteractionStore({ now });
     this.interactionRecords = new Map();
     this.interactionSubscription = null;
@@ -525,24 +564,28 @@ export class DshAdapter {
    * pair and the levels currently available for the selected model.
    */
   async handleModelSelection(sessionId, selection) {
+    const info = this.infoCache.get(sessionId);
     if (
+      info &&
       isPlainObject(selection) &&
       typeof selection.provider === 'string' &&
       typeof selection.model === 'string'
     ) {
-      const info = this.infoCache.get(sessionId);
-      if (info) {
-        info.selectedModel = {
-          provider: selection.provider,
-          model: selection.model,
-          ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort.length > 0
-            ? { reasoningEffort: selection.reasoningEffort }
-            : {}),
-        };
-      }
+      info.selectedModel = {
+        provider: selection.provider,
+        model: selection.model,
+        ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort.length > 0
+          ? { reasoningEffort: selection.reasoningEffort }
+          : {}),
+      };
     }
     await this.refreshCatalog({ context: 'model-selection' });
-    const summary = await this.refreshSummary(sessionId);
+    if (!info) return;
+    // No cached row means no client has opened/listed this session through the
+    // helper; avoid a full listSessions lookup just for a selection event
+    // (for example the event emitted by AgentLAN's own new-chat selection).
+    // The next list/open reads the actual DSH selection.
+    const summary = this.summaryFromInfo(info);
     if (summary && this.host && typeof this.host.broadcastSession === 'function') {
       this.host.broadcastSession(sessionId, 'updated', summary);
     }
@@ -750,11 +793,21 @@ export class DshAdapter {
 
   handleIncomingEvent(sessionId, event) {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+    const opening = this.opening.get(sessionId);
+    if (opening) {
+      opening.entries.push({ kind: 'event', event });
+      return;
+    }
     this.enqueue(sessionId, () => this.processSessionEvent(sessionId, event));
   }
 
   handleIncomingFrame(sessionId, frame) {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+    const opening = this.opening.get(sessionId);
+    if (opening) {
+      opening.entries.push({ kind: 'frame', frame });
+      return;
+    }
     this.enqueue(sessionId, async () => this.processStreamFrame(sessionId, frame));
   }
 
@@ -762,7 +815,23 @@ export class DshAdapter {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return;
     this.enqueue(sessionId, async () => {
       const info = this.infoCache.get(sessionId);
-      if (info) info.running = running === true;
+      const next = running === true;
+      const changed = info ? info.running !== next : false;
+      if (info) info.running = next;
+      if (!next) this.settledSessions.add(sessionId);
+      // agent/status idle can land after turn/end. The terminal run already
+      // carries and broadcasts the settled summary when a tracked run ends;
+      // for an untracked status flip (for example a session the helper only
+      // knows from DSH's list) publish the corrected summary here.
+      if (
+        info &&
+        (changed || (this.runs.has(sessionId) && !this.isSessionRunning(sessionId, info))) &&
+        this.host &&
+        typeof this.host.broadcastSession === 'function'
+      ) {
+        const summary = this.summaryFromInfo(info);
+        if (summary) this.host.broadcastSession(sessionId, 'updated', summary);
+      }
     });
   }
 
@@ -869,6 +938,9 @@ export class DshAdapter {
   async handleTurnStart(sessionId, event) {
     const turn = event.data?.turn;
     if (typeof turn !== 'number' || !Number.isFinite(turn)) return;
+    // A durable turn start clears the settled marker before any summary is
+    // computed, including a late agent/status idle from the previous turn.
+    this.settledSessions.delete(sessionId);
     const existing = this.runs.get(sessionId);
     if (existing) {
       if (existing.turn === null || existing.turn === undefined) {
@@ -907,6 +979,12 @@ export class DshAdapter {
       this.recordFailed(sessionId, run, mapped.error?.message, this.now());
     }
     this.runs.delete(sessionId);
+    // turn/end is authoritative that this run is settled. DSH's cached
+    // info.running and live agent status can still flip idle a moment later, so
+    // do not let either produce a Running summary for the terminal event.
+    this.settledSessions.add(sessionId);
+    const cached = this.infoCache.get(sessionId);
+    if (cached) cached.running = false;
     const summary = await this.refreshSummary(sessionId);
     this.publish(sessionId, {
       type: 'run',
@@ -916,6 +994,11 @@ export class DshAdapter {
       ...(mapped.error ? { error: mapped.error } : {}),
       ...(summary ? { session: summary } : {}),
     });
+    // Also reconcile chat-list/other subscribers that update rows from
+    // `session updated` events rather than only terminal run events.
+    if (summary && this.host && typeof this.host.broadcastSession === 'function') {
+      this.host.broadcastSession(sessionId, 'updated', summary);
+    }
   }
 
   // ---------------------------------------------------------------- lookup --
@@ -983,6 +1066,48 @@ export class DshAdapter {
     return cached ? this.summaryFromInfo(cached) : null;
   }
 
+  /** Live agent status from DSH, or undefined when the harness has no probe. */
+  liveRunning(sessionId) {
+    if (typeof this.services.isRunning !== 'function') return undefined;
+    try {
+      return this.services.isRunning(sessionId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether a session should be advertised as running.
+   *
+   * `this.runs` is the host's own active run; otherwise live DSH agent status
+   * is authoritative over a possibly stale cached list row. Once a turn ends
+   * (or the agent reports idle), the session stays settled until a new turn
+   * starts, even while a late agent/status or list result still carries true.
+   */
+  isSessionRunning(sessionId, info) {
+    const live = this.liveRunning(sessionId);
+    if (this.runs.has(sessionId)) {
+      // If DSH's live agent already reports idle after an idle status event,
+      // the run is ending even if its terminal turn/end is still in flight.
+      if (this.settledSessions.has(sessionId) && live === false) return false;
+      return true;
+    }
+    if (this.settledSessions.has(sessionId)) return false;
+    if (live !== undefined) return live;
+    return info?.running === true;
+  }
+
+  /**
+   * The run that may currently be exposed as activeRun, or null when a status
+   * idle already settled it and its turn/end is still in flight.
+   */
+  activeRunFor(sessionId) {
+    const run = this.runs.get(sessionId);
+    if (!run) return null;
+    if (this.settledSessions.has(sessionId) && this.liveRunning(sessionId) === false) return null;
+    return run;
+  }
+
   summaryFromInfo(info) {
     if (!info || typeof info.sessionId !== 'string') return null;
     const selected = isPlainObject(info.selectedModel) ? info.selectedModel : null;
@@ -995,7 +1120,7 @@ export class DshAdapter {
       selected && typeof selected.reasoningEffort === 'string' && selected.reasoningEffort.length > 0
         ? selected.reasoningEffort
         : undefined;
-    const thinking = modelInfo ? resolveModelThinking(modelInfo, selectedThinking) : selectedThinking;
+    const thinking = modelInfo ? resolveDshSessionThinking(modelInfo, selectedThinking) : selectedThinking;
     try {
       return normalizeSessionSummary({
         id: info.sessionId,
@@ -1011,7 +1136,7 @@ export class DshAdapter {
         updatedAt: typeof info.updatedAt === 'number' ? info.updatedAt : this.now(),
         pinned: info.pinned === true,
         archived: info.archived === true,
-        running: this.runs.has(info.sessionId) || info.running === true,
+        running: this.isSessionRunning(info.sessionId, info),
         pendingInteractions: this.interactions.pendingCount(info.sessionId),
         model,
         thinking,
@@ -1111,6 +1236,7 @@ export class DshAdapter {
   }
 
   async sessionsCreate(params) {
+    const requestStartedAt = this.now();
     const workspacePath = this.resolvePathInput(params.workspaceId);
     const known = await this.services.listWorkspaces();
     const knownMatch = (Array.isArray(known) ? known : []).find(
@@ -1122,6 +1248,9 @@ export class DshAdapter {
 
     await this.refreshCatalog({ context: 'sessions.create' });
     let selection = null;
+    const defaultInfo = this.catalog.defaultModel
+      ? this.catalog.modelMap.get(this.catalog.defaultModel)
+      : undefined;
     if (params.model !== undefined || params.thinking !== undefined) {
       const modelId = params.model ?? this.catalog.defaultModel;
       if (!modelId) throw new HostError('bad-request', 'No DSH model catalog is available.');
@@ -1134,51 +1263,145 @@ export class DshAdapter {
         }
         reasoningEffort = params.thinking;
       } else {
-        reasoningEffort = resolveModelThinking(modelInfo, undefined);
+        // DSH's own picker selects a model with that model's
+        // reasoning.defaultEffort; a model without one keeps the provider
+        // default, so no explicit effort is sent.
+        reasoningEffort = modelInfo.defaultThinking;
       }
       selection = { provider: modelInfo.provider, model: modelInfo.model, ...(reasoningEffort ? { reasoningEffort } : {}) };
-    } else if (this.catalog.defaultModel) {
-      // The host chooses the default model: use its default/first level when
-      // it supports thinking, otherwise omit thinking.
-      const modelInfo = this.catalog.modelMap.get(this.catalog.defaultModel);
-      if (modelInfo) {
-        const reasoningEffort = resolveModelThinking(modelInfo, undefined);
-        selection = { provider: modelInfo.provider, model: modelInfo.model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    } else if (defaultInfo) {
+      // Follow DSH's own new-chat default selection (agentDefaultModel) exactly
+      // while it is valid for the current catalog. Passing no selection lets
+      // DSH create from its own default and avoids selectModel rewriting that
+      // default with a different level. A stale effort left by a catalog
+      // change is normalized to the model's own default instead.
+      const defaultEffort = this.catalog.defaultSelection?.reasoningEffort;
+      const defaultValid =
+        defaultEffort === undefined || modelThinkingIds(defaultInfo).includes(defaultEffort);
+      if (!defaultValid) {
+        const reasoningEffort = defaultInfo.defaultThinking;
+        selection = {
+          provider: defaultInfo.provider,
+          model: defaultInfo.model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        };
       }
     }
 
-    const resolved = await this.services.resolveWorkspace(workspacePath);
-    const created = await this.services.createSession({
-      workspaceId: resolved?.workspaceId,
-      cwd: resolved?.cwd ?? workspacePath,
-      selection,
-    });
+    const createStage = { phase: 'resolve-workspace', workspaceId: null, sessionId: null };
+    let creationTimedOut = false;
+    const creation = (async () => {
+      const resolvedWorkspace = await this.services.resolveWorkspace(workspacePath);
+      createStage.workspaceId = typeof resolvedWorkspace?.workspaceId === 'string' ? resolvedWorkspace.workspaceId : null;
+      createStage.phase = 'create-session';
+      const createdSession = await this.services.createSession({
+        workspaceId: resolvedWorkspace?.workspaceId,
+        cwd: resolvedWorkspace?.cwd ?? workspacePath,
+        selection,
+      });
+      createStage.sessionId = typeof createdSession?.sessionId === 'string' ? createdSession.sessionId : null;
+      createStage.phase = 'created';
+      return { resolved: resolvedWorkspace, created: createdSession };
+    })();
+    creation.then(
+      () => {
+        const elapsedMs = this.now() - requestStartedAt;
+        if (creationTimedOut) {
+          this.logger.warn('DSH session creation completed after timeout', {
+            elapsedMs,
+            stage: createStage.phase,
+            workspacePath,
+            workspaceId: createStage.workspaceId,
+            sessionId: createStage.sessionId,
+          });
+        } else if (elapsedMs > 2000) {
+          this.logger.warn('DSH session creation was slow', {
+            elapsedMs,
+            stage: createStage.phase,
+            workspacePath,
+            workspaceId: createStage.workspaceId,
+            sessionId: createStage.sessionId,
+          });
+        }
+      },
+      (error) => {
+        if (!creationTimedOut) return;
+        this.logger.warn('DSH session creation failed after timeout', {
+          elapsedMs: this.now() - requestStartedAt,
+          stage: createStage.phase,
+          workspacePath,
+          workspaceId: createStage.workspaceId,
+          message: error?.message ?? String(error),
+        });
+      },
+    );
+    let resolved;
+    let created;
+    try {
+      const remainingMs = Math.max(1000, this.config.sessionCreateTimeoutMs - (this.now() - requestStartedAt));
+      const outcome = await withTimeout(creation, remainingMs, SESSION_CREATE_TIMEOUT_MESSAGE);
+      resolved = outcome.resolved;
+      created = outcome.created;
+    } catch (error) {
+      const elapsedMs = this.now() - requestStartedAt;
+      if (error?.message === SESSION_CREATE_TIMEOUT_MESSAGE) {
+        creationTimedOut = true;
+        this.logger.warn('DSH session creation timed out', {
+          elapsedMs,
+          stage: createStage.phase,
+          workspacePath,
+          workspaceId: createStage.workspaceId,
+          sessionId: createStage.sessionId,
+        });
+        throw new HostError(
+          'busy',
+          'The DSH host did not finish creating the chat in time. It may still be finishing; check the chat list before retrying.',
+        );
+      }
+      this.logger.warn('DSH session creation failed', {
+        elapsedMs,
+        stage: createStage.phase,
+        workspacePath,
+        workspaceId: createStage.workspaceId,
+        message: error?.message ?? String(error),
+      });
+      throw error;
+    }
     const sessionId = created?.sessionId;
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throw new Error('DSH services returned an invalid session id');
     }
+    let appliedTitle = '';
     if (params.title !== undefined) {
       try {
         await this.services.renameSession(sessionId, params.title);
+        appliedTitle = params.title;
       } catch (error) {
         this.logger.warn('DSH new chat title was not applied', { message: error?.message ?? String(error) });
       }
     }
-    let info = await this.getInfo(sessionId);
+    // Build the new chat's summary from what creation already knows instead of
+    // calling getSession/listSessions: a full DSH session list over a large
+    // store takes seconds and used to run inside sessions.create before the
+    // response could be sent.
+    let info = this.infoCache.get(sessionId);
     if (!info) {
+      const now = this.now();
       info = normalizeInfoRow({
         sessionId,
-        title: params.title ?? '',
+        title: appliedTitle,
         cwd: workspacePath,
         workspacePath,
         workspaceId: resolved?.workspaceId ?? knownMatch?.id,
         workspaceTitle: resolved?.title ?? knownMatch?.title,
-        createdAt: this.now(),
-        updatedAt: this.now(),
+        createdAt: now,
+        updatedAt: now,
         running: false,
         pinned: false,
         archived: false,
-        selectedModel: selection ?? undefined,
+        // The selection we sent, or DSH's own default when none was sent, is
+        // the truthful seed until a list/open refresh replaces it.
+        selectedModel: selection ?? this.catalog.defaultSelection ?? undefined,
       });
       if (info) this.infoCache.set(sessionId, info);
     }
@@ -1193,61 +1416,104 @@ export class DshAdapter {
 
   async sessionsOpen(params) {
     const sessionId = params.sessionId;
-    const info = await this.getInfo(sessionId);
-    if (!info) throw new HostError('not-found', 'Chat not found.');
-    const log = await this.services.readSessionEvents(sessionId);
-    const events = Array.isArray(log?.events) ? log.events : [];
-
-    // A cold session's list row only carries its preset hint; the durable log
-    // read for this open resolves the exact effective policy (notably for a
-    // `custom` preset with no matching bundle). A live session resolves from
-    // DSH's services instead of the log.
-    const refinedSandbox = this.readSessionSandbox(sessionId, { events, cwd: info.cwd });
-    if (refinedSandbox) await this.applySessionSandbox(sessionId, refinedSandbox);
-
-    const maxSeq = maxEventSeq(events);
-    const previous = this.lastSeq.get(sessionId);
-    if (previous === undefined || maxSeq > previous) this.lastSeq.set(sessionId, maxSeq);
-
-    const openTurn = openTurnFromEvents(events);
-    if (openTurn && !this.runs.has(sessionId)) {
-      const run = this.createRun({
-        runId: `run_turn_${openTurn.turn}`,
-        turn: openTurn.turn,
-        startedAt: openTurn.startedAt ?? this.now(),
-      });
-      this.runs.set(sessionId, run);
-      this.rememberTurn(sessionId, openTurn.turn, run.runId);
+    // Events/frames can arrive while getInfo/readSessionEvents are awaiting.
+    // Buffer them from the very start of the open and replay them after the
+    // durable snapshot is installed; otherwise they are processed against the
+    // previous (or no) transcript state and are missing from both the returned
+    // snapshot and later live updates. Agent Teams chats are especially prone
+    // to this because a long running captain session keeps emitting main-chat
+    // thinking/tool events and team updates while the log is being read.
+    let opening = this.opening.get(sessionId);
+    if (!opening) {
+      opening = { count: 0, entries: [] };
+      this.opening.set(sessionId, opening);
     }
+    opening.count += 1;
+    try {
+      const info = await this.getInfo(sessionId);
+      if (!info) throw new HostError('not-found', 'Chat not found.');
+      const log = await this.services.readSessionEvents(sessionId);
+      const events = Array.isArray(log?.events) ? log.events : [];
 
-    const state = TranscriptState.fromEvents(sessionId, events, {
-      now: this.now,
-      runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
-      agentUpdates: this.capabilities?.agentUpdates !== false,
-    });
-    this.transcripts.set(sessionId, state);
+      // A cold session's list row only carries its preset hint; the durable log
+      // read for this open resolves the exact effective policy (notably for a
+      // `custom` preset with no matching bundle). A live session resolves from
+      // DSH's services instead of the log.
+      const refinedSandbox = this.readSessionSandbox(sessionId, { events, cwd: info.cwd });
+      if (refinedSandbox) await this.applySessionSandbox(sessionId, refinedSandbox);
 
-    // Restore the strongest delivery state this host process still tracks:
-    // reconnect reopens are rebuilt from the durable log, which has no ticks.
-    const deliveryMap = this.deliveries.get(sessionId);
-    if (deliveryMap && this.deliveryEnabled()) {
-      for (const [itemId, block] of deliveryMap) state.setDelivery(itemId, block);
-    }
-    const run = this.runs.get(sessionId);
-    if (run) {
-      if (run.userItemId === undefined) {
-        const itemId = state.findUserItemIdForRun(run.runId);
-        if (itemId) run.userItemId = itemId;
+      const maxSeq = maxEventSeq(events);
+      const previous = this.lastSeq.get(sessionId);
+      if (previous === undefined || maxSeq > previous) this.lastSeq.set(sessionId, maxSeq);
+
+      const openTurn = openTurnFromEvents(events);
+      // A durable open turn alone does not prove the session is live: a crash,
+      // forced stop or history-only copy can leave turn/start without turn/end.
+      // Reconstruct an active run only when DSH's live agent is actually
+      // running; otherwise sessions.open must report activeRun: null and a
+      // settled summary instead of a phantom run_turn_N.
+      const liveRunning = this.liveRunning(sessionId);
+      if (openTurn && liveRunning === true && !this.runs.has(sessionId)) {
+        this.settledSessions.delete(sessionId);
+        const run = this.createRun({
+          runId: `run_turn_${openTurn.turn}`,
+          turn: openTurn.turn,
+          startedAt: openTurn.startedAt ?? this.now(),
+        });
+        this.runs.set(sessionId, run);
+        this.rememberTurn(sessionId, openTurn.turn, run.runId);
       }
-      this.syncRunDelivery(sessionId, run);
-      this.flushRunDelivery(sessionId, run);
+
+      const state = TranscriptState.fromEvents(sessionId, events, {
+        now: this.now,
+        runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
+        agentUpdates: this.capabilities?.agentUpdates !== false,
+      });
+      this.transcripts.set(sessionId, state);
+
+      // Replay the live events/frames that landed during the log read, in
+      // arrival order, so they are part of this snapshot and the live state.
+      while (opening.entries.length > 0) {
+        const entry = opening.entries.shift();
+        if (entry.kind === 'frame') await this.processStreamFrame(sessionId, entry.frame);
+        else await this.processSessionEvent(sessionId, entry.event);
+      }
+
+      // Restore the strongest delivery state this host process still tracks:
+      // reconnect reopens are rebuilt from the durable log, which has no ticks.
+      const deliveryMap = this.deliveries.get(sessionId);
+      if (deliveryMap && this.deliveryEnabled()) {
+        for (const [itemId, block] of deliveryMap) state.setDelivery(itemId, block);
+      }
+      const run = this.runs.get(sessionId);
+      if (run) {
+        if (run.userItemId === undefined) {
+          const itemId = state.findUserItemIdForRun(run.runId);
+          if (itemId) run.userItemId = itemId;
+        }
+        this.syncRunDelivery(sessionId, run);
+        this.flushRunDelivery(sessionId, run);
+      }
+      const activeRun = this.activeRunFor(sessionId);
+      return {
+        session: this.summaryFromInfo(info),
+        transcript: { items: state.snapshot() },
+        pendingInteractions: this.interactions.pendingInteractions(sessionId),
+        activeRun: activeRun ? { runId: activeRun.runId, startedAt: activeRun.startedAt } : null,
+      };
+    } finally {
+      opening.count -= 1;
+      if (opening.count === 0) {
+        this.opening.delete(sessionId);
+        // Any entry that arrived after the replay loop (or before an open
+        // failure) goes through the normal live queue now.
+        const remaining = opening.entries.splice(0);
+        for (const entry of remaining) {
+          if (entry.kind === 'frame') this.handleIncomingFrame(sessionId, entry.frame);
+          else this.handleIncomingEvent(sessionId, entry.event);
+        }
+      }
     }
-    return {
-      session: this.summaryFromInfo(info),
-      transcript: { items: state.snapshot() },
-      pendingInteractions: this.interactions.pendingInteractions(sessionId),
-      activeRun: run ? { runId: run.runId, startedAt: run.startedAt } : null,
-    };
   }
 
   async sessionsRename(params) {
@@ -1304,8 +1570,7 @@ export class DshAdapter {
 
     // Busy check and reservation are synchronous: no await between them, so two
     // clients cannot both start a run on one session.
-    const running =
-      this.runs.has(sessionId) || info.running === true || (typeof this.services.isRunning === 'function' && this.services.isRunning(sessionId) === true);
+    const running = this.isSessionRunning(sessionId, info);
     if (running) throw new HostError('busy', 'The chat is already working.');
 
     const requestId = `req_${randomBytes(12).toString('base64url')}`;
@@ -1315,6 +1580,7 @@ export class DshAdapter {
       startedAt: this.now(),
       userItemId: userItemIdForRequest(requestId),
     });
+    this.settledSessions.delete(sessionId);
     this.runs.set(sessionId, run);
     try {
       await this.services.prompt(sessionId, { requestId, content });
@@ -1508,7 +1774,11 @@ export class DshAdapter {
     const sessionId = sessionIdOfRequest(request);
     if (!sessionId) return next();
     const id = questionInteractionId(request, randomBytes(9).toString('base64url'));
-    const descriptor = normalizeQuestionRequest(request, { id, now: this.now() });
+    const descriptor = normalizeQuestionRequest(request, {
+      id,
+      now: this.now(),
+      allowCustom: this.capabilities?.questionCustomAnswers !== false,
+    });
     if (!descriptor) return next();
     return this.startInteraction({
       kind: 'question',
@@ -1876,6 +2146,7 @@ export class DshAdapter {
   async alertsSnapshot() {
     const activeRuns = [];
     for (const [sessionId, run] of [...this.runs]) {
+      if (!this.activeRunFor(sessionId)) continue;
       const summary = await this.refreshSummary(sessionId);
       if (!summary) continue;
       activeRuns.push({ session: summary, runId: run.runId, startedAt: run.startedAt });

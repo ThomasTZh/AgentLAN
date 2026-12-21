@@ -536,6 +536,11 @@ function normalizeQuestions(raw) {
     } else if (question.options !== undefined) {
       options = normalizeOptions(question.options, `${name}.options`);
     }
+    const allowCustom = question.allowCustom === true ? true : undefined;
+    const multiSelect = question.multiSelect === true ? true : undefined;
+    if ((allowCustom || multiSelect) && question.kind !== 'choice') {
+      throw new TypeError(`${name}.allowCustom and multiSelect are only valid for choice questions`);
+    }
     return compact({
       id: requireString(question.id, `${name}.id`),
       prompt: requireString(question.prompt, `${name}.prompt`, { allowEmpty: true }),
@@ -543,6 +548,8 @@ function normalizeQuestions(raw) {
       options,
       required: typeof question.required === 'boolean' ? question.required : undefined,
       allowEmpty: question.allowEmpty === true ? true : undefined,
+      allowCustom,
+      multiSelect,
       defaultValue: optionalStringValue(question.defaultValue, `${name}.defaultValue`),
     });
   });
@@ -573,6 +580,11 @@ export function normalizeInteraction(raw) {
   } else if (raw.options !== undefined) {
     options = normalizeOptions(raw.options, 'interaction.options');
   }
+  const allowCustom = raw.allowCustom === true ? true : undefined;
+  const multiSelect = raw.multiSelect === true ? true : undefined;
+  if ((allowCustom || multiSelect) && raw.kind !== 'choice') {
+    throw new TypeError('interaction.allowCustom and multiSelect are only valid for choice interactions');
+  }
   let questions;
   if (raw.kind === 'questions') {
     questions = normalizeQuestions(raw.questions);
@@ -602,6 +614,8 @@ export function normalizeInteraction(raw) {
     questions,
     defaultValue: optionalStringValue(raw.defaultValue, 'interaction.defaultValue'),
     allowEmpty: raw.allowEmpty === true ? true : undefined,
+    allowCustom,
+    multiSelect,
     createdAt: requireNumber(raw.createdAt, 'interaction.createdAt'),
     expiresAt: raw.expiresAt === undefined || raw.expiresAt === null ? undefined : requireNumber(raw.expiresAt, 'interaction.expiresAt'),
     status,
@@ -624,12 +638,56 @@ export function validateInteractionAnswer(interaction, rawAnswer) {
   const bad = (message) => {
     throw new HostError('bad-request', message);
   };
-  const validateChoice = (options, value, label) => {
-    if (typeof value.optionId !== 'string') bad(`${label} requires optionId`);
-    if (!options.some((option) => option.id === value.optionId)) {
-      bad(`${label}.optionId must be one of: ${options.map((option) => option.id).join(', ')}`);
+  const validateChoice = (options, value, label, { allowCustom = false, multiSelect = false, allowEmpty = false } = {}) => {
+    if (value.text !== undefined) bad(`${label}.text is only valid for text/editor questions`);
+    const optionIds = options.map((option) => option.id);
+    const checkOptionId = (id, field = 'optionId') => {
+      if (!optionIds.includes(id)) bad(`${label}.${field} must be one of: ${optionIds.join(', ')}`);
+      return id;
+    };
+    const custom = value.custom;
+    if (custom !== undefined && allowCustom !== true) {
+      bad(`${label}.custom is not allowed for this question`);
     }
-    return { optionId: value.optionId };
+    if (multiSelect === true) {
+      if (value.optionId !== undefined && value.selected !== undefined) {
+        bad(`${label} must not combine optionId and selected for a multi-select question`);
+      }
+      let selected;
+      if (value.selected !== undefined) {
+        selected = [];
+        const seen = new Set();
+        for (const id of value.selected) {
+          if (seen.has(id)) bad(`${label}.selected must not contain duplicate option ids`);
+          seen.add(id);
+          selected.push(checkOptionId(id, 'selected'));
+        }
+      } else if (value.optionId !== undefined) {
+        selected = [checkOptionId(value.optionId, 'optionId')];
+      } else {
+        selected = [];
+      }
+      if (selected.length === 0 && custom === undefined && allowEmpty !== true) {
+        bad(`${label} requires selected options or custom`);
+      }
+      return custom === undefined ? { selected } : { selected, custom };
+    }
+
+    // Single-select (also confirm): a non-empty custom answer wins and drops
+    // any selected option, matching DSH web's custom row semantics.
+    if (value.selected !== undefined) {
+      if (value.selected.length > 0) {
+        bad(`${label}.selected is only for multiSelect choice questions; use optionId`);
+      }
+      if (value.optionId !== undefined) bad(`${label} must not combine optionId and selected`);
+    }
+    if (custom !== undefined) return { custom };
+    if (value.optionId !== undefined) {
+      checkOptionId(value.optionId, 'optionId');
+      return { optionId: value.optionId };
+    }
+    if (allowEmpty === true) return { selected: [] };
+    bad(`${label} requires optionId or custom`);
   };
   const validateText = (allowEmpty, value, label) => {
     if (typeof value.text !== 'string') bad(`${label} requires text`);
@@ -637,8 +695,15 @@ export function validateInteractionAnswer(interaction, rawAnswer) {
     return { text: value.text };
   };
 
-  if (normalized.kind === 'confirm' || normalized.kind === 'choice') {
+  if (normalized.kind === 'confirm') {
     return validateChoice(normalized.options, answer, 'answer');
+  }
+  if (normalized.kind === 'choice') {
+    return validateChoice(normalized.options, answer, 'answer', {
+      allowCustom: normalized.allowCustom === true,
+      multiSelect: normalized.multiSelect === true,
+      allowEmpty: normalized.allowEmpty === true,
+    });
   }
   if (normalized.kind === 'text' || normalized.kind === 'editor') {
     return validateText(normalized.allowEmpty, answer, 'answer');
@@ -652,8 +717,17 @@ export function validateInteractionAnswer(interaction, rawAnswer) {
     if (!question) bad(`answer refers to unknown questionId ${entry.questionId}`);
     if (byQuestion.has(entry.questionId)) bad(`duplicate answer for question ${entry.questionId}`);
     const label = `answer for question ${entry.questionId}`;
-    if (question.kind === 'confirm' || question.kind === 'choice') {
+    if (question.kind === 'confirm') {
       byQuestion.set(entry.questionId, { questionId: entry.questionId, ...validateChoice(question.options, entry, label) });
+    } else if (question.kind === 'choice') {
+      byQuestion.set(entry.questionId, {
+        questionId: entry.questionId,
+        ...validateChoice(question.options, entry, label, {
+          allowCustom: question.allowCustom === true,
+          multiSelect: question.multiSelect === true,
+          allowEmpty: question.allowEmpty === true,
+        }),
+      });
     } else {
       byQuestion.set(entry.questionId, { questionId: entry.questionId, ...validateText(question.allowEmpty, entry, label) });
     }

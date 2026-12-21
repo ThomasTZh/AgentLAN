@@ -374,6 +374,74 @@ class AlertHubTest {
     }
 
     @Test
+    fun viewingAChatWithdrawsItsNotificationsAndResyncDoesNotRepostThem() = runBlocking {
+        val deskA = host("Desk A")
+        val deskB = host("Desk B")
+        val watchesA = AtomicInteger(0)
+        val watchesB = AtomicInteger(0)
+        val pendingBoth = pendingJson(interactionId = "i1", sessionId = "s1", title = "Fix login") +
+            "," +
+            pendingJson(interactionId = "i2", sessionId = "s2", title = "Other chat")
+        alertResponder(deskA, { snapshot(pendingBoth) }, watchesA)
+        alertResponder(deskB, { snapshot(pendingJson(interactionId = "i9", sessionId = "s9", title = "Desk B chat")) }, watchesB)
+
+        val views = AlertChatViewState()
+        val ops = CopyOnWriteArrayList<AlertOp>()
+        val created = AlertHub(
+            connections = listOf(
+                connection("a", deskA, "Desk A"),
+                connection("b", deskB, "Desk B"),
+            ),
+            pinProvider = { "123456" },
+            scope = scope,
+            backoff = ReconnectBackoff(listOf(50L, 50L, 100L)),
+            onOps = { op -> ops.add(op) },
+            chatViews = views,
+        )
+        hub = created
+        created.start()
+        awaitUntil {
+            created.status.value.watching == 2 &&
+                ops.posts().any { it.deepLink == ChatDeepLink("a", "s1", "i1") } &&
+                ops.posts().any { it.deepLink == ChatDeepLink("a", "s2", "i2") } &&
+                ops.posts().any { it.deepLink == ChatDeepLink("b", "s9", "i9") }
+        }
+        val viewedId = ops.posts().first { it.deepLink == ChatDeepLink("a", "s1", "i1") }.notificationId
+        val otherChatId = ops.posts().first { it.deepLink == ChatDeepLink("a", "s2", "i2") }.notificationId
+        val otherHostId = ops.posts().first { it.deepLink == ChatDeepLink("b", "s9", "i9") }.notificationId
+
+        views.enterChat("a", "s1")
+        created.onChatViewed("a", "s1")
+        assertEquals(listOf(viewedId), ops.cancels().distinct())
+        assertFalse(ops.cancels().contains(otherChatId))
+        assertFalse(ops.cancels().contains(otherHostId))
+        assertTrue(views.isDismissed(AlertKeys.interaction("a", "s1", "i1")))
+        assertFalse(views.isDismissed(AlertKeys.interaction("a", "s2", "i2")))
+        assertFalse(views.isDismissed(AlertKeys.interaction("b", "s9", "i9")))
+
+        // Leaving the chat and resubscribing (snapshot resync) must not bring the
+        // viewed pending notification back; other chats and hosts still notify.
+        views.leaveChat("a", "s1")
+        val postsBeforeRestart = ops.posts().size
+        created.restart()
+        awaitUntil {
+            watchesA.get() >= 2 &&
+                watchesB.get() >= 2 &&
+                created.status.value.watching == 2 &&
+                ops.posts().size >= postsBeforeRestart + 2
+        }
+        val afterRestart = ops.posts().drop(postsBeforeRestart)
+        assertFalse(afterRestart.any { it.deepLink == ChatDeepLink("a", "s1", "i1") })
+        assertTrue(afterRestart.any { it.deepLink == ChatDeepLink("a", "s2", "i2") })
+        assertTrue(afterRestart.any { it.deepLink == ChatDeepLink("b", "s9", "i9") })
+        // The dismissed interaction is withdrawn again instead of reposted.
+        assertTrue(ops.cancels().count { it == viewedId } >= 2)
+        // Nothing from the other chats was ever withdrawn.
+        assertFalse(ops.cancels().contains(otherChatId))
+        assertFalse(ops.cancels().contains(otherHostId))
+    }
+
+    @Test
     fun stoppedHubReportsStoppedUntilItIsStartedAgain() = runBlocking {
         val desk = host("Desk A")
         val watches = AtomicInteger(0)

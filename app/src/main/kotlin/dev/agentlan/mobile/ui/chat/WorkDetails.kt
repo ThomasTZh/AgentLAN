@@ -41,10 +41,17 @@ data class WorkDetailsLayout(
  * Pure turn grouping and group status rules from spec 3.5.2.
  *
  * A new turn starts after each user message; items before the first user
- * message form a leading turn. All thinking/tool items of a turn are emitted
- * as one Work details group at the position of that turn's first work item;
- * every other top-level item keeps its relative order. A turn with no work
- * items has no group.
+ * message form a leading turn. A new turn also starts when the host run id
+ * changes: DSH Agent Teams wakes the captain/main session with an agent
+ * message (normalized to a top-level `agentUpdate` notice, not a user
+ * message), so several host runs can occur between two human prompts. Without
+ * the run boundary those runs' thinking/tool items would all be folded into
+ * the previous human turn's group, far away from the update rows and answers
+ * they belong to. Run boundaries keep one Work details group per assistant
+ * turn/run; a run-woken turn has no [WorkDetailsGroup.userItem] timing owner.
+ * All thinking/tool items of a turn are emitted as one Work details group at
+ * the position of that turn's first work item; every other top-level item
+ * keeps its relative order. A turn with no work items has no group.
  */
 object WorkDetailsBuilder {
     fun isWorkItem(item: TranscriptItem): Boolean = item.kind == "thinking" || item.kind == "tool"
@@ -53,15 +60,30 @@ object WorkDetailsBuilder {
         var turn = 0
         val turnOf = IntArray(items.size)
         val userOfTurn = HashMap<Int, TranscriptItem>()
-        var currentUser: TranscriptItem? = null
+        var currentRunId: String? = null
         for (index in items.indices) {
             val item = items[index]
             if (item.role == "user" && item.kind == "message") {
                 turn += 1
-                currentUser = item
+                // The prompt opens a new turn; the first host item carrying a
+                // run id binds this turn's run (the prompt's own run id may be
+                // absent or differ from the assistant run on some hosts).
+                currentRunId = null
+                userOfTurn[turn] = item
+            } else {
+                val runId = item.runId?.takeIf { it.isNotBlank() }
+                if (runId != null) {
+                    if (currentRunId == null) {
+                        currentRunId = runId
+                    } else if (runId != currentRunId) {
+                        // A new host run without a human prompt: an Agent Teams
+                        // woken turn gets its own group and ordering position.
+                        turn += 1
+                        currentRunId = runId
+                    }
+                }
             }
             turnOf[index] = turn
-            if (currentUser != null) userOfTurn[turn] = currentUser
         }
         val currentTurnIndex = turn
 

@@ -37,6 +37,10 @@ data class SettingsFile(
     val nearbyPermissionPromptSeen: Boolean = false,
     /** True once the system nearby-devices permission dialog has been launched. */
     val nearbyPermissionRequested: Boolean = false,
+    /** True once the first-run Android 17+ local-network rationale has been shown. */
+    val localNetworkPermissionPromptSeen: Boolean = false,
+    /** True once the system Android 17+ local-network permission dialog has been launched. */
+    val localNetworkPermissionRequested: Boolean = false,
     /** How much detail the Work details group and member rows show (default Detailed). */
     val workDetails: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** When a completed turn's Work details group auto-collapses (default On completion). */
@@ -74,6 +78,8 @@ object SettingsCodec {
             },
             nearbyPermissionPromptSeen = boolField("nearbyPermissionPromptSeen"),
             nearbyPermissionRequested = boolField("nearbyPermissionRequested"),
+            localNetworkPermissionPromptSeen = boolField("localNetworkPermissionPromptSeen"),
+            localNetworkPermissionRequested = boolField("localNetworkPermissionRequested"),
             workDetails = WorkDetailsMode.fromWire(stringField("workDetails")),
             collapseTiming = CollapseTiming.fromWire(stringField("collapseTiming")),
             textSize = TextSizePreset.fromWire(stringField("textSize")),
@@ -113,6 +119,12 @@ class SettingsStore(private val file: File) {
 
     suspend fun setNearbyPermissionRequested(requested: Boolean): SettingsFile =
         update { it.copy(nearbyPermissionRequested = requested) }
+
+    suspend fun setLocalNetworkPermissionPromptSeen(seen: Boolean): SettingsFile =
+        update { it.copy(localNetworkPermissionPromptSeen = seen) }
+
+    suspend fun setLocalNetworkPermissionRequested(requested: Boolean): SettingsFile =
+        update { it.copy(localNetworkPermissionRequested = requested) }
 
     suspend fun setWorkDetails(mode: WorkDetailsMode): SettingsFile =
         update { it.copy(workDetails = mode) }

@@ -12,6 +12,39 @@ import { piModelId, thinkingLabel } from './normalize.js';
 /** Pi's canonical thinking-level ordering (pi-ai getSupportedThinkingLevels). */
 const PI_THINKING_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
+/** Bounds for the per-model Pi default probe so a huge catalog cannot stall startup. */
+const MAX_MODEL_DEFAULT_PROBES = 64;
+const MAX_MODEL_DEFAULT_PROBE_MS = 4000;
+
+/**
+ * Clamp one thinking level to a model's supported levels exactly like Pi's
+ * `clampThinkingLevel`: keep the level when supported, otherwise the nearest
+ * supported level at or above it, then below it, then the first level.
+ * Unknown level ids (custom connector levels not in Pi's ordering) resolve to
+ * the first supported level.
+ *
+ * @param {string} level requested level id
+ * @param {{ id: string }[] | string[]} levels the model's supported levels in display order
+ * @returns {string | undefined} a level id from `levels`, or undefined when it has none
+ */
+export function clampThinkingLevel(level, levels) {
+  const ids = (Array.isArray(levels) ? levels : [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.id))
+    .filter((id) => typeof id === 'string' && id.length > 0);
+  if (ids.length === 0) return undefined;
+  if (typeof level !== 'string' || level.length === 0) return undefined;
+  if (ids.includes(level)) return level;
+  const requestedIndex = PI_THINKING_LEVELS.indexOf(level);
+  if (requestedIndex === -1) return ids[0];
+  for (let index = requestedIndex; index < PI_THINKING_LEVELS.length; index += 1) {
+    if (ids.includes(PI_THINKING_LEVELS[index])) return PI_THINKING_LEVELS[index];
+  }
+  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
+    if (ids.includes(PI_THINKING_LEVELS[index])) return PI_THINKING_LEVELS[index];
+  }
+  return ids[0];
+}
+
 /**
  * Derive one model's supported thinking levels from its own Pi
  * `thinkingLevelMap`, matching pi-ai's getSupportedThinkingLevels rules:
@@ -111,16 +144,17 @@ export function buildThinkingCatalog(rawLevels) {
 
 /**
  * Attach per-model thinking lists. A model with its own list (from an explicit
- * `thinking` option or Pi's per-model `thinkingLevelMap`) keeps that list in
- * its host order; other models with thinking support receive the catalog-wide
- * list, and models without thinking support receive []. Each model's default
- * is kept only when it is one of that model's own levels.
+ * `thinking` option, Pi's per-model `thinkingLevelMap`, or a probed Pi model)
+ * keeps that list in its host order; other models with thinking support
+ * receive the catalog-wide list, and models without thinking support receive
+ * []. A model's own default level wins when valid; otherwise the host default
+ * is clamped to that model's levels using Pi's own rules, so a default the
+ * model cannot use resolves to the nearest level Pi would pick rather than
+ * dropping to the first level.
  */
 export function applyModelThinking(models, thinking, defaultThinking) {
   const globalLevels = buildThinkingCatalog(thinking);
-  const fallbackDefault = typeof defaultThinking === 'string' && globalLevels.some((level) => level.id === defaultThinking)
-    ? defaultThinking
-    : undefined;
+  const fallbackDefault = typeof defaultThinking === 'string' && defaultThinking.length > 0 ? defaultThinking : undefined;
   return (Array.isArray(models) ? models : []).map((model) => {
     const { defaultThinking: requestedDefault, ...base } = model;
     const ownLevels = Array.isArray(model.thinking) ? buildThinkingCatalog(model.thinking) : undefined;
@@ -131,7 +165,7 @@ export function applyModelThinking(models, thinking, defaultThinking) {
     const validRequested = typeof requestedDefault === 'string' && levels.some((level) => level.id === requestedDefault)
       ? requestedDefault
       : undefined;
-    const chosenDefault = validRequested ?? (fallbackDefault && levels.some((level) => level.id === fallbackDefault) ? fallbackDefault : undefined);
+    const chosenDefault = validRequested ?? clampThinkingLevel(fallbackDefault, levels);
     return {
       ...base,
       supportsThinking: true,
@@ -157,14 +191,13 @@ export function unionModelThinking(models) {
 
 /**
  * Finalize a Pi catalog: attach per-model thinking from the global list,
- * compute the top-level union for old clients, and choose a default level that
- * is valid for the default model.
+ * compute the top-level union for old clients, and choose the default level a
+ * new chat gets for the default model. Per-model defaults follow Pi's clamp
+ * rules; the returned top-level default is the default model's own default.
  */
 export function finalizePiCatalog({ models, thinking, defaultModel, defaultThinking } = {}) {
   const levels = buildThinkingCatalog(thinking);
-  const requestedDefault = typeof defaultThinking === 'string' && levels.some((level) => level.id === defaultThinking)
-    ? defaultThinking
-    : levels[0]?.id;
+  const requestedDefault = typeof defaultThinking === 'string' && defaultThinking.length > 0 ? defaultThinking : undefined;
   const withThinking = applyModelThinking(models, levels, requestedDefault);
   const union = unionModelThinking(withThinking);
   const defaultInfo = withThinking.find((model) => model.id === defaultModel);
@@ -173,10 +206,8 @@ export function finalizePiCatalog({ models, thinking, defaultModel, defaultThink
     resolvedDefaultThinking = modelThinkingIds(defaultInfo).length > 0
       ? resolveModelThinking(defaultInfo, requestedDefault)
       : undefined;
-  } else if (requestedDefault && union.some((level) => level.id === requestedDefault)) {
-    resolvedDefaultThinking = requestedDefault;
   } else {
-    resolvedDefaultThinking = union[0]?.id;
+    resolvedDefaultThinking = clampThinkingLevel(requestedDefault, union) ?? union[0]?.id;
   }
   const finalized = applyModelThinking(withThinking, union, resolvedDefaultThinking);
   return { models: finalized, thinking: union, defaultThinking: resolvedDefaultThinking };
@@ -208,6 +239,78 @@ export function catalogFromOptions({ models: rawModels, thinking: rawThinking, d
     defaultModel: resolvedDefaultModel,
     defaultThinking: finalized.defaultThinking,
   };
+}
+
+/**
+ * Ask the Pi probe child what Pi itself selects for each model.
+ *
+ * Pi's new-chat thinking level is its per-model setting, else the settings
+ * default, else the current level, clamped to the target model's supported
+ * levels. Only Pi knows those settings, so for each available model the probe
+ * restores the original model/level, switches to the target through the same
+ * `set_model` path the TUI uses, and reads `get_state` plus that model's
+ * `get_available_thinking_levels`. No prompt or model call is made.
+ *
+ * @returns {Promise<Map<string, { levels?: object[], thinking?: string }>>}
+ */
+async function probeModelThinkingDefaults(client, { models, modelIndex, stateModel, stateThinking, timeoutMs, logger }) {
+  const defaults = new Map();
+  const stateModelId = stateModel ? piModelId(stateModel) : undefined;
+  if (!stateModelId || !stateModel || models.length === 0) return defaults;
+  const originalProvider = typeof stateModel.provider === 'string' ? stateModel.provider : undefined;
+  const originalModelId = typeof stateModel.id === 'string' ? stateModel.id : undefined;
+  if (!originalProvider || !originalModelId) return defaults;
+  const commandTimeoutMs = Math.max(500, Math.min(Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2000, 2000));
+  const startedAt = Date.now();
+  let probes = 0;
+  for (const model of models) {
+    if (probes >= MAX_MODEL_DEFAULT_PROBES || Date.now() - startedAt > MAX_MODEL_DEFAULT_PROBE_MS) break;
+    const index = modelIndex.get(model.id);
+    if (
+      !index ||
+      typeof index.provider !== 'string' ||
+      index.provider.length === 0 ||
+      typeof index.modelId !== 'string' ||
+      index.modelId.length === 0
+    ) {
+      continue;
+    }
+    try {
+      // Restore the original selection before every target: Pi's fallback
+      // (when no global/per-model setting exists) reads the current level, so
+      // a previous target must never leak into the next model's default.
+      await client.sendCommand('set_model', { provider: originalProvider, modelId: originalModelId }, { timeoutMs: commandTimeoutMs });
+      if (stateThinking) {
+        await client.sendCommand('set_thinking_level', { level: stateThinking }, { timeoutMs: commandTimeoutMs });
+      }
+      if (model.id !== stateModelId) {
+        await client.sendCommand('set_model', { provider: index.provider, modelId: index.modelId }, { timeoutMs: commandTimeoutMs });
+      }
+      const [levelsResponse, stateResponse] = await Promise.all([
+        client.sendCommand('get_available_thinking_levels', {}, { timeoutMs: commandTimeoutMs }).catch(() => null),
+        client.sendCommand('get_state', {}, { timeoutMs: commandTimeoutMs }).catch(() => null),
+      ]);
+      const levels = Array.isArray(levelsResponse?.levels) ? buildThinkingCatalog(levelsResponse.levels) : undefined;
+      const thinking = typeof stateResponse?.thinkingLevel === 'string' && stateResponse.thinkingLevel.length > 0
+        ? stateResponse.thinkingLevel
+        : undefined;
+      defaults.set(model.id, { levels, thinking });
+      probes += 1;
+    } catch (error) {
+      logger?.debug?.('Pi model default probe skipped a model', {
+        model: model.id,
+        message: error?.message ?? String(error),
+      });
+      // Return to the original model so the remaining models are not probed
+      // from a drifted state; stop when even that reset fails.
+      try {
+        await client.sendCommand('set_model', { provider: originalProvider, modelId: originalModelId }, { timeoutMs: commandTimeoutMs });
+      } catch {
+        break;
+      }
+    }
+  }
+  return defaults;
 }
 
 /**
@@ -260,6 +363,31 @@ export async function probePiCatalog({
         ? models[0].id
         : undefined;
     const stateThinking = typeof state?.thinkingLevel === 'string' && state.thinkingLevel.length > 0 ? state.thinkingLevel : undefined;
+    // Pi itself is the authority for each model's new-chat default level and
+    // supported levels; models the probe could not switch to keep the
+    // catalog-derived lists and the clamped host default.
+    const probed = await probeModelThinkingDefaults(client, {
+      models,
+      modelIndex,
+      stateModel,
+      stateThinking,
+      timeoutMs,
+      logger,
+    });
+    for (const model of models) {
+      const result = probed.get(model.id);
+      if (!result || model.supportsThinking !== true) continue;
+      if (Array.isArray(result.levels) && result.levels.length > 0) {
+        model.thinking = result.levels.map((level) => ({ ...level }));
+      }
+      if (
+        typeof result.thinking === 'string' &&
+        result.thinking.length > 0 &&
+        modelThinkingIds(model).includes(result.thinking)
+      ) {
+        model.defaultThinking = result.thinking;
+      }
+    }
     const finalized = finalizePiCatalog({
       models,
       thinking,

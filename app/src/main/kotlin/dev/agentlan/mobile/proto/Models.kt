@@ -31,6 +31,8 @@ data class Capabilities(
     val liveFollow: Boolean = false,
     val sandboxPolicy: Boolean = false,
     val agentUpdates: Boolean = false,
+    val fileDownload: Boolean = false,
+    val questionCustomAnswers: Boolean = false,
 )
 
 @Serializable
@@ -46,6 +48,7 @@ data class HostEndpoints(
     val logout: String = Protocol.LOGOUT_PATH,
     val upload: String = Protocol.UPLOAD_PATH,
     val ws: String = Protocol.WS_PATH,
+    val download: String = Protocol.DOWNLOAD_PATH,
 )
 
 @Serializable
@@ -341,6 +344,10 @@ data class InteractionQuestion(
     val options: List<InteractionOption>? = null,
     val required: Boolean = true,
     val allowEmpty: Boolean? = null,
+    /** Choice only: typed "Other" answer row is allowed (host questionCustomAnswers). */
+    val allowCustom: Boolean? = null,
+    /** Choice only: multiple option ids may be selected. */
+    val multiSelect: Boolean? = null,
     val defaultValue: String? = null,
 )
 
@@ -348,12 +355,20 @@ data class InteractionQuestion(
 data class QuestionAnswer(
     val questionId: String,
     val optionId: String? = null,
+    /** Typed/Other answer for an allowCustom choice; trimmed before sending. */
+    val custom: String? = null,
+    /** Selected option ids for a multiSelect choice (empty list = skip when allowEmpty). */
+    val selected: List<String>? = null,
     val text: String? = null,
 )
 
 @Serializable
 data class InteractionAnswer(
     val optionId: String? = null,
+    /** Typed/Other answer for a top-level allowCustom choice; trimmed before sending. */
+    val custom: String? = null,
+    /** Selected option ids for a top-level multiSelect choice (empty list = skip when allowEmpty). */
+    val selected: List<String>? = null,
     val text: String? = null,
     val answers: List<QuestionAnswer>? = null,
 )
@@ -377,6 +392,10 @@ data class Interaction(
     val questions: List<InteractionQuestion>? = null,
     val defaultValue: String? = null,
     val allowEmpty: Boolean? = null,
+    /** Choice only: typed "Other" answer row is allowed (host questionCustomAnswers). */
+    val allowCustom: Boolean? = null,
+    /** Choice only: multiple option ids may be selected. */
+    val multiSelect: Boolean? = null,
     val createdAt: Long = 0L,
     val expiresAt: Long? = null,
     val status: String = "pending",

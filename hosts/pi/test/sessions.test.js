@@ -288,3 +288,39 @@ test('new chats use default model/thinking, can be renamed before prompting, and
     await t.cleanup();
   }
 });
+
+test('new chat creation is local, fast, and keeps the connection usable after an error', async () => {
+  const t = await startTestPiHost();
+  try {
+    const { cookie } = await t.login();
+    const ws = await t.connect(cookie);
+    await ws.waitFor((message) => message.type === 'hello');
+    const spawnsBefore = (await t.readStubLog()).filter((record) => record.event === 'spawn').length;
+
+    const started = Date.now();
+    const created = await ws.request('sessions.create', {
+      workspaceId: t.env.workspace,
+      title: 'Fast new chat',
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(created.session.title, 'Fast new chat');
+    assert.ok(elapsed < 500, `Pi new chat took ${elapsed}ms`);
+    assert.equal(
+      (await t.readStubLog()).filter((record) => record.event === 'spawn').length,
+      spawnsBefore,
+      'creating a chat must not start a Pi child or load a model',
+    );
+
+    await assert.rejects(
+      ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'nope/none' }),
+      (error) => error.code === 'bad-request',
+    );
+    assert.equal(ws.ws.readyState, 1, 'a rejected create keeps the same WebSocket open');
+    const after = await ws.request('sessions.create', { workspaceId: t.env.workspace });
+    assert.equal(after.session.model, 'stub/stub-model');
+    assert.equal(ws.ws.readyState, 1);
+    await ws.close();
+  } finally {
+    await t.cleanup();
+  }
+});

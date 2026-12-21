@@ -65,6 +65,9 @@ data class ConnectUiState(
     val nearby: NearbyPermissionView = NearbyPermissionView(),
     val rationaleVisible: Boolean = false,
     val requestInFlight: Boolean = false,
+    val localNetwork: LocalNetworkPermissionView = LocalNetworkPermissionView(),
+    val localRationaleVisible: Boolean = false,
+    val localRequestInFlight: Boolean = false,
 )
 
 /** Callbacks for the Connect screen. */
@@ -86,14 +89,23 @@ data class ConnectActions(
     val onDeniedAllow: () -> Unit = {},
     /** "Open settings" of the permanently-denied banner. */
     val onOpenNearbySettings: () -> Unit = {},
+    /** Filled Allow of the Android 17+ local-network rationale. */
+    val onLocalRationaleAllow: () -> Unit = {},
+    /** Not now, Back or outside dismissal of the local-network rationale. */
+    val onLocalRationaleDismiss: () -> Unit = {},
+    /** "Allow local network" of the denied/dismissed inline banner. */
+    val onLocalDeniedAllow: () -> Unit = {},
+    /** "Open settings" of the permanently-denied local-network banner. */
+    val onOpenLocalNetworkSettings: () -> Unit = {},
 )
 
 /**
- * Pure Connect screen: saved connections, Wi-Fi discovery, nearby-devices
- * permission rationale and inline banners, manual entry and QR pairing. All
- * state is passed in and every interaction is a callback, so the first-run,
- * denied, permanently-denied and discovery states are covered by Compose UI
- * tests without Android permission APIs.
+ * Pure Connect screen: saved connections, Wi-Fi discovery, Android 17+
+ * local-network permission and nearby-devices permission rationales/inline
+ * banners, manual entry and QR pairing. All state is passed in and every
+ * interaction is a callback, so the first-run, denied, permanently-denied and
+ * discovery states are covered by Compose UI tests without Android permission
+ * APIs.
  */
 @Composable
 fun ConnectContent(
@@ -161,6 +173,21 @@ fun ConnectContent(
                     }
                 }
             }
+        }
+
+        // Android 17+ local-network access applies to every connection path
+        // (saved hosts, manual entry, QR pairing and discovery). Keep the inline
+        // guidance visible whenever it is off, unless its rationale dialog is open.
+        val showLocalDeniedBanner = !state.localRationaleVisible &&
+            (state.localNetwork.showDeniedBanner || state.localNetwork.showPermanentlyDeniedBanner)
+        if (showLocalDeniedBanner) {
+            Spacer(Modifier.height(16.dp))
+            LocalNetworkDeniedBanner(
+                permanentlyDenied = state.localNetwork.showPermanentlyDeniedBanner,
+                enabled = !state.busy && !state.localRequestInFlight,
+                onAllow = actions.onLocalDeniedAllow,
+                onOpenSettings = actions.onOpenLocalNetworkSettings,
+            )
         }
 
         if (state.connections.connections.isNotEmpty()) {
@@ -267,7 +294,8 @@ fun ConnectContent(
             Text("Enter address and PIN")
         }
         Spacer(Modifier.height(4.dp))
-        val discoveryEnabled = !state.busy && !state.discovering && !state.requestInFlight && !state.rationaleVisible
+        val discoveryEnabled = !state.busy && !state.discovering && !state.requestInFlight &&
+            !state.rationaleVisible && !state.localRequestInFlight && !state.localRationaleVisible
         TextButton(
             onClick = actions.onSearch,
             enabled = discoveryEnabled,
@@ -375,6 +403,14 @@ fun ConnectContent(
         )
     }
 
+    if (state.localRationaleVisible) {
+        LocalNetworkRationaleDialog(
+            enabled = !state.localRequestInFlight && !state.busy,
+            onAllow = actions.onLocalRationaleAllow,
+            onDismiss = actions.onLocalRationaleDismiss,
+        )
+    }
+
     if (state.rationaleVisible) {
         NearbyRationaleDialog(
             enabled = !state.requestInFlight && !state.busy,
@@ -471,6 +507,83 @@ fun NearbyDeniedBanner(
                     Text(
                         if (permanentlyDenied) NearbyPermissionRules.PERMANENTLY_DENIED_ACTION
                         else NearbyPermissionRules.DENIED_ACTION,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * First-run / re-shown Android 17+ local-network rationale. Allow is a filled
+ * button, Not now is a text button; Back and outside dismissal count as Not now.
+ */
+@Composable
+fun LocalNetworkRationaleDialog(
+    enabled: Boolean = true,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("local-network-rationale"),
+        title = { Text(LocalNetworkPermissionRules.RATIONALE_TITLE) },
+        text = { Text(LocalNetworkPermissionRules.RATIONALE_BODY) },
+        confirmButton = {
+            Button(
+                onClick = onAllow,
+                enabled = enabled,
+                modifier = Modifier.testTag("local-network-allow"),
+            ) { Text(LocalNetworkPermissionRules.RATIONALE_ALLOW) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("local-network-not-now"),
+            ) { Text(LocalNetworkPermissionRules.RATIONALE_NOT_NOW) }
+        },
+    )
+}
+
+/**
+ * Inline Android 17+ local-network banner: surfaceVariant with Subtle text and
+ * an Accent text action (not an error card), shown whenever the required
+ * permission is off so manual, QR, saved-host and discovery paths all carry
+ * clear recovery guidance.
+ */
+@Composable
+fun LocalNetworkDeniedBanner(
+    permanentlyDenied: Boolean,
+    enabled: Boolean = true,
+    onAllow: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("local-network-denied-banner"),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                if (permanentlyDenied) LocalNetworkPermissionRules.PERMANENTLY_DENIED_BANNER
+                else LocalNetworkPermissionRules.DENIED_BANNER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = if (permanentlyDenied) onOpenSettings else onAllow,
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(disabledContentColor = extra.disabledText),
+                    modifier = Modifier.testTag(
+                        if (permanentlyDenied) "local-network-open-settings" else "local-network-allow",
+                    ),
+                ) {
+                    Text(
+                        if (permanentlyDenied) LocalNetworkPermissionRules.PERMANENTLY_DENIED_ACTION
+                        else LocalNetworkPermissionRules.DENIED_ACTION,
                     )
                 }
             }

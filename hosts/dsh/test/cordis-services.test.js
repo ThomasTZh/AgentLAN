@@ -286,6 +286,67 @@ test('session search, creation, history, prompts, stop and model commands map DS
   await assert.rejects(() => services.renameSession('missing', 'x'), (error) => error instanceof HostError && error.code === 'not-found');
 });
 
+test('session-local model selection avoids the saved default and profile rewrite', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  fixture.enableSessionLocalSelection();
+  const services = createCordisServices(fixture.ctx, {
+    uploadsDir: path.join(fixture.home, 'uploads'),
+    logger: { warn() {} },
+  });
+
+  const selected = await services.selectModel({
+    sessionId: 'dsh_s1',
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(selected.selected, {
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    reasoningEffort: 'high',
+  });
+  assert.equal(fixture.calls.selectModel.length, 0, 'controller.selectModel must not rewrite the global default');
+  assert.equal(fixture.calls.agentDefaultSaves, 0, 'the saved agentDefaultModel must not be written');
+  assert.deepEqual(fixture.calls.sessionLocalSelections.at(-1), {
+    sessionId: 'dsh_s1',
+    selection: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' },
+  });
+  const listed = await services.listSessions();
+  const row = listed.find((entry) => entry.sessionId === 'dsh_s1');
+  assert.equal(row.selectedModel.model, 'deepseek-pro');
+  assert.equal(row.selectedModel.reasoningEffort, 'high');
+
+  // The LLM registry still validates the pair before installing it.
+  await assert.rejects(
+    () => services.selectModel({
+      sessionId: 'dsh_s1',
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      reasoningEffort: 'ultra',
+    }),
+    (error) => error instanceof HostError && error.code === 'bad-request',
+  );
+  await assert.rejects(
+    () => services.selectModel({ sessionId: 'missing', provider: 'deepseek-official', model: 'deepseek-flash' }),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+  assert.equal(fixture.calls.agentDefaultSaves, 0);
+
+  // Creating a chat with an explicit selection uses the same session-local path.
+  const workspace = await services.resolveWorkspace(fixture.projectA);
+  const created = await services.createSession({
+    workspaceId: workspace.workspaceId,
+    selection: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' },
+  });
+  assert.deepEqual(fixture.calls.sessionLocalSelections.at(-1), {
+    sessionId: created.sessionId,
+    selection: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' },
+  });
+  assert.equal(fixture.calls.selectModel.length, 0);
+  assert.equal(fixture.calls.agentDefaultSaves, 0);
+});
+
 test('workspace services: list, resolve/create, browse and archive/pin errors', async (t) => {
   const fixture = await createFakeDshCordis();
   t.after(() => fixture.cleanup());

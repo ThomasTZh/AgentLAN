@@ -371,3 +371,153 @@ test('Pi per-model thinkingLevelMap differences flow into hello and session vali
     await t.cleanup();
   }
 });
+
+test('Pi new-chat defaults follow Pi per-model settings and clamp rules', async () => {
+  const models = [
+    {
+      id: 'stub-a',
+      name: 'Stub A',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: 'none', minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+    },
+    {
+      id: 'stub-b',
+      name: 'Stub B',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: 'none', minimal: null, low: 'low', medium: 'medium', high: null, xhigh: 'xhigh', max: null },
+    },
+    {
+      id: 'stub-c',
+      name: 'Stub C',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: 'none', minimal: null, low: null, medium: null, high: 'high', xhigh: null, max: 'max' },
+    },
+    {
+      id: 'stub-d',
+      name: 'Stub D',
+      provider: 'stub',
+      reasoning: true,
+      input: ['text'],
+      thinkingLevelMap: { off: 'none', minimal: null, low: 'low', medium: 'medium', high: null, xhigh: 'xhigh', max: null },
+    },
+    { id: 'stub-e', name: 'Stub E', provider: 'stub', reasoning: true, input: ['text'] },
+    { id: 'stub-plain', name: 'Stub Plain', provider: 'stub', reasoning: false, input: ['text'] },
+  ];
+  const t = await startTestPiHost({
+    stubEnv: {
+      STUB_PI_MODELS: JSON.stringify(models),
+      STUB_PI_THINKING: JSON.stringify(['off', 'low', 'high', 'max']),
+      STUB_PI_STATE_MODEL: JSON.stringify(models[0]),
+      // Pi's saved default is medium, which the default model cannot use: its
+      // own new-chat level clamps to high. Per-model settings win for stub-d.
+      STUB_PI_DEFAULT_THINKING: 'medium',
+      STUB_PI_MODEL_THINKING: JSON.stringify({ 'stub/stub-d': 'low' }),
+      STUB_PI_LOAD_MS: '5',
+      STUB_PI_STEP_MS: '1',
+    },
+  });
+  try {
+    const { cookie } = await t.login();
+    const ws = await t.connect(cookie);
+    const hello = await ws.waitFor((message) => message.type === 'hello');
+    assert.equal(hello.defaultModel, 'stub/stub-a');
+    assert.equal(hello.defaultThinking, 'high');
+    const byId = new Map(hello.models.map((model) => [model.id, model]));
+    assert.deepEqual(byId.get('stub/stub-a').thinking.map((level) => level.id), ['off', 'low', 'high', 'max']);
+    assert.equal(byId.get('stub/stub-a').defaultThinking, 'high');
+    // stub-b supports Pi's saved medium directly; the probe reads Pi's own
+    // choice instead of clamping the default model's resolved high to xhigh.
+    assert.deepEqual(byId.get('stub/stub-b').thinking.map((level) => level.id), ['off', 'low', 'medium', 'xhigh']);
+    assert.equal(byId.get('stub/stub-b').defaultThinking, 'medium');
+    // stub-c cannot use medium, so Pi clamps it to the nearest supported level.
+    assert.deepEqual(byId.get('stub/stub-c').thinking.map((level) => level.id), ['off', 'high', 'max']);
+    assert.equal(byId.get('stub/stub-c').defaultThinking, 'high');
+    // stub-d's per-model setting overrides the global saved default.
+    assert.equal(byId.get('stub/stub-d').defaultThinking, 'low');
+    // A model without its own map uses the catalog-wide list and the clamped default.
+    assert.deepEqual(byId.get('stub/stub-e').thinking.map((level) => level.id), ['off', 'low', 'high', 'max']);
+    assert.equal(byId.get('stub/stub-e').defaultThinking, 'high');
+    assert.deepEqual(byId.get('stub/stub-plain').thinking, []);
+    assert.equal(byId.get('stub/stub-plain').defaultThinking, undefined);
+
+    const created = [];
+    for (const [model, expected] of [
+      ['stub/stub-a', 'high'],
+      ['stub/stub-b', 'medium'],
+      ['stub/stub-c', 'high'],
+      ['stub/stub-d', 'low'],
+      ['stub/stub-e', 'high'],
+      ['stub/stub-plain', undefined],
+    ]) {
+      const result = await ws.request('sessions.create', { workspaceId: t.env.workspace, model });
+      assert.equal(result.session.model, model);
+      assert.equal(result.session.thinking, expected, `${model} new-chat default`);
+      created.push(result.session);
+    }
+
+    // Changing one chat's level never changes what the next new chat uses.
+    await ws.request('session.setThinking', { sessionId: created[0].id, thinking: 'low' });
+    const again = await ws.request('sessions.create', { workspaceId: t.env.workspace });
+    assert.equal(again.session.model, 'stub/stub-a');
+    assert.equal(again.session.thinking, 'high');
+    await ws.close();
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('explicit Pi option catalogs clamp the host default to each model levels', async () => {
+  const t = await startTestPiHost({
+    piOptions: {
+      catalogProbe: false,
+      models: [
+        { id: 'prov/limited', label: 'Limited', provider: 'prov', supportsThinking: true, thinking: ['off', 'low'] },
+        {
+          id: 'prov/custom',
+          label: 'Custom',
+          provider: 'prov',
+          supportsThinking: true,
+          thinking: [
+            { id: 'turbo', label: 'Turbo' },
+            { id: 'zen', label: 'Zen' },
+          ],
+        },
+        { id: 'prov/plain', label: 'Plain', provider: 'prov', supportsThinking: false, thinking: [] },
+      ],
+      thinking: ['low', 'medium', 'high'],
+      defaultModel: 'prov/limited',
+      defaultThinking: 'high',
+    },
+  });
+  try {
+    const { cookie } = await t.login();
+    const ws = await t.connect(cookie);
+    const hello = await ws.waitFor((message) => message.type === 'hello');
+    const byId = new Map(hello.models.map((model) => [model.id, model]));
+    // The host default high clamps to low on limited (nearest supported below)
+    // instead of dropping the default and using the first level off.
+    assert.equal(byId.get('prov/limited').defaultThinking, 'low');
+    assert.deepEqual(byId.get('prov/limited').thinking.map((level) => level.id), ['off', 'low']);
+    // Non-Pi custom level ids have no ordering to clamp along; the first level is used.
+    assert.equal(byId.get('prov/custom').defaultThinking, 'turbo');
+    assert.equal(byId.get('prov/plain').defaultThinking, undefined);
+    assert.equal(hello.defaultThinking, 'low');
+
+    const defaultChat = await ws.request('sessions.create', { workspaceId: t.env.workspace });
+    assert.equal(defaultChat.session.model, 'prov/limited');
+    assert.equal(defaultChat.session.thinking, 'low');
+    const custom = await ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'prov/custom' });
+    assert.equal(custom.session.thinking, 'turbo');
+    const plain = await ws.request('sessions.create', { workspaceId: t.env.workspace, model: 'prov/plain' });
+    assert.equal(plain.session.thinking, undefined);
+    await ws.close();
+  } finally {
+    await t.cleanup();
+  }
+});

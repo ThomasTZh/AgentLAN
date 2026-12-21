@@ -1,0 +1,161 @@
+[
+  {
+    "id": "update_3512",
+    "role": "system",
+    "kind": "notice",
+    "text": "AgentTeams message from member host:\n\n[Source task t4, attempt_id att-4, status=completed]\nt4 completed (attempt 1).\n\nSanitized real Agent Teams member report for the main-session transcript.",
+    "createdAt": 1797803696844,
+    "updatedAt": 1797803696844,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "agentUpdate": {
+      "family": "agentTeam",
+      "type": "memberMessage",
+      "title": "Agent Teams message",
+      "label": "host",
+      "summary": "t4 completed (attempt 1).",
+      "status": "completed",
+      "statusLabel": "Completed",
+      "actor": {
+        "name": "host",
+        "sessionId": "38a7d9f8-47f1-4608-b71b-fd2a5bf1809d"
+      },
+      "team": {
+        "id": "sample-team"
+      },
+      "task": {
+        "id": "t4",
+        "attemptId": "att-4",
+        "status": "completed"
+      },
+      "turn": 147,
+      "groupId": "team:sample-team",
+      "order": 3512,
+      "startedAt": 1797803656800
+    }
+  },
+  {
+    "id": "think_147_1",
+    "role": "assistant",
+    "kind": "thinking",
+    "text": "A member report arrived; schedule the next follow-up task.",
+    "createdAt": 1797803705711,
+    "updatedAt": 1797803718978,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "model": "deepseek-flash"
+  },
+  {
+    "id": "tool_call_00_vALnW0KpITAn1zi7oBUs4768",
+    "role": "assistant",
+    "kind": "tool",
+    "text": "Task created as t13 (status pending, assigned to host).",
+    "createdAt": 1797803718980,
+    "updatedAt": 1797803719040,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "tool": {
+      "callId": "call_00_vALnW0KpITAn1zi7oBUs4768",
+      "name": "agent_teams_create_task",
+      "input": {
+        "subject": "Reduce banner to address and PIN only",
+        "assignee": "host"
+      },
+      "output": "Task created as t13 (status pending, assigned to host).",
+      "status": "completed"
+    }
+  },
+  {
+    "id": "update_3520",
+    "role": "system",
+    "kind": "notice",
+    "text": "Background subagent 38a7d9f8-47f1-4608-b71b-fd2a5bf1809d finished and will do no further work unless you send it more.\nIts closing message:\nSanitized member closing report.",
+    "createdAt": 1797803719047,
+    "updatedAt": 1797803719047,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "agentUpdate": {
+      "family": "subagent",
+      "type": "subagentSettled",
+      "title": "Subtask status updated",
+      "label": "host",
+      "summary": "Background subagent host finished and will do no further work unless you send it more.",
+      "status": "completed",
+      "statusLabel": "Completed",
+      "actor": {
+        "name": "host",
+        "sessionId": "38a7d9f8-47f1-4608-b71b-fd2a5bf1809d"
+      },
+      "team": {
+        "id": "sample-team"
+      },
+      "turn": 147,
+      "groupId": "team:sample-team",
+      "order": 3520,
+      "startedAt": 1797803656800
+    }
+  },
+  {
+    "id": "think_147_2",
+    "role": "assistant",
+    "kind": "thinking",
+    "text": "Update the QA task dependency after creating t13.",
+    "createdAt": 1797803728028,
+    "updatedAt": 1797803729021,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "model": "deepseek-flash"
+  },
+  {
+    "id": "tool_call_00_GUSzpt2cMLmhLaqtzEJV9293",
+    "role": "assistant",
+    "kind": "tool",
+    "text": "Pending task graph updated atomically (4 members, 13 tasks, 16 dependencies).",
+    "createdAt": 1797803729022,
+    "updatedAt": 1797803729090,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "tool": {
+      "callId": "call_00_GUSzpt2cMLmhLaqtzEJV9293",
+      "name": "agent_teams_edit_plan",
+      "input": {
+        "operations": [
+          {
+            "action": "update_task",
+            "task_id": "t11",
+            "dependencies": [
+              "t1",
+              "t10",
+              "t12",
+              "t13"
+            ]
+          }
+        ]
+      },
+      "output": "Pending task graph updated atomically (4 members, 13 tasks, 16 dependencies).",
+      "status": "completed"
+    }
+  },
+  {
+    "id": "think_147_3",
+    "role": "assistant",
+    "kind": "thinking",
+    "text": "Reply to the report and note the follow-up task.",
+    "createdAt": 1797803742417,
+    "updatedAt": 1797803744487,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "model": "deepseek-flash"
+  },
+  {
+    "id": "asst_147_3",
+    "role": "assistant",
+    "kind": "message",
+    "text": "t4 accepted. The follow-up task t13 is queued; QA now waits for it too.",
+    "createdAt": 1797803743417,
+    "updatedAt": 1797803744487,
+    "status": "complete",
+    "runId": "run_turn_147",
+    "model": "deepseek-flash"
+  }
+]

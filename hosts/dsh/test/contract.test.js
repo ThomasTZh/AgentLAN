@@ -165,6 +165,10 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'deliveryTicks',
     'sandboxPolicy',
     'agentUpdates',
+    'fileDownload',
+    'questionCustomAnswers',
+    'allowCustom',
+    'multiSelect',
     'agentUpdate',
     'agent_teams_create',
     'subagent-settled',
@@ -194,6 +198,8 @@ test('README documents the DSH helper install, configuration, pairing and limita
     '| `deliveryTicks` | `true` |',
     "| `sandboxPolicy` | `true` when DSH's `sandboxPolicy` service is mounted |",
     '| `agentUpdates` | `true` |',
+    '| `fileDownload` | `true` |',
+    '| `questionCustomAnswers` | `true` |',
   ]) {
     assert.ok(readme.includes(row), `README must document capability row ${row}`);
   }
@@ -237,6 +243,8 @@ test('DSH capability defaults cover every shared capability key', () => {
   assert.equal(DSH_DEFAULT_CAPABILITIES.deliveryTicks, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.sandboxPolicy, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.agentUpdates, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.fileDownload, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.questionCustomAnswers, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.rename, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.pin, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.archive, true);

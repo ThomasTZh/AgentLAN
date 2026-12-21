@@ -65,6 +65,8 @@ import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.ui.chat.SelectionPickerContent
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionRules
+import dev.agentlan.mobile.ui.connect.LocalNetworkSettingsAction
 import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
 import dev.agentlan.mobile.ui.connect.NearbySettingsAction
 import dev.agentlan.mobile.ui.connect.displayEndpoint
@@ -247,6 +249,47 @@ fun SettingsContent(
                 modifier = Modifier.testTag("open-notification-settings"),
             ) {
                 Text(if (state.notificationsAllowed) "Notification settings" else "Open notification settings")
+            }
+
+            SectionHeader("Local network")
+            Text(
+                LocalNetworkPermissionRules.statusText(state.localNetworkPermissionStatus),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.testTag("local-network-status"),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                LocalNetworkPermissionRules.SETTINGS_DESCRIPTION,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when (LocalNetworkPermissionRules.settingsAction(state.localNetworkPermissionStatus)) {
+                LocalNetworkSettingsAction.ALLOW -> {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { actions.onAllowLocalNetwork() },
+                        colors = ButtonDefaults.buttonColors(
+                            disabledContainerColor = extra.disabledContainer,
+                            disabledContentColor = extra.disabledText,
+                        ),
+                        modifier = Modifier.testTag("local-network-allow"),
+                    ) { Text(LocalNetworkPermissionRules.DENIED_ACTION) }
+                }
+
+                LocalNetworkSettingsAction.OPEN_SETTINGS -> {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { actions.onOpenLocalNetworkSettings() },
+                        colors = ButtonDefaults.buttonColors(
+                            disabledContainerColor = extra.disabledContainer,
+                            disabledContentColor = extra.disabledText,
+                        ),
+                        modifier = Modifier.testTag("local-network-open-settings"),
+                    ) { Text(LocalNetworkPermissionRules.PERMANENTLY_DENIED_ACTION) }
+                }
+
+                LocalNetworkSettingsAction.NONE -> Unit
             }
 
             SectionHeader("Nearby devices")

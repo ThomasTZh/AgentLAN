@@ -3,6 +3,10 @@ package dev.agentlan.mobile.session
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.AgentLanSocket
+import dev.agentlan.mobile.net.DownloadFileInfo
+import dev.agentlan.mobile.net.DownloadSink
+import dev.agentlan.mobile.net.DownloadSinkFactory
+import dev.agentlan.mobile.net.DownloadedFile
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.net.ReconnectBackoff
 import dev.agentlan.mobile.proto.CatalogEvent
@@ -25,6 +29,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -412,6 +418,150 @@ class HostConnectionTest {
     }
 
     @Test
+    fun downloadStreamsHostFileWithCookieEncodedQueryAndUnicodeName() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        host.downloadBody = ByteArray(70_000) { (it % 199).toByte() }
+        host.downloadContentDisposition =
+            "attachment; filename=\"resume final.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20final.pdf"
+        val factory = RecordingSinkFactory()
+        val progress = mutableListOf<Long>()
+
+        val result = connection.download(
+            hostPath = "/home/user/My Report — final.pdf",
+            suggestedName = "report.pdf",
+            sinkFactory = factory,
+            onProgress = { read, total ->
+                progress.add(read)
+                assertEquals(host.downloadBody.size.toLong(), total)
+            },
+        )
+
+        assertTrue(result.toString(), result is HostResult.Ok)
+        val saved = (result as HostResult.Ok).value
+        assertEquals("résumé final.pdf", saved.displayName)
+        assertEquals(host.downloadBody.size.toLong(), saved.sizeBytes)
+        assertEquals("Downloads", saved.location)
+        assertEquals(1, host.downloadCount.get())
+        assertEquals("/home/user/My Report — final.pdf", host.downloadPaths.single())
+        assertTrue(host.downloadCookies.single().orEmpty().startsWith("agentlan_session=tok-"))
+        val sink = factory.sinks.single()
+        assertTrue(sink.committed)
+        assertFalse(sink.aborted)
+        assertEquals(host.downloadBody.toList(), sink.bytes.toByteArray().toList())
+        assertTrue(progress.isNotEmpty())
+        assertEquals(host.downloadBody.size.toLong(), progress.last())
+        connection.stop()
+    }
+
+    @Test
+    fun downloadReloginsOnceAndRetriesAfter401() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        host.invalidateTokens()
+        val factory = RecordingSinkFactory()
+        val result = connection.download(
+            hostPath = "/home/user/report.txt",
+            suggestedName = "report.txt",
+            sinkFactory = factory,
+        )
+        assertTrue(result.toString(), result is HostResult.Ok)
+        assertEquals(2, host.downloadCount.get())
+        assertEquals(2, host.loginCount.get())
+        assertEquals("only the successful response opens a sink", 1, factory.opened.size)
+        assertTrue(factory.opened.single().filename.isNotBlank())
+        assertTrue(factory.sinks.single().committed)
+        connection.stop()
+    }
+
+    @Test
+    fun downloadCapabilityOffReturnsNotSupportedWithoutAnyRequest() = runBlocking {
+        host.fileDownloadEnabled = false
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        val factory = RecordingSinkFactory()
+        val result = connection.download(
+            hostPath = "/home/user/report.txt",
+            suggestedName = "report.txt",
+            sinkFactory = factory,
+        )
+        assertTrue(result is HostResult.Err)
+        val error = result as HostResult.Err
+        assertEquals("not-supported", error.code)
+        assertEquals("This host does not support file downloads.", error.message)
+        assertEquals(0, host.downloadCount.get())
+        assertTrue(factory.opened.isEmpty())
+        connection.stop()
+    }
+
+    @Test
+    fun downloadHostErrorSurfacesTheHostMessageAndOpensNoSink() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        host.downloadResponseCode = 404
+        host.downloadErrorBody = """{"type":"error","code":"not-found","message":"File not found."}"""
+        val factory = RecordingSinkFactory()
+        val result = connection.download(
+            hostPath = "/home/user/missing.txt",
+            suggestedName = "missing.txt",
+            sinkFactory = factory,
+        )
+        assertTrue(result is HostResult.Err)
+        val error = result as HostResult.Err
+        assertEquals("not-found", error.code)
+        assertEquals("File not found.", error.message)
+        assertEquals(1, host.downloadCount.get())
+        assertTrue(factory.opened.isEmpty())
+        connection.stop()
+    }
+
+    @Test
+    fun downloadSinkFailureIsReportedAsLocalSaveError() = runBlocking {
+        val connection = newConnection()
+        val phases = track(connection)
+        connection.start()
+        awaitPhase(phases) { it is ConnectionPhase.Online }
+        val factory = RecordingSinkFactory(failOpen = true)
+        val result = connection.download(
+            hostPath = "/home/user/report.txt",
+            suggestedName = "report.txt",
+            sinkFactory = factory,
+        )
+        assertTrue(result is HostResult.Err)
+        val error = result as HostResult.Err
+        assertEquals("local", error.code)
+        assertEquals("The file could not be saved to Downloads.", error.message)
+        assertEquals(1, host.downloadCount.get())
+        assertTrue(factory.sinks.isEmpty())
+        connection.stop()
+    }
+
+    @Test
+    fun downloadWithoutConnectionReportsOfflineWithoutAnyRequest() = runBlocking {
+        val connection = newConnection()
+        val factory = RecordingSinkFactory()
+        val result = connection.download(
+            hostPath = "/home/user/report.txt",
+            suggestedName = "report.txt",
+            sinkFactory = factory,
+        )
+        assertTrue(result is HostResult.Err)
+        val error = result as HostResult.Err
+        assertEquals("offline", error.code)
+        assertTrue(error.message.contains("Not connected"))
+        assertTrue(factory.opened.isEmpty())
+        assertEquals(0, host.downloadCount.get())
+    }
+
+    @Test
     fun failedUploadSurfacesTheHostError() = runBlocking {
         val connection = newConnection()
         val phases = track(connection)
@@ -452,5 +602,35 @@ class HostConnectionTest {
         delay(150)
         assertEquals("an online connection is left untouched", attemptsWhileOnline, host.infoCount.get())
         connection.stop()
+    }
+}
+
+private class RecordingSinkFactory(private val failOpen: Boolean = false) : DownloadSinkFactory {
+    val opened = CopyOnWriteArrayList<DownloadFileInfo>()
+    val sinks = CopyOnWriteArrayList<RecordingSink>()
+
+    override fun open(info: DownloadFileInfo): DownloadSink {
+        opened.add(info)
+        if (failOpen) throw IOException("no space")
+        return RecordingSink(info.filename).also { sinks.add(it) }
+    }
+}
+
+private class RecordingSink(private val name: String) : DownloadSink {
+    val bytes = ByteArrayOutputStream()
+    var aborted = false
+    var committed = false
+
+    override fun write(buffer: ByteArray, offset: Int, count: Int) {
+        bytes.write(buffer, offset, count)
+    }
+
+    override fun commit(sizeBytes: Long): DownloadedFile {
+        committed = true
+        return DownloadedFile(displayName = name, sizeBytes = sizeBytes, location = "Downloads")
+    }
+
+    override fun abort() {
+        aborted = true
     }
 }

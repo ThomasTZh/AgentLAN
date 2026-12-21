@@ -818,3 +818,56 @@ and light `outline` is a non-text boundary. The v1.1/v1.2/v1.3/v1.4 palette
 applies to the Android app; host pairing/desktop pages keep their existing
 colours. The system keyboard, status bar and notification shade or heads-up
 banner visible in some screenshots are Android UI, not AgentLAN colours.
+
+## 10. v1.5 colour and control changes (current mappings)
+
+v1.5 changes the user bubble and the delivery ticks and adds the
+user-navigation arrows and the Work details separator. It reuses existing
+roles elsewhere (Subtle for action-row times, `outlineVariant` for the
+separator, Error for a failed send, `disabledText` for a disabled arrow); no
+new Material 3 role is defined and the rest of the v1.1 palette, surfaces and
+typography remain as recorded above. Mappings and contrasts are below; the
+measured public values are in [verification/README.md](verification/README.md).
+
+| Element | Light | Dark | Role | Why |
+| --- | --- | --- | --- | --- |
+| User message bubble (v1.5) | `#DCF2E0` | `#1E3A2B` | new `AgentLanExtraColors.userBubble` (replaces the neutral `primaryContainer` `#E8EAED` / `#2A2B2E` for the bubble only) | Restful green chosen by the user; geometry and body colours are unchanged. `primaryContainer` keeps its old values for unrelated components. |
+| User message body text | `#202124` | `#E8EAED` | Body (`onPrimaryContainer` role kept) | Unchanged; 13.66:1 light / 10.28:1 dark on the green bubble (AAA). |
+| Sent / Read tick, on | `#1967D2` | `#8AB4F8` | Accent (`primary`) | Deeper in light mode, brighter in dark mode; 4.56:1 light / 5.88:1 dark on the green bubble. |
+| Sent / Read tick, off | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Both glyphs stay visible when off; 8.88:1 light / 6.85:1 dark on the bubble. |
+| Failed-send exclamation | `#C5221F` | `#F28B82` | Error | Replaces both ticks on a failed send; 4.92:1 light / 5.19:1 dark on the bubble. Success is no longer used for ticks. |
+| User-navigation arrow, enabled | `#000000` | `#FFFFFF` | new `AgentLanExtraColors.userNavGlyph` (via `agentLanUserNavColors()`) | Bare black (light) / white (dark) chevron overlaid on the content with no surface, background, border, elevation or ripple; pure neutral so it reads over any chat content. |
+| User-navigation arrow, disabled | `#5F6368` | `#9AA0A6` | `disabledText` | Dimmed when there is no target; the 48dp touch target stays. |
+| Work details separator (v1.5) | `#DADCE0` | `#3C4043` | `outlineVariant` | 1dp neutral-gray line at the top of the assistant answer that immediately follows a Work details group; 6dp entry gap above and 8dp spacer below. |
+| Action-row message time (v1.5) | `#3C4043` | `#BDC1C6` | Subtle (`onSurfaceVariant`) | Real message time in `labelSmall`; user row right-aligned with the time immediately left of Copy/Edit, assistant row left-aligned with the time immediately right of Copy/Retry. |
+
+Control geometry added or changed in v1.5:
+
+| Control | Geometry | Notes |
+| --- | --- | --- |
+| User bubble | max width 17/20 (85%) of the transcript item width; 14dp horizontal / 10dp vertical padding; 18dp radius; 12dp transcript side margins | Long/wrapped text uses the full 17/20; a short single-line bubble is text + 6dp gap + ticks; no fixed 340dp cap and no reserved tick column. |
+| Tick pair | two 11dp check glyphs in a 19dp x 11dp box, Read offset 8dp from Sent (3dp overlap) | Always visible bottom-right inside the bubble; the failed exclamation is 12dp. |
+| User-navigation buttons | 48dp x 48dp bare Box at the right edge (8dp margin), vertically centred as a pair with an 8dp gap; 36dp x 7.5dp glyph, 2dp round stroke; no background | Custom Canvas chevron, `indication=null`; content description and disabled state merged on the clickable node. |
+| Composer actions | 48dp targets, Add/Send/Stop centred on the composer box and input | `Alignment.CenterVertically`; no extra bottom padding. |
+| Work details separator | 1dp `outlineVariant` divider | Only before an assistant answer immediately after a Work details group. |
+
+Contrast for the new mappings (WCAG 2.x, as in
+[v1.1-interaction-spec.md](v1.1-interaction-spec.md) section 2): Body on the
+light green 13.66:1 / dark green 10.28:1; tick on 4.56:1 / 5.88:1; tick off
+8.88:1 / 6.85:1; failed 4.92:1 / 5.19:1; tick on/off/failed all reach at least
+4.5:1 on both greens. The enabled navigation arrows are pure black/white on
+the page (21:1 light / 21:1 dark at the extrema) and the disabled arrows are
+the documented `disabledText` tokens; Subtle times are 10.47:1 light /
+11.61:1 dark on the page. `ThemeTest` (16 JVM tests) asserts the exact new
+extra tokens, the green bubble's green dominance and separation from every
+existing surface, the unchanged Body text colours, the tick and body contrasts
+on the green, the black/white navigation arrows with no surface, and the
+separator/timestamp roles; `ThemeContentColorTest` (2 tests) asserts the
+runtime light/dark values (`#DCF2E0`/`#1E3A2B`, `#1967D2`/`#8AB4F8`,
+`#3C4043`/`#BDC1C6`, `#C5221F`/`#F28B82`, `#000000`/`#FFFFFF`,
+`#5F6368`/`#9AA0A6`). The v1.1 token exceptions still apply: light Muted
+`#80868B` is 3.68:1 on white and is used only for code line numbers/comments,
+and light `outline` is a non-text boundary. The v1.1-v1.5 palette applies to
+the Android app; host pairing/desktop pages keep their existing colours. The
+system keyboard, status bar and notification shade or heads-up banner visible
+in some screenshots are Android UI, not AgentLAN colours.

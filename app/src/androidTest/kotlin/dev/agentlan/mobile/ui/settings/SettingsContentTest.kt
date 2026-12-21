@@ -16,6 +16,8 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionRules
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionStatus
 import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
 import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
 import org.junit.Assert.assertEquals
@@ -65,6 +67,7 @@ class SettingsContentTest {
         notificationsRequestable: Boolean = true,
         batteryOptimizationIgnored: Boolean = false,
         showBatteryShortcut: Boolean = AlertSettings.needsBatteryHint(connections, batteryOptimizationIgnored),
+        localNetworkPermissionStatus: LocalNetworkPermissionStatus = LocalNetworkPermissionStatus.NOT_APPLICABLE,
         nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
     ) = SettingsUiState(
         themeMode = themeMode,
@@ -77,6 +80,7 @@ class SettingsContentTest {
         notificationsRequestable = notificationsRequestable,
         batteryOptimizationIgnored = batteryOptimizationIgnored,
         showBatteryShortcut = showBatteryShortcut,
+        localNetworkPermissionStatus = localNetworkPermissionStatus,
         nearbyPermissionStatus = nearbyPermissionStatus,
     )
 
@@ -448,5 +452,54 @@ class SettingsContentTest {
         rule.onNodeWithText(NearbyPermissionRules.SETTINGS_DESCRIPTION).assertExists()
         rule.onNodeWithTag("nearby-allow").assertDoesNotExist()
         rule.onNodeWithTag("nearby-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkSectionShowsAllowedStatusWithoutAnyAction() {
+        setContent(state(localNetworkPermissionStatus = LocalNetworkPermissionStatus.GRANTED))
+        rule.onNodeWithText("Local network").assertExists()
+        rule.onNodeWithTag("local-network-status").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_STATUS_ALLOWED).assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_DESCRIPTION).assertExists()
+        rule.onNodeWithTag("local-network-allow").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkSectionOffersAllowWhileThePermissionIsRequestable() {
+        var allows = 0
+        setContent(
+            state(localNetworkPermissionStatus = LocalNetworkPermissionStatus.DISMISSED),
+            SettingsActions(onAllowLocalNetwork = { allows += 1 }),
+        )
+        rule.onNodeWithTag("local-network-status").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_STATUS_OFF).assertExists()
+        rule.onNodeWithText("Allow local network").assertExists()
+        rule.onNodeWithTag("local-network-allow").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, allows)
+        rule.onNodeWithTag("local-network-open-settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkSectionOffersOpenSettingsWhenPermanentlyDenied() {
+        var opened = 0
+        setContent(
+            state(localNetworkPermissionStatus = LocalNetworkPermissionStatus.DENIED_PERMANENTLY),
+            SettingsActions(onOpenLocalNetworkSettings = { opened += 1 }),
+        )
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_STATUS_OFF).assertExists()
+        rule.onNodeWithTag("local-network-open-settings").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+        rule.onNodeWithTag("local-network-allow").assertDoesNotExist()
+    }
+
+    @Test
+    fun localNetworkSectionShowsNotApplicableOnOlderAndroidWithoutActions() {
+        setContent(state(localNetworkPermissionStatus = LocalNetworkPermissionStatus.NOT_APPLICABLE))
+        rule.onNodeWithTag("local-network-status").assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_STATUS_NOT_APPLICABLE).assertExists()
+        rule.onNodeWithText(LocalNetworkPermissionRules.SETTINGS_DESCRIPTION).assertExists()
+        rule.onNodeWithTag("local-network-allow").assertDoesNotExist()
+        rule.onNodeWithTag("local-network-open-settings").assertDoesNotExist()
     }
 }

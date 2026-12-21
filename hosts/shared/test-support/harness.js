@@ -29,6 +29,7 @@ export const DEFAULT_TEST_CAPABILITIES = Object.freeze({
   alerts: true,
   deliveryTicks: false,
   liveFollow: true,
+  fileDownload: true,
 });
 
 /**

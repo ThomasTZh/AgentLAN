@@ -5,9 +5,10 @@ package dev.agentlan.mobile.ui.connect
  * Connect screen and the Settings section.
  *
  * API 33+ gates Wi-Fi discovery (`NsdManager`) behind `NEARBY_WIFI_DEVICES`;
- * API 29-32 needs no runtime permission. The declared Android 17+ permission
- * (`ACCESS_LOCAL_NETWORK`, targetApi 37) is not requested by v1.1, which
- * targets 36; when the app later targets 37 the same flow must request it.
+ * API 29-32 needs no runtime permission. Android 17+ additionally requires
+ * `ACCESS_LOCAL_NETWORK` for local-network sockets and discovery; that
+ * permission has its own first-run flow in [LocalNetworkPermissionRules] and
+ * is requested before this nearby-devices flow.
  */
 enum class NearbyPermissionStatus {
     GRANTED,

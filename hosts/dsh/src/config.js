@@ -18,6 +18,14 @@ export const DSH_HARNESS = 'dsh';
 export const DSH_HOST_VERSION = '0.1.0';
 
 /**
+ * Upper bound for DSH workspace resolution + session creation before the host
+ * answers sessions.create with a clear busy error. It sits below the Android
+ * command timeout (20 s). This cannot run while DSH's own event loop is
+ * blocked; it covers async DSH create stalls that leave the event loop alive.
+ */
+export const DSH_SESSION_CREATE_TIMEOUT_MS = 18_000;
+
+/**
  * Capabilities advertised by the DSH helper.
  *
  * - `delete` stays false: DSH host services expose no session deletion seam
@@ -62,6 +70,8 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   liveFollow: true,
   sandboxPolicy: true,
   agentUpdates: true,
+  fileDownload: true,
+  questionCustomAnswers: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */
@@ -124,6 +134,12 @@ export function resolveDshConfig(raw = {}, env = process.env) {
   const logLevel = pickText(raw.logLevel) ?? 'info';
   const hostVersion = pickText(raw.hostVersion) ?? DSH_HOST_VERSION;
   const capabilities = isPlainObject(raw.capabilities) ? { ...raw.capabilities } : {};
+  const rawCreateTimeout = raw.sessionCreateTimeoutMs;
+  const sessionCreateTimeoutMs =
+    rawCreateTimeout === undefined ? DSH_SESSION_CREATE_TIMEOUT_MS : Number(rawCreateTimeout);
+  if (!Number.isFinite(sessionCreateTimeoutMs) || sessionCreateTimeoutMs <= 0) {
+    throw new TypeError('sessionCreateTimeoutMs must be a positive finite number');
+  }
   return {
     port,
     bind,
@@ -140,6 +156,7 @@ export function resolveDshConfig(raw = {}, env = process.env) {
     httpRateLimit,
     logLevel,
     hostVersion,
+    sessionCreateTimeoutMs,
     allowLoopback: raw.allowLoopback !== false,
     capabilities,
   };

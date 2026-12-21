@@ -171,7 +171,7 @@ private fun WorkDetailsMemberRow(
     val thinking = item.kind == "thinking"
     val toolName = item.tool?.name?.trim().orEmpty()
     val title = when {
-        thinking -> "Thought Process"
+        thinking -> "Think"
         toolName.isEmpty() -> "Tool"
         else -> "Tool · $toolName"
     }

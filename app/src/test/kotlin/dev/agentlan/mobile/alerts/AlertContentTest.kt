@@ -296,6 +296,49 @@ class AlertContentTest {
     }
 
     @Test
+    fun sessionIdIsDerivedFromTheChatDeepLinkAndHostErrorsHaveNone() {
+        val approval = AlertContent.interactionNotification(connection, PendingAlert(session(), interaction()))
+        assertEquals("s1", approval.sessionId)
+        assertTrue(approval.isInteraction)
+
+        val finished = AlertContent.runNotification(connection, RunEvent("s1", "r1", "finished", session = session()))!!
+        assertEquals("s1", finished.sessionId)
+        assertFalse(finished.isInteraction)
+
+        val chatError = AlertContent.errorNotification(
+            connection,
+            ErrorEvent("upload-failed", "Disk full.", "alerts", "s2", session = session("s2")),
+        )
+        assertEquals("s2", chatError.sessionId)
+        assertFalse(chatError.isInteraction)
+
+        val hostError = AlertContent.errorNotification(
+            connection,
+            ErrorEvent("busy", "Host overloaded.", "alerts"),
+        )
+        assertNull(hostError.sessionId)
+        assertFalse(hostError.isInteraction)
+    }
+
+    @Test
+    fun interactionKeyPrefixMatchesOnlyItsOwnConnectionAndNeverRunOrErrorKeys() {
+        val key = AlertKeys.interaction("conn-1", "s:1", "i:1")
+        assertEquals("interaction:conn-1:s:1:i:1", key)
+        assertTrue(AlertKeys.isInteractionKey(key))
+        assertTrue(key.startsWith(AlertKeys.interactionPrefix("conn-1")))
+        assertFalse(key.startsWith(AlertKeys.interactionPrefix("conn-10")))
+        assertFalse(key.startsWith(AlertKeys.interactionPrefix("conn-")))
+
+        val runKey = AlertKeys.run("conn-1", "s1", "r1", "finished")
+        assertFalse(AlertKeys.isInteractionKey(runKey))
+        assertFalse(runKey.startsWith(AlertKeys.interactionPrefix("conn-1")))
+
+        val errorKey = AlertKeys.error("conn-1", "s1", "busy", "Host overloaded.")
+        assertFalse(AlertKeys.isInteractionKey(errorKey))
+        assertFalse(errorKey.startsWith(AlertKeys.interactionPrefix("conn-1")))
+    }
+
+    @Test
     fun notificationTextCarriesNoSecretsOrLongTranscriptContent() {
         val pin = "123456"
         val cookie = "tok_secret_cookie_value"

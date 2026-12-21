@@ -59,10 +59,11 @@ class AlertHub(
     private val wsClient: OkHttpClient = AgentLanSocket.defaultClient(),
     private val backoff: ReconnectBackoff = ReconnectBackoff(),
     private val onOps: (AlertOp) -> Unit = {},
+    private val chatViews: AlertChatViewState = AlertChatViewState(),
 ) {
     private val connectionsById = connections.associateBy { it.id }
     private val sessions = LinkedHashMap<String, AlertSession>().apply {
-        for (connection in connections) put(connection.id, AlertSession(connection))
+        for (connection in connections) put(connection.id, AlertSession(connection, chatViews))
     }
     private val lock = Any()
     private val online = LinkedHashSet<String>()
@@ -116,8 +117,19 @@ class AlertHub(
         publishStatus()
     }
 
+    /**
+     * The app is now showing chat [sessionId] of [connectionId]. Pending
+     * interactions of that chat are withdrawn and marked seen so a resync cannot
+     * repost them; other chats, other connections and host-level alerts keep
+     * their notifications.
+     */
+    fun onChatViewed(connectionId: String, sessionId: String) {
+        val session = synchronized(lock) { sessions[connectionId] } ?: return
+        session.onChatViewed(sessionId).forEach(onOps)
+    }
+
     private fun startConnection(connection: SavedConnection) {
-        val session = sessions.getOrPut(connection.id) { AlertSession(connection) }
+        val session = sessions.getOrPut(connection.id) { AlertSession(connection, chatViews) }
         val runtime = HostConnection(
             connection = connection,
             pinProvider = { pinProvider(connection.id) },

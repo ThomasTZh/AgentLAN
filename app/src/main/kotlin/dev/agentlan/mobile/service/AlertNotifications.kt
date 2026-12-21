@@ -17,6 +17,8 @@ import androidx.core.content.edit
 import dev.agentlan.mobile.MainActivity
 import dev.agentlan.mobile.R
 import dev.agentlan.mobile.alerts.AlertChannel
+import dev.agentlan.mobile.alerts.AlertChatViewState
+import dev.agentlan.mobile.alerts.AlertKeys
 import dev.agentlan.mobile.alerts.AlertNotification
 import dev.agentlan.mobile.alerts.AlertNotificationLedger
 
@@ -29,8 +31,13 @@ import dev.agentlan.mobile.alerts.AlertNotificationLedger
  * transcripts are never passed here.
  *
  * Every posted alert notification is recorded in a private ledger
- * ([AlertNotificationLedger]) so a complete background stop can withdraw all
- * pending alerts even when the alert service is no longer running.
+ * ([AlertNotificationLedger]) together with its connection, chat session and
+ * stable key, so a complete background stop can withdraw all pending alerts
+ * even when the alert service is no longer running, and viewing a chat can
+ * dismiss only that chat's notifications. Dismissed pending interactions are
+ * remembered in [AlertChatViewState] (persisted in private preferences) so a
+ * later `alerts.watch` resync, reconnect or service restart cannot bring a
+ * stale notification back.
  */
 object AlertNotifications {
     const val FOREGROUND_ID = 1001
@@ -43,7 +50,12 @@ object AlertNotifications {
 
     private const val LEDGER_PREFS = "agentlan_alert_notifications"
     private const val LEDGER_PREFIX = "posted:"
+    private const val LEDGER_SESSION_PREFIX = "posted-session:"
+    private const val LEDGER_KEY_PREFIX = "posted-key:"
+    private const val DISMISSED_PREFS = "agentlan_alert_dismissed"
+    private const val DISMISSED_PREFIX = "dismissed:"
     private val ledgerLock = Any()
+    private val chatStateLock = Any()
 
     /** Serializes ongoing-notification status updates against removing it on a stop. */
     private val foregroundLock = Any()
@@ -54,19 +66,42 @@ object AlertNotifications {
     @Volatile
     private var cachedLedger: AlertNotificationLedger? = null
 
+    @Volatile
+    private var cachedChatViews: AlertChatViewState? = null
+
     private fun ledger(context: Context): AlertNotificationLedger {
         cachedLedger?.let { return it }
         synchronized(ledgerLock) {
             cachedLedger?.let { return it }
             val app = context.applicationContext
             val prefs = app.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
-            val entries = LinkedHashMap<Int, String>()
+            val connections = LinkedHashMap<Int, String>()
+            val sessions = HashMap<Int, String>()
+            val keys = HashMap<Int, String>()
             for ((key, value) in prefs.all) {
-                if (!key.startsWith(LEDGER_PREFIX) || value !is String) continue
-                val id = key.removePrefix(LEDGER_PREFIX).toIntOrNull() ?: continue
-                entries[id] = value
+                if (value !is String) continue
+                when {
+                    key.startsWith(LEDGER_PREFIX) -> {
+                        val id = key.removePrefix(LEDGER_PREFIX).toIntOrNull() ?: continue
+                        connections[id] = value
+                    }
+
+                    key.startsWith(LEDGER_SESSION_PREFIX) -> {
+                        val id = key.removePrefix(LEDGER_SESSION_PREFIX).toIntOrNull() ?: continue
+                        sessions[id] = value
+                    }
+
+                    key.startsWith(LEDGER_KEY_PREFIX) -> {
+                        val id = key.removePrefix(LEDGER_KEY_PREFIX).toIntOrNull() ?: continue
+                        keys[id] = value
+                    }
+                }
             }
-            return AlertNotificationLedger(entries).also { cachedLedger = it }
+            val restored = AlertNotificationLedger()
+            for ((id, connectionId) in connections) {
+                restored.record(id, connectionId, sessions[id], keys[id])
+            }
+            return restored.also { cachedLedger = it }
         }
     }
 
@@ -75,9 +110,44 @@ object AlertNotifications {
             .getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
             .edit {
                 clear()
-                for ((id, connectionId) in ledger.snapshot()) {
-                    putString("$LEDGER_PREFIX$id", connectionId)
+                for ((id, owner) in ledger.ownerSnapshot()) {
+                    putString("$LEDGER_PREFIX$id", owner.connectionId)
+                    owner.sessionId?.let { putString("$LEDGER_SESSION_PREFIX$id", it) }
+                    owner.notificationKey?.let { putString("$LEDGER_KEY_PREFIX$id", it) }
                 }
+            }
+    }
+
+    /**
+     * Shared viewed-chat and dismissed-interaction state. The alert service and
+     * the foreground UI use this same instance in-process; dismissed keys are
+     * mirrored into private preferences so a later service start still knows
+     * which pending interactions the user already saw by viewing the chat.
+     */
+    fun chatViews(context: Context): AlertChatViewState {
+        cachedChatViews?.let { return it }
+        synchronized(chatStateLock) {
+            cachedChatViews?.let { return it }
+            val app = context.applicationContext
+            val prefs = app.getSharedPreferences(DISMISSED_PREFS, Context.MODE_PRIVATE)
+            val initial = LinkedHashSet<String>()
+            for ((key, value) in prefs.all) {
+                if (value != true || !key.startsWith(DISMISSED_PREFIX)) continue
+                initial.add(key.removePrefix(DISMISSED_PREFIX))
+            }
+            lateinit var state: AlertChatViewState
+            state = AlertChatViewState(initial) { persistDismissals(app, state) }
+            cachedChatViews = state
+            return state
+        }
+    }
+
+    private fun persistDismissals(context: Context, state: AlertChatViewState) {
+        context.applicationContext
+            .getSharedPreferences(DISMISSED_PREFS, Context.MODE_PRIVATE)
+            .edit {
+                clear()
+                for (key in state.dismissedSnapshot()) putBoolean("$DISMISSED_PREFIX$key", true)
             }
     }
 
@@ -132,20 +202,51 @@ object AlertNotifications {
         return true
     }
 
-    /** Posts an alert notification and records it as pending; returns true when it was posted. */
+    /**
+     * Posts an alert notification and records it as pending; returns true when it
+     * was posted. Notifications of the chat currently on screen and pending
+     * interactions already dismissed by viewing are not posted again.
+     */
     @SuppressLint("MissingPermission")
     fun post(context: Context, notification: AlertNotification): Boolean {
-        if (!canPost(context)) return false
-        val posted = runCatching {
-            NotificationManagerCompat.from(context).notify(notification.notificationId, build(context, notification))
-        }.isSuccess
-        if (!posted) return false
+        val views = chatViews(context)
+        val sessionId = notification.sessionId
+        var suppressed = false
+        var posted = false
+        // The viewed/dismissed check, the notification post and the ledger record
+        // are serialized with the ledger so viewing a chat (which enters the
+        // viewed state before clearing the ledger) can never race a post into
+        // leaving a stale notification behind.
         synchronized(ledgerLock) {
-            val ledger = ledger(context)
-            ledger.record(notification.notificationId, notification.connectionId)
-            persist(context, ledger)
+            val viewed = sessionId != null && views.isViewed(notification.connectionId, sessionId)
+            if (viewed || views.isDismissed(notification.key)) {
+                suppressed = true
+                val ledger = ledger(context)
+                if (ledger.forget(notification.notificationId) != null) persist(context, ledger)
+            } else if (canPost(context)) {
+                posted = runCatching {
+                    NotificationManagerCompat.from(context).notify(notification.notificationId, build(context, notification))
+                }.isSuccess
+                if (posted) {
+                    val ledger = ledger(context)
+                    ledger.record(
+                        notificationId = notification.notificationId,
+                        connectionId = notification.connectionId,
+                        sessionId = notification.sessionId,
+                        notificationKey = notification.key,
+                    )
+                    persist(context, ledger)
+                }
+            }
         }
-        return true
+        if (suppressed) {
+            // The user is reading this chat: a pending interaction is seen in the
+            // app, so keep it silent after leaving as well; run/error alerts are
+            // simply not shown while their chat is on screen.
+            if (notification.isInteraction) views.dismiss(listOf(notification.key))
+            runCatching { NotificationManagerCompat.from(context).cancel(notification.notificationId) }
+        }
+        return posted
     }
 
     /** Cancels one alert notification and forgets it from the pending-alert ledger. */
@@ -155,6 +256,54 @@ object AlertNotifications {
             val ledger = ledger(context)
             if (ledger.forget(notificationId) != null) persist(context, ledger)
         }
+    }
+
+    /**
+     * Withdraws every posted notification owned by one chat (approvals,
+     * questions, finished/stopped runs and chat errors). Pending interaction
+     * notifications among them are remembered as dismissed by viewing so an
+     * `alerts.watch` resync cannot post them again; notifications of other
+     * chats, other connections and host-level alerts (no session) are left
+     * untouched. Returns how many notifications were withdrawn.
+     */
+    fun cancelForChat(context: Context, connectionId: String, sessionId: String): Int {
+        val removed = synchronized(ledgerLock) {
+            val ledger = ledger(context)
+            val found = ledger.clearChat(connectionId, sessionId)
+            if (found.isNotEmpty()) persist(context, ledger)
+            found
+        }
+        val interactionKeys = removed
+            .mapNotNull { (_, owner) -> owner.notificationKey }
+            .filter { AlertKeys.isInteractionKey(it) }
+        if (interactionKeys.isNotEmpty()) chatViews(context).dismiss(interactionKeys)
+        for ((id, _) in removed) runCatching { NotificationManagerCompat.from(context).cancel(id) }
+        return removed.size
+    }
+
+    /**
+     * A chat became visible: opened from the chat list, a deep link, a new chat
+     * or a notification, and the app is in the foreground. Marks it as the
+     * viewed chat so notifications for it are suppressed, dismisses every posted
+     * notification it owns, remembers its pending interactions as seen and asks
+     * the running alert service to withdraw its pending interactions. Other
+     * chats' notifications stay intact. Returns how many posted notifications
+     * were dismissed.
+     */
+    fun chatViewed(context: Context, connectionId: String, sessionId: String): Int {
+        chatViews(context).enterChat(connectionId, sessionId)
+        val cleared = cancelForChat(context, connectionId, sessionId)
+        AlertService.notifyChatViewed(connectionId, sessionId)
+        return cleared
+    }
+
+    /**
+     * The viewed chat left the screen (Back, another screen or the app went to
+     * the background). Later new alerts for it notify normally again; pending
+     * interactions already dismissed by viewing stay silent until they resolve.
+     */
+    fun chatLeft(context: Context, connectionId: String, sessionId: String) {
+        chatViews(context).leaveChat(connectionId, sessionId)
     }
 
     /**

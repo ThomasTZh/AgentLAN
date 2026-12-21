@@ -28,6 +28,12 @@ data class AlertNotification(
 ) {
     val title: String get() = "$connectionName · $chatTitle"
     val body: String get() = if (preview.isBlank()) eventKind else "$eventKind: $preview"
+
+    /** Chat session this alert belongs to; null for host-level errors. */
+    val sessionId: String? get() = deepLink?.sessionId
+
+    /** True for approval/question notifications that can be resynced from a snapshot. */
+    val isInteraction: Boolean get() = deepLink?.interactionId != null
 }
 
 /** Side effects emitted by [AlertSession]/[AlertHub]; applied to NotificationManager by the service. */
@@ -39,9 +45,15 @@ sealed interface AlertOp {
 /** Stable notification identities (pure; no Android ids). */
 object AlertKeys {
     const val MAX_PREVIEW_LENGTH = 120
+    const val INTERACTION_PREFIX = "interaction:"
 
     fun interaction(connectionId: String, sessionId: String, interactionId: String): String =
-        "interaction:$connectionId:$sessionId:$interactionId"
+        "$INTERACTION_PREFIX$connectionId:$sessionId:$interactionId"
+
+    /** Prefix shared by every pending-interaction key of one connection. */
+    fun interactionPrefix(connectionId: String): String = "$INTERACTION_PREFIX$connectionId:"
+
+    fun isInteractionKey(key: String): Boolean = key.startsWith(INTERACTION_PREFIX)
 
     fun run(connectionId: String, sessionId: String, runId: String, status: String): String =
         "run:$connectionId:$sessionId:$runId:$status"

@@ -14,6 +14,7 @@ export * from './network.js';
 export * from './pairing.js';
 export * from './logger.js';
 export * from './upload.js';
+export * from './download.js';
 export * from './workspace.js';
 export * from './mdns.js';
 export * from './websocket.js';

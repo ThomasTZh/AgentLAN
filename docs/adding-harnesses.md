@@ -41,7 +41,7 @@ desktop page ┘                                         │
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
 and you do not add commands or event types: v1 has a fixed set of 16 commands,
-8 error codes, 20 capability keys and 9 event types.
+8 error codes, 22 capability keys and 9 event types.
 
 Adding a harness has two parts:
 
@@ -236,6 +236,8 @@ keys.
 | `liveFollow` | Opened sessions receive live events | You publish live events for opened sessions | DSH, Pi: `true` |
 | `sandboxPolicy` | Host reports its current read-only sandbox/permission policy (`hello.sandbox`, `catalog.sandbox`, `SessionSummary.sandbox`) | You can read your harness's current execution/file/approval policy and map it to `SandboxPolicy` (section 4); never invent a policy | DSH: `true`; Pi: `false` (no sandbox/permission layer) |
 | `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `notice` transcript items with an `agentUpdate` payload (host-protocol section 8.9) | You can read your harness's durable main-session records for subagent settlements, agent/team messages or team creation cards and normalize them with `normalizeTranscriptItem` | DSH: `true`; Pi: `false` (no subagent/agent-team runtime) |
+| `fileDownload` | `GET /agentlan/v1/download` streams any regular readable host file to an authenticated LAN client | Built into `HostServer`; advertise `true` when the host should offer local-file downloads | DSH, Pi: `true` (shared server) |
+| `questionCustomAnswers` | Option-based question interactions may carry `allowCustom`/`multiSelect`/`allowEmpty` and accept `custom` typed answers plus `selected` option ids (host-protocol section 8.6) | Advertise `true` only if your harness accepts DSH web-style custom option answers, multi-select labels and skip; emit the additive fields on `choice` interactions/questions and map answers to your harness | DSH: `true`; Pi: `false` (no ask-questions batch/custom option row) |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
 the actions a client offers are exactly those its host advertises through
@@ -296,6 +298,8 @@ shared capability table:
 | `liveFollow` | `live session following` |
 | `sandboxPolicy` | `sandbox policy` |
 | `agentUpdates` | `agent updates` |
+| `fileDownload` | `downloading host files` |
+| `questionCustomAnswers` | `custom question answers` |
 
 Examples:
 
@@ -773,6 +777,14 @@ Kinds: `confirm` (default options `yes`/`no`), `choice` (two or more options),
 `text` (free text, `allowEmpty` optional), `editor` (multi-line content) and
 `questions` (a batch of `confirm`/`choice`/`text`/`editor` entries). Plan
 review is a generic `questions` interaction, not a special kind.
+With `questionCustomAnswers: true`, a `choice` (or nested choice question) may
+also set `allowCustom: true` for a typed "Other" answer, `multiSelect: true`
+for multiple selected option ids, and `allowEmpty: true` for the
+`{ "selected": [] }` skip answer; answers then use `custom` and/or `selected`
+in addition to the existing `optionId`/`text`. Single-select `custom` overrides
+`optionId`, multi-select `custom` may accompany `selected`, and
+`validateInteractionAnswer` rejects `custom` when `allowCustom` is not set.
+See host-protocol section 8.6 and the DSH adapter's DSH web mapping.
 
 Wire in five places:
 

@@ -26,13 +26,16 @@ import dev.agentlan.mobile.data.ThemeMode
  * v1.2 assistant-prose role: a
  * neutral dual-mode palette on a white light page (`#FFFFFF`) and a pure black
  * dark page (`#000000`). Body text is `onBackground`/`onSurface`; Accent is
- * `primary`; Success (completed/read/connected states and diff additions, no
+ * `primary`; Success (completed/connected states and diff additions, no
  * longer assistant prose) is
  * [AgentLanExtraColors.success]; Error is the Material `error` role; Subtle is
  * `onSurfaceVariant`; Muted (`#80868B` in both modes) is metadata-only for code
  * line numbers and code comments; code keyword/string/function/variable/
- * punctuation roles live in [AgentLanExtraColors]. The user message bubble is
- * the neutral `primaryContainer` with Body as `onPrimaryContainer`.
+ * punctuation roles live in [AgentLanExtraColors]. The user message bubble uses
+ * a distinct eye-friendly green background ([AgentLanExtraColors.userBubble],
+ * light `#DCF2E0` / dark `#1E3A2B`) with the existing Body `onPrimaryContainer`
+ * text; assistant messages and all other primaryContainer surfaces keep the
+ * neutral palette.
  *
  * Every Material 3 ColorScheme role is set explicitly in both modes so no
  * Material baseline colour leaks through cards, sheets, dialogs, menus, fields,
@@ -52,6 +55,10 @@ object AgentLanPalette {
     val LightOutline = Color(0xFF80868B)
     val LightAccent = Color(0xFF1967D2)
     val LightError = Color(0xFFC5221F)
+    /** Restful pale green for the user message bubble; Body #202124 and ticks stay strongly legible. */
+    val LightUserBubble = Color(0xFFDCF2E0)
+    /** Enabled glyph for the background-less floating user-message navigation arrows in light mode. */
+    val LightUserNavGlyph = Color(0xFF000000)
 
     // Light extras
     val LightDisabledText = Color(0xFF5F6368)
@@ -80,6 +87,10 @@ object AgentLanPalette {
     val DarkOutline = Color(0xFF80868B)
     val DarkAccent = Color(0xFF8AB4F8)
     val DarkError = Color(0xFFF28B82)
+    /** Restful deep green for the user message bubble; Body #E8EAED and ticks stay strongly legible. */
+    val DarkUserBubble = Color(0xFF1E3A2B)
+    /** Enabled glyph for the background-less floating user-message navigation arrows in dark mode. */
+    val DarkUserNavGlyph = Color(0xFFFFFFFF)
 
     // Dark extras
     val DarkDisabledText = Color(0xFF9AA0A6)
@@ -188,11 +199,24 @@ internal val DarkColors = darkColorScheme(
 
 /**
  * AgentLAN tokens that have no Material 3 ColorScheme slot: success, warning,
- * explicit disabled colours, Muted metadata and the code-block colours. Screens
- * read these through [LocalAgentLanExtraColors] instead of fading text with
- * alpha or hardcoding hex values.
+ * explicit disabled colours, Muted metadata, the green user message bubble,
+ * the background-less black/white user-navigation glyphs and the code-block
+ * colours. Screens read these through [LocalAgentLanExtraColors] instead of
+ * fading text with alpha or hardcoding hex values.
  */
 data class AgentLanExtraColors(
+    /**
+     * Eye-friendly green user message bubble background (restful pale green
+     * #DCF2E0 in light mode, restful deep green #1E3A2B in dark mode). Other
+     * primaryContainer surfaces stay neutral.
+     */
+    val userBubble: Color,
+    /**
+     * Enabled glyph colour for the floating previous/next user-message arrows:
+     * pure black in light mode and pure white in dark mode. The arrows have no
+     * surface/background; the disabled state dims to [disabledText].
+     */
+    val userNavGlyph: Color,
     val disabledText: Color,
     val disabledContainer: Color,
     val disabledOutline: Color,
@@ -215,6 +239,8 @@ data class AgentLanExtraColors(
 )
 
 internal val LightExtraColors = AgentLanExtraColors(
+    userBubble = AgentLanPalette.LightUserBubble,
+    userNavGlyph = AgentLanPalette.LightUserNavGlyph,
     disabledText = AgentLanPalette.LightDisabledText,
     disabledContainer = AgentLanPalette.LightDisabledContainer,
     disabledOutline = AgentLanPalette.LightDisabledOutline,
@@ -236,6 +262,8 @@ internal val LightExtraColors = AgentLanExtraColors(
 )
 
 internal val DarkExtraColors = AgentLanExtraColors(
+    userBubble = AgentLanPalette.DarkUserBubble,
+    userNavGlyph = AgentLanPalette.DarkUserNavGlyph,
     disabledText = AgentLanPalette.DarkDisabledText,
     disabledContainer = AgentLanPalette.DarkDisabledContainer,
     disabledOutline = AgentLanPalette.DarkDisabledOutline,
@@ -309,9 +337,10 @@ private fun TextUnit.scaled(scale: Float): TextUnit =
     if (value.isNaN()) this else this * scale
 
 /**
- * Chat text roles resolved from the active theme: the neutral user bubble with
- * Body text and Body-coloured assistant Markdown prose (v1.2). Success stays
- * reserved for actual success markers (Completed, Read, Connected, diff
+ * Chat text roles resolved from the active theme: the green user bubble
+ * ([LocalAgentLanExtraColors.userBubble]) with the existing Body text
+ * (`onPrimaryContainer`) and Body-coloured assistant Markdown prose (v1.2).
+ * Success stays reserved for actual success markers (Completed, Connected, diff
  * additions) and is never used for assistant prose. Both
  * [dev.agentlan.mobile.ui.chat.ChatContent] and the theme regression tests use
  * this single resolution point.
@@ -324,10 +353,50 @@ data class AgentLanChatTextRoles(
 
 @Composable
 fun agentLanChatTextRoles(): AgentLanChatTextRoles = AgentLanChatTextRoles(
-    userBubble = MaterialTheme.colorScheme.primaryContainer,
+    userBubble = LocalAgentLanExtraColors.current.userBubble,
     userBubbleText = MaterialTheme.colorScheme.onPrimaryContainer,
     assistantProse = MaterialTheme.colorScheme.onBackground,
 )
+
+/**
+ * Always-visible delivery indicator colours inside the user bubble. Both the
+ * Sent and Read check marks are Subtle gray while off and Accent blue while on
+ * (primary: deeper #1967D2 in light mode, brighter #8AB4F8 in dark mode); a
+ * failed send uses the red Error role for its exclamation.
+ */
+data class AgentLanDeliveryTickColors(
+    val on: Color,
+    val off: Color,
+    val failed: Color,
+)
+
+@Composable
+fun agentLanDeliveryTickColors(): AgentLanDeliveryTickColors = AgentLanDeliveryTickColors(
+    on = MaterialTheme.colorScheme.primary,
+    off = MaterialTheme.colorScheme.onSurfaceVariant,
+    failed = MaterialTheme.colorScheme.error,
+)
+
+/**
+ * Glyph colours for the background-less floating previous/next user-message
+ * arrows overlaid on the chat: pure black in light mode and pure white in dark
+ * mode while enabled, dimmed to the explicit disabledText token when there is
+ * no target. There is no surface/background role because only the glyph is
+ * visible over the message, answer or work-details content.
+ */
+data class AgentLanUserNavColors(
+    val enabled: Color,
+    val disabled: Color,
+)
+
+@Composable
+fun agentLanUserNavColors(): AgentLanUserNavColors {
+    val extra = LocalAgentLanExtraColors.current
+    return AgentLanUserNavColors(
+        enabled = extra.userNavGlyph,
+        disabled = extra.disabledText,
+    )
+}
 
 /**
  * Applies AgentLAN's light/dark palette, inherited content colour and

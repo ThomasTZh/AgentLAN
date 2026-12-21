@@ -166,6 +166,8 @@ test('mapExtensionUiRequest maps select, input and editor dialogs', () => {
     type: 'extension_ui_request', id: 'ui-2', method: 'select', title: 'Choose', options: ['Alpha', 'Beta'], timeout: 500,
   }, { id: 'i_2', now: 1000 });
   assert.equal(select.interaction.kind, 'choice');
+  assert.equal(select.interaction.allowCustom, undefined);
+  assert.equal(select.interaction.multiSelect, undefined);
   assert.deepEqual(select.interaction.options, [
     { id: 'opt_0', label: 'Alpha' },
     { id: 'opt_1', label: 'Beta' },

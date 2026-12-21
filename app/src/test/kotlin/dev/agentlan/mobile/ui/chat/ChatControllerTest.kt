@@ -3,7 +3,9 @@ package dev.agentlan.mobile.ui.chat
 import dev.agentlan.mobile.data.CachedTranscript
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.AgentLanHttp
+import dev.agentlan.mobile.net.DownloadedFile
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.net.LocalFileLink
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.AgentUpdate
 import dev.agentlan.mobile.proto.Attachment
@@ -38,7 +40,10 @@ import dev.agentlan.mobile.ui.chats.ChatConnectionUi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -64,6 +69,7 @@ class ChatControllerTest {
     private lateinit var commands: HostCommands
     private lateinit var cache: OfflineCache
     private lateinit var uploader: FakeUploader
+    private lateinit var downloader: FakeDownloader
     private var clock = 1_000L
 
     private class FakeUploader : ChatUploader {
@@ -91,16 +97,52 @@ class ChatControllerTest {
         }
     }
 
+    private class FakeDownloader : ChatDownloader {
+        val links = CopyOnWriteArrayList<LocalFileLink>()
+        var responder: suspend (LocalFileLink, (Long, Long?) -> Unit) -> HostResult<DownloadedFile> = { link, progress ->
+            progress(link.displayName.length.toLong(), link.displayName.length.toLong())
+            HostResult.Ok(DownloadedFile(link.displayName, link.displayName.length.toLong(), "Downloads"))
+        }
+
+        override suspend fun download(
+            link: LocalFileLink,
+            onProgress: (Long, Long?) -> Unit,
+        ): HostResult<DownloadedFile> {
+            links.add(link)
+            return responder(link, onProgress)
+        }
+    }
+
     @Before
     fun setUp() {
         transport = ScriptedTransport()
         commands = HostCommands(transport)
         cache = OfflineCache(File(temp.root, "offline"))
         uploader = FakeUploader()
+        downloader = FakeDownloader()
     }
 
-    private fun controller(): ChatController =
-        ChatController("c1", "Desk Host", "s1", commands, uploader, cache, now = { clock })
+    private data class HistoryCall(
+        val sessionId: String,
+        val summary: SessionSummary?,
+        val activeRun: ActiveRun?,
+    )
+
+    private fun controller(): ChatController = controller { _, _, _ -> }
+
+    private fun controller(
+        onSessionHistory: suspend (sessionId: String, summary: SessionSummary?, activeRun: ActiveRun?) -> Unit,
+    ): ChatController = ChatController(
+        connectionId = "c1",
+        connectionName = "Desk Host",
+        sessionId = "s1",
+        commands = commands,
+        uploader = uploader,
+        cache = cache,
+        now = { clock },
+        onSessionHistory = onSessionHistory,
+        downloader = downloader,
+    )
 
     private fun hello(
         capabilities: dev.agentlan.mobile.proto.Capabilities = TestCapabilities.full,
@@ -134,7 +176,16 @@ class ChatControllerTest {
         title: String = "Fix login",
         model: String? = null,
         thinking: String? = null,
-    ) = SessionSummary(id = id, title = title, model = model, thinking = thinking, createdAt = 1, updatedAt = 2)
+        running: Boolean = false,
+    ) = SessionSummary(
+        id = id,
+        title = title,
+        model = model,
+        thinking = thinking,
+        createdAt = 1,
+        updatedAt = 2,
+        running = running,
+    )
 
     private fun userItem(
         id: String = "u1",
@@ -1992,5 +2043,493 @@ class ChatControllerTest {
         assertEquals(jsonObjectOf("""{"sessionId":"s1","thinking":"low"}"""), transport.lastParams())
         assertEquals("low", controller.state.value.session?.thinking)
         assertEquals("low", controller.state.value.currentThinkingId)
+    }
+
+    // ---- Working (running) state reconciliation -------------------------------
+
+    @Test
+    fun historyOpenReportsActiveRunStateAndNormalizesAStaleRunningSummary() = runBlocking {
+        val calls = CopyOnWriteArrayList<HistoryCall>()
+        val controller = controller { id, summary, activeRun -> calls.add(HistoryCall(id, summary, activeRun)) }
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(running = true),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        online(controller)
+        controller.open()
+        assertFalse(controller.state.value.session!!.running)
+        assertFalse(cache.loadTranscript("c1", "s1")!!.session!!.running)
+        val settled = calls.single()
+        assertEquals("s1", settled.sessionId)
+        assertEquals(false, settled.summary?.running)
+        assertNull(settled.activeRun)
+
+        // An active run keeps the session Working even if the summary says otherwise.
+        calls.clear()
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(running = false),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r5", 100),
+                    ),
+                )
+            },
+        )
+        controller.open()
+        assertTrue(controller.state.value.session!!.running)
+        assertTrue(cache.loadTranscript("c1", "s1")!!.session!!.running)
+        val active = calls.single()
+        assertEquals(true, active.summary?.running)
+        assertEquals("r5", active.activeRun?.runId)
+    }
+
+    @Test
+    fun cachedHistoryReportsItsActiveRunStateUntilTheHostHistoryLoads() = runBlocking {
+        cache.saveTranscript(
+            CachedTranscript(
+                connectionId = "c1",
+                sessionId = "s1",
+                session = session(running = true),
+                items = listOf(assistantItem()),
+                pendingInteractions = emptyList(),
+                activeRun = null,
+                savedAt = 1,
+            ),
+        )
+        val calls = CopyOnWriteArrayList<HistoryCall>()
+        val controller = controller { id, summary, activeRun -> calls.add(HistoryCall(id, summary, activeRun)) }
+        controller.loadCached()
+        val cachedCall = calls.single()
+        assertEquals("s1", cachedCall.sessionId)
+        assertFalse(cachedCall.summary!!.running)
+        assertNull(cachedCall.activeRun)
+        assertFalse(controller.state.value.session!!.running)
+
+        // The host history snapshot supersedes cached history; a later cached
+        // restore cannot clobber it with older run state.
+        calls.clear()
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(running = true),
+                        transcript = Transcript(items = listOf(assistantItem())),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r7", 100),
+                    ),
+                )
+            },
+        )
+        online(controller)
+        controller.open()
+        assertEquals("r7", calls.single().activeRun?.runId)
+        calls.clear()
+        controller.loadCached()
+        assertTrue(calls.isEmpty())
+        assertTrue(controller.state.value.session!!.running)
+    }
+
+    @Test
+    fun terminalRunWithAStaleSummaryLeavesTheChatSessionSettled() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r1", 10),
+                    ),
+                )
+            },
+        )
+        controller.open()
+        assertTrue(controller.state.value.session!!.running)
+
+        controller.onHostEvent(
+            RunEvent(
+                sessionId = "s1",
+                runId = "r1",
+                status = "finished",
+                endedAt = 20,
+                session = session(title = "Done", running = true),
+            ),
+        )
+        assertFalse(controller.state.value.session!!.running)
+        assertFalse(cache.loadTranscript("c1", "s1")!!.session!!.running)
+
+        // A later stale summary update cannot reintroduce Working while no run is active.
+        controller.onHostEvent(SessionEvent("updated", "s1", session(title = "Done", running = true)))
+        assertFalse(controller.state.value.session!!.running)
+        assertFalse(cache.loadTranscript("c1", "s1")!!.session!!.running)
+    }
+
+    @Test
+    fun liveStartAndStopKeepTheChatSessionRunningFlagAlignedWithActiveRun() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        controller.open()
+        assertFalse(controller.state.value.session!!.running)
+
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "started", startedAt = 30))
+        assertTrue(controller.state.value.session!!.running)
+        assertTrue(cache.loadTranscript("c1", "s1")!!.session!!.running)
+
+        controller.onHostEvent(RunEvent(sessionId = "s1", runId = "r1", status = "stopped", endedAt = 40))
+        assertFalse(controller.state.value.session!!.running)
+        assertFalse(cache.loadTranscript("c1", "s1")!!.session!!.running)
+    }
+
+    @Test
+    fun reconnectOpenReportsTheSettledHistoryStateToTheList() = runBlocking {
+        val calls = CopyOnWriteArrayList<HistoryCall>()
+        val controller = controller { id, summary, activeRun -> calls.add(HistoryCall(id, summary, activeRun)) }
+        online(controller)
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(running = true),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = ActiveRun("r1", 10),
+                    ),
+                )
+            },
+        )
+        controller.open()
+        assertEquals("r1", calls.last().activeRun?.runId)
+
+        // Reconnect snapshot: the run ended while offline; the summary flag is stale.
+        respondWith(
+            "sessions.open" to {
+                openOk(
+                    SessionOpen(
+                        session = session(running = true),
+                        transcript = Transcript(),
+                        pendingInteractions = emptyList(),
+                        activeRun = null,
+                    ),
+                )
+            },
+        )
+        controller.open()
+        val settled = calls.last()
+        assertNull(settled.activeRun)
+        assertFalse(settled.summary!!.running)
+        assertFalse(controller.state.value.session!!.running)
+    }
+
+    @Test
+    fun localFileLinkOpensConfirmationWithoutAnyFetchAndCancelMakesNoRequest() {
+        val controller = controller()
+        online(controller)
+        assertTrue(controller.onLinkClick("/home/user/My%20Report%20final.pdf"))
+        val dialog = controller.state.value.download
+        assertNotNull(dialog)
+        assertEquals(DownloadStatus.CONFIRM, dialog!!.status)
+        assertEquals("My Report final.pdf", dialog.displayName)
+        assertEquals("/home/user/My Report final.pdf", dialog.path)
+        assertEquals("/home/user/My Report final.pdf", dialog.link!!.hostPath)
+        assertTrue("opening the confirmation must not fetch", downloader.links.isEmpty())
+
+        // Cancelling the confirmation clears the dialog and still makes no request.
+        controller.dismissDownload()
+        assertNull(controller.state.value.download)
+        assertTrue("cancel must not fetch", downloader.links.isEmpty())
+    }
+
+    @Test
+    fun fileUriAndUnicodeLinksNormalizeForTheConfirmationDialog() {
+        val controller = controller()
+        online(controller)
+        assertTrue(controller.onLinkClick("file:///tmp/r%C3%A9sum%C3%A9%20final.pdf"))
+        val dialog = controller.state.value.download!!
+        assertEquals(DownloadStatus.CONFIRM, dialog.status)
+        assertEquals("/tmp/résumé final.pdf", dialog.path)
+        assertEquals("résumé final.pdf", dialog.displayName)
+        assertEquals("file:///tmp/r%C3%A9sum%C3%A9%20final.pdf", dialog.link!!.rawUrl)
+        assertTrue(downloader.links.isEmpty())
+    }
+
+    @Test
+    fun externalLinksStayExternalAndInvalidLocalLinksAreExplainedWithoutAnyRequest() {
+        val controller = controller()
+        online(controller)
+        assertFalse(controller.onLinkClick("https://example.com/report.pdf"))
+        assertFalse(controller.onLinkClick("http://192.168.1.10:3083/a.pdf"))
+        assertFalse(controller.onLinkClick("mailto:someone@example.com"))
+        assertNull(controller.state.value.download)
+
+        assertTrue(controller.onLinkClick("file://server/share/report.pdf"))
+        val dialog = controller.state.value.download!!
+        assertEquals(DownloadStatus.UNAVAILABLE, dialog.status)
+        assertNull(dialog.link)
+        assertTrue(dialog.message!!.contains("file://", ignoreCase = true))
+        assertTrue(downloader.links.isEmpty())
+    }
+
+    @Test
+    fun confirmedDownloadReportsProgressThenSuccessAndIgnoresDoubleConfirm() = runBlocking {
+        val controller = controller()
+        online(controller)
+        assertTrue(controller.onLinkClick("/home/user/résumé.pdf"))
+        val gate = CompletableDeferred<Unit>()
+        downloader.responder = { _, progress ->
+            progress(250, 1000)
+            gate.await()
+            progress(1000, 1000)
+            HostResult.Ok(DownloadedFile("résumé (1).pdf", 1000, "Downloads"))
+        }
+        val job = launch { controller.confirmDownload() }
+        withTimeout(2_000) {
+            while (controller.state.value.download?.bytesDownloaded != 250L) delay(5)
+        }
+        val during = controller.state.value.download!!
+        assertEquals(DownloadStatus.DOWNLOADING, during.status)
+        assertEquals(250L, during.bytesDownloaded)
+        assertEquals(1000L, during.totalBytes)
+        assertEquals("only one fetch starts", 1, downloader.links.size)
+
+        // A second confirm while downloading is ignored.
+        controller.confirmDownload()
+        assertEquals(1, downloader.links.size)
+
+        gate.complete(Unit)
+        job.join()
+        val done = controller.state.value.download!!
+        assertEquals(DownloadStatus.SUCCESS, done.status)
+        assertEquals("résumé (1).pdf", done.savedName)
+        assertEquals(1000L, done.savedSizeBytes)
+        assertEquals(1000L, done.bytesDownloaded)
+        assertEquals(1000L, done.totalBytes)
+
+        controller.dismissDownload()
+        assertNull(controller.state.value.download)
+        assertEquals(1, downloader.links.size)
+    }
+
+    @Test
+    fun failedDownloadShowsTheHostMessageAndCloseClearsIt() = runBlocking {
+        val controller = controller()
+        online(controller)
+        assertTrue(controller.onLinkClick("/home/user/missing.pdf"))
+        downloader.responder = { _, progress ->
+            progress(12, 100)
+            HostResult.Err("not-found", "File not found.")
+        }
+        controller.confirmDownload()
+        val failed = controller.state.value.download!!
+        assertEquals(DownloadStatus.FAILED, failed.status)
+        assertEquals("File not found.", failed.message)
+        assertNull(failed.savedName)
+        assertEquals(1, downloader.links.size)
+
+        controller.dismissDownload()
+        assertNull(controller.state.value.download)
+    }
+
+    @Test
+    fun offlineAndUnsupportedHostsExplainWhyNoDownloadIsOfferedWithoutAnyRequest() = runBlocking {
+        val offline = controller()
+        offline.setConnection(ChatConnectionUi.Offline("Host unreachable"))
+        assertTrue(offline.onLinkClick("/home/user/report.pdf"))
+        val offlineDialog = offline.state.value.download!!
+        assertEquals(DownloadStatus.UNAVAILABLE, offlineDialog.status)
+        assertTrue(offlineDialog.message!!.contains("Connect to Desk Host"))
+        offline.confirmDownload()
+        assertEquals(DownloadStatus.UNAVAILABLE, offline.state.value.download!!.status)
+        assertTrue(downloader.links.isEmpty())
+
+        val unsupported = controller()
+        unsupported.updateRuntime(
+            hello(TestCapabilities.full.copy(fileDownload = false)),
+            TestCapabilities.full.copy(fileDownload = false),
+        )
+        unsupported.setConnection(ChatConnectionUi.Online)
+        assertTrue(unsupported.onLinkClick("/home/user/report.pdf"))
+        val unsupportedDialog = unsupported.state.value.download!!
+        assertEquals(DownloadStatus.UNAVAILABLE, unsupportedDialog.status)
+        assertTrue(unsupportedDialog.message!!.contains("doesn't support"))
+        unsupported.confirmDownload()
+        assertEquals(DownloadStatus.UNAVAILABLE, unsupported.state.value.download!!.status)
+        assertTrue("unsupported hosts must never be asked to download", downloader.links.isEmpty())
+    }
+
+    @Test
+    fun confirmRechecksOnlineAndCapabilityBeforeFetching() = runBlocking {
+        val lost = controller()
+        online(lost)
+        assertTrue(lost.onLinkClick("/home/user/report.pdf"))
+        lost.setConnection(ChatConnectionUi.Offline("Host went away"))
+        lost.confirmDownload()
+        val lostDialog = lost.state.value.download!!
+        assertEquals(DownloadStatus.UNAVAILABLE, lostDialog.status)
+        assertTrue(lostDialog.message!!.contains("Connect"))
+        assertTrue("offline confirmation must not fetch", downloader.links.isEmpty())
+
+        val demoted = controller()
+        online(demoted)
+        assertTrue(demoted.onLinkClick("/home/user/report.pdf"))
+        val noDownload = TestCapabilities.full.copy(fileDownload = false)
+        demoted.updateRuntime(hello(noDownload), noDownload)
+        demoted.setConnection(ChatConnectionUi.Online)
+        demoted.confirmDownload()
+        val demotedDialog = demoted.state.value.download!!
+        assertEquals(DownloadStatus.UNAVAILABLE, demotedDialog.status)
+        assertTrue(demotedDialog.message!!.contains("doesn't support"))
+        assertTrue(downloader.links.isEmpty())
+    }
+
+    @Test
+    fun cancellingConfirmDownloadStopsWithoutSuccessAndDismissClearsTheDialog() = runBlocking {
+        val controller = controller()
+        online(controller)
+        assertTrue(controller.onLinkClick("/home/user/slow.bin"))
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        downloader.responder = { _, progress ->
+            progress(100, 1000)
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        val job = launch { controller.confirmDownload() }
+        withTimeout(2_000) { started.await() }
+        withTimeout(2_000) {
+            while (controller.state.value.download?.status != DownloadStatus.DOWNLOADING) delay(5)
+        }
+        assertEquals(1, downloader.links.size)
+        job.cancelAndJoin()
+        withTimeout(2_000) { cancelled.await() }
+
+        // ChatScreen invokes dismissDownload after cancelling the job; no success
+        // state appears and no second fetch starts.
+        controller.dismissDownload()
+        assertNull(controller.state.value.download)
+        assertEquals(1, downloader.links.size)
+    }
+
+    @Test
+    fun answerInteractionSendsCustomAndSelectedAnswersAndSurfacesHostErrors() = runBlocking {
+        val controller = controller()
+        online(controller)
+
+        // Single-select custom answer shape.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i1", kind = "choice")))
+        respondWith(
+            "interactions.answer" to {
+                HostResult.Ok(
+                    jsonObjectOf("""{"sessionId":"s1","interactionId":"i1","status":"answered","answer":{"custom":"typed"}}"""),
+                )
+            },
+        )
+        assertNull(
+            controller.answerInteraction(
+                controller.state.value.pendingInteractions.first(),
+                InteractionAnswer(custom = "typed"),
+            ),
+        )
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","interactionId":"i1","answer":{"custom":"typed"}}"""),
+            transport.lastParams(),
+        )
+        assertTrue(controller.state.value.pendingInteractions.isEmpty())
+
+        // Multi-select selected ids plus custom.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i2", kind = "choice")))
+        respondWith(
+            "interactions.answer" to {
+                HostResult.Ok(
+                    jsonObjectOf("""{"sessionId":"s1","interactionId":"i2","status":"answered","answer":{"selected":["a","b"],"custom":"extra"}}"""),
+                )
+            },
+        )
+        assertNull(
+            controller.answerInteraction(
+                controller.state.value.pendingInteractions.first(),
+                InteractionAnswer(selected = listOf("a", "b"), custom = "extra"),
+            ),
+        )
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","interactionId":"i2","answer":{"custom":"extra","selected":["a","b"]}}"""),
+            transport.lastParams(),
+        )
+
+        // Batch question answers preserve custom, selected and explicit skip.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i3", kind = "questions")))
+        respondWith(
+            "interactions.answer" to {
+                HostResult.Ok(
+                    jsonObjectOf("""{"sessionId":"s1","interactionId":"i3","status":"answered","answer":{"answers":[{"questionId":"q1","custom":"typed"},{"questionId":"q2","custom":"note","selected":["a","b"]},{"questionId":"q3","selected":[]}]}}"""),
+                )
+            },
+        )
+        assertNull(
+            controller.answerInteraction(
+                controller.state.value.pendingInteractions.first(),
+                InteractionAnswer(
+                    answers = listOf(
+                        QuestionAnswer(questionId = "q1", custom = "typed"),
+                        QuestionAnswer(questionId = "q2", custom = "note", selected = listOf("a", "b")),
+                        QuestionAnswer(questionId = "q3", selected = emptyList()),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","interactionId":"i3","answer":{"answers":[{"questionId":"q1","custom":"typed"},{"questionId":"q2","custom":"note","selected":["a","b"]},{"questionId":"q3","selected":[]}]}}"""),
+            transport.lastParams(),
+        )
+
+        // Host validation errors stay in the sheet with the pending request intact.
+        controller.onHostEvent(InteractionEvent("s1", "requested", interaction(id = "i4", kind = "choice")))
+        respondWith(
+            "interactions.answer" to {
+                HostResult.Err("bad-request", "That custom answer is not allowed for this question.")
+            },
+        )
+        assertEquals(
+            "That custom answer is not allowed for this question.",
+            controller.answerInteraction(
+                controller.state.value.pendingInteractions.first(),
+                InteractionAnswer(custom = "not allowed"),
+            ),
+        )
+        assertEquals(1, controller.state.value.pendingCount)
+        assertEquals(
+            "That custom answer is not allowed for this question.",
+            controller.state.value.interactionError,
+        )
+        controller.clearInteractionError()
+        assertNull(controller.state.value.interactionError)
     }
 }

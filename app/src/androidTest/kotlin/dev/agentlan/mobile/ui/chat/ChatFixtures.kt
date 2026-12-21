@@ -117,6 +117,8 @@ object ChatFixtures {
         questions: List<dev.agentlan.mobile.proto.InteractionQuestion>? = null,
         defaultValue: String? = null,
         allowEmpty: Boolean? = null,
+        allowCustom: Boolean? = null,
+        multiSelect: Boolean? = null,
         expiresAt: Long? = null,
     ) = Interaction(
         id = id,
@@ -127,6 +129,8 @@ object ChatFixtures {
         questions = questions,
         defaultValue = defaultValue,
         allowEmpty = allowEmpty,
+        allowCustom = allowCustom,
+        multiSelect = multiSelect,
         expiresAt = expiresAt,
         createdAt = 1,
         status = "pending",
@@ -176,6 +180,7 @@ object ChatFixtures {
         runOutcomes: Map<String, String> = emptyMap(),
         runTimings: Map<String, RunTiming> = emptyMap(),
         promptSubmitCount: Int = 0,
+        download: ChatDownloadUiState? = null,
     ) = ChatUiState(
         sessionId = "s1",
         connectionName = "Desk Host",
@@ -204,5 +209,6 @@ object ChatFixtures {
         runOutcomes = runOutcomes,
         runTimings = runTimings,
         promptSubmitCount = promptSubmitCount,
+        download = download,
     )
 }

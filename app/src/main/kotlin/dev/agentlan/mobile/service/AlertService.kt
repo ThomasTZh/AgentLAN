@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 /**
  * The single AgentLAN foreground service. It watches every saved connection
@@ -61,6 +62,7 @@ class AlertService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = WeakReference(this)
         AlertNotifications.ensureChannels(this)
         // Foreground promotion happens in onStartCommand so a stop-only intent
         // that starts this service never flashes the ongoing notification.
@@ -108,6 +110,7 @@ class AlertService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        if (running?.get() === this) running = null
         runnerJob = null
         val graph = (application as AgentLanApp).graph
         val stillEligible = AlertSettings.shouldRunService(graph.connectionStore.state.value.connections)
@@ -144,6 +147,8 @@ class AlertService : Service() {
             }
 
             override fun cancelPendingAlerts() {
+                // The complete stop closes the task: no chat stays on screen.
+                AlertNotifications.chatViews(this@AlertService).clearView()
                 AlertNotifications.cancelAllPending(this@AlertService)
             }
 
@@ -210,6 +215,7 @@ class AlertService : Service() {
                         pinProvider = { id -> graph.pinVault.get(id) },
                         scope = scope,
                         onOps = { op -> applyOp(op) },
+                        chatViews = AlertNotifications.chatViews(this@AlertService),
                     )
                     hub = newHub
                     newHub.start()
@@ -250,6 +256,16 @@ class AlertService : Service() {
         AlertNotifications.cancelForConnections(this, connectionIds)
     }
 
+    /**
+     * Called from the foreground UI when a chat becomes visible. The hub removes
+     * that chat's pending interactions from its live alert state so a following
+     * snapshot or resync cannot repost them; other chats are untouched.
+     */
+    private fun onChatViewed(connectionId: String, sessionId: String) {
+        if (stopping) return
+        hub?.onChatViewed(connectionId, sessionId)
+    }
+
     private fun signature(connections: List<SavedConnection>): String = connections.joinToString("|") {
         "${it.id}:${it.name}:${it.baseUrl}:${it.alertsEnabled}:${it.pinSaved}:${it.harness.orEmpty()}"
     }
@@ -260,6 +276,15 @@ class AlertService : Service() {
 
         /** Explicit Stop AgentLAN: runs the same complete stop as the Recents swipe. */
         const val ACTION_STOP = "dev.agentlan.mobile.action.ALERT_STOP"
+
+        /** The running service, if any; weak so a destroyed service is never retained. */
+        @Volatile
+        private var running: WeakReference<AlertService>? = null
+
+        /** Tells the live alert engine that the foreground app is showing a chat. */
+        fun notifyChatViewed(connectionId: String, sessionId: String) {
+            running?.get()?.onChatViewed(connectionId, sessionId)
+        }
     }
 }
 

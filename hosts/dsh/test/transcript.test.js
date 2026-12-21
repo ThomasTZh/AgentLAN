@@ -27,7 +27,7 @@ function userMessage(seq, { id = `u${seq}`, rpcId, text = 'Hello', source = { ki
   });
 }
 
-function assistantMessage(seq, { turn = 1, step = 1, text = 'Hi', reasoning = '', toolCalls = [], model = 'deepseek-flash', provider = 'deepseek-official', interrupted = false, id = `a_${turn}_${step}` } = {}) {
+function assistantMessage(seq, { turn = 1, step = 1, text = 'Hi', reasoning = '', toolCalls = [], model = 'deepseek-flash', provider = 'deepseek-official', interrupted = false, id = `a_${turn}_${step}`, stream = [] } = {}) {
   const content = [];
   if (reasoning) content.push({ type: 'reasoning', text: reasoning });
   if (text) content.push({ type: 'text', text });
@@ -36,7 +36,7 @@ function assistantMessage(seq, { turn = 1, step = 1, text = 'Hi', reasoning = ''
     turn,
     step,
     message: { id, role: 'assistant', source: { kind: 'model', provider, model }, content },
-    stream: [],
+    stream,
     ...(interrupted ? { interrupted: true } : {}),
   });
 }
@@ -349,9 +349,18 @@ test('live replay round-trips to the historical transcript (normalized events ro
     reasoning: [{ type: 'block-start', index: 0, blockType: 'reasoning' }, { type: 'reasoning-delta', index: 0, text: 'planning ' }, { type: 'reasoning-delta', index: 0, text: 'answer' }],
     text: [{ type: 'block-start', index: 1, blockType: 'text' }, { type: 'text-delta', index: 1, text: 'Streamed ' }, { type: 'text-delta', index: 1, text: 'answer' }],
   });
+  // Real DSH assistant/message events carry the compact stream with the same
+  // chunk timestamps as the live frames; a history rebuild uses these start
+  // times so live and historical items round-trip exactly.
+  const turn2Stream = [
+    { type: 'chunk', time: T0, chunk: { type: 'block-start', index: 0, blockType: 'reasoning' } },
+    { type: 'reasoning-chunks', time0: T0, index: 0, dt: [0, 0], texts: ['planning ', 'answer'] },
+    { type: 'chunk', time: T0, chunk: { type: 'block-start', index: 1, blockType: 'text' } },
+    { type: 'text-chunks', time0: T0, index: 1, dt: [0, 0], texts: ['Streamed ', 'answer'] },
+  ];
   const fullEvents = [
     ...historyBeforeTurn2Answer,
-    assistantMessage(9, { turn: 2, step: 1, reasoning: 'planning answer', text: 'Streamed answer' }),
+    assistantMessage(9, { turn: 2, step: 1, reasoning: 'planning answer', text: 'Streamed answer', stream: turn2Stream }),
     turnEnd(10, 2, { kind: 'completed' }),
   ];
   const historical = TranscriptState.fromEvents('s1', fullEvents, { runIdForTurn: (turn) => `run_turn_${turn}` }).snapshot();

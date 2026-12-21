@@ -12,6 +12,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -34,9 +35,12 @@ class FakeHost(
     val wsAttempts = AtomicInteger(0)
     val wsConnections = AtomicInteger(0)
     val uploadCount = AtomicInteger(0)
+    val downloadCount = AtomicInteger(0)
     val helloCount = AtomicInteger(0)
     val validTokens = ConcurrentHashMap.newKeySet<String>()
     val loginPins = CopyOnWriteArrayList<String>()
+    val downloadPaths = CopyOnWriteArrayList<String>()
+    val downloadCookies = CopyOnWriteArrayList<String?>()
     val commandEnvelopes = CopyOnWriteArrayList<JsonObject>()
     val helloMessages = CopyOnWriteArrayList<String>()
     val lastCookieHeader = AtomicReference<String?>(null)
@@ -53,6 +57,23 @@ class FakeHost(
 
     @Volatile
     var uploadResponseCode: Int? = null
+
+    @Volatile
+    var downloadResponseCode: Int? = null
+
+    @Volatile
+    var downloadErrorBody: String =
+        """{"type":"error","code":"bad-request","message":"Download refused."}"""
+
+    @Volatile
+    var fileDownloadEnabled: Boolean = true
+
+    @Volatile
+    var downloadBody: ByteArray = "downloaded report".toByteArray()
+
+    @Volatile
+    var downloadContentDisposition: String =
+        "attachment; filename=\"report.txt\"; filename*=UTF-8''report.txt"
 
     @Volatile
     var infoBodyOverride: String? = null
@@ -84,9 +105,9 @@ class FakeHost(
     }
 
     fun capabilitiesJson(): String =
-        """{"rename":true,"delete":true,"pin":true,"archive":true,"search":true,"create":true,"browse":true,"modelPicker":true,"thinkingPicker":true,"images":true,"files":true,"editMessage":true,"retryMessage":true,"stop":true,"interactions":true,"alerts":true,"deliveryTicks":false,"liveFollow":true}"""
+        """{"rename":true,"delete":true,"pin":true,"archive":true,"search":true,"create":true,"browse":true,"modelPicker":true,"thinkingPicker":true,"images":true,"files":true,"editMessage":true,"retryMessage":true,"stop":true,"interactions":true,"alerts":true,"deliveryTicks":false,"liveFollow":true,"fileDownload":$fileDownloadEnabled,"questionCustomAnswers":true}"""
 
-    fun infoJson(): String = infoBodyOverride ?: """{"protocol":$protocol,"harness":"$harness","name":"$displayName","version":"0.1.0","capabilities":${capabilitiesJson()},"auth":{"cookie":"agentlan_session","pinLength":6},"endpoints":{"info":"/agentlan/v1/info","login":"/agentlan/v1/login","logout":"/agentlan/v1/logout","upload":"/agentlan/v1/upload","ws":"/agentlan/v1/ws"},"upload":{"maxFileBytes":26214400,"maxFiles":4},"futureField":{"ignored":true}}"""
+    fun infoJson(): String = infoBodyOverride ?: """{"protocol":$protocol,"harness":"$harness","name":"$displayName","version":"0.1.0","capabilities":${capabilitiesJson()},"auth":{"cookie":"agentlan_session","pinLength":6},"endpoints":{"info":"/agentlan/v1/info","login":"/agentlan/v1/login","logout":"/agentlan/v1/logout","upload":"/agentlan/v1/upload","ws":"/agentlan/v1/ws","download":"/agentlan/v1/download"},"upload":{"maxFileBytes":26214400,"maxFiles":4},"futureField":{"ignored":true}}"""
 
     fun helloJson(): String =
         """{"type":"hello","protocol":$helloProtocol,"harness":"${helloHarness ?: harness}","name":"$displayName","version":"0.1.0","serverTime":1800000000000,"capabilities":${capabilitiesJson()},"models":[{"id":"deepseek-flash","label":"DeepSeek Flash","provider":"deepseek","supportsVision":false,"supportsThinking":true}],"thinking":[{"id":"low","label":"Low"},{"id":"high","label":"High"}],"defaultModel":"deepseek-flash","defaultThinking":"low","futureField":42}"""
@@ -165,6 +186,34 @@ class FakeHost(
                             200,
                             """{"attachments":[{"id":"up_1","name":"note.txt","mime":"text/plain","size":5,"kind":"file","sha256":"abc"}]}""",
                         )
+                    }
+                }
+
+                path == "/agentlan/v1/download" && method == "GET" -> {
+                    downloadCount.incrementAndGet()
+                    downloadPaths.add(request.requestUrl?.queryParameter("path") ?: "")
+                    downloadCookies.add(request.getHeader("Cookie"))
+                    val token = tokenFrom(request)
+                    val forced = downloadResponseCode
+                    when {
+                        forced != null -> json(forced, downloadErrorBody)
+
+                        token == null || !validTokens.contains(token) -> json(
+                            401,
+                            """{"type":"error","code":"unauthorized","message":"Missing session."}""",
+                        )
+
+                        else -> {
+                            val body = downloadBody
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/octet-stream")
+                                .setHeader("Content-Length", body.size.toString())
+                                .setHeader("Content-Disposition", downloadContentDisposition)
+                                .setHeader("Cache-Control", "no-store")
+                                .setHeader("X-Content-Type-Options", "nosniff")
+                                .setBody(Buffer().write(body))
+                        }
                     }
                 }
 

@@ -691,6 +691,90 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     throw new HostError('bad-request', 'The DSH host could not complete that request.');
   }
 
+  /**
+   * Resolve one AgentLAN selection against the live DSH LLM registry the same
+   * way DSH's controller does, materializing adapter defaults without touching
+   * the saved default selection.
+   */
+  async function resolveSessionSelection({ provider, model, reasoningEffort }) {
+    const request = {
+      provider,
+      model,
+      ...(typeof reasoningEffort === 'string' && reasoningEffort.length > 0 ? { reasoningEffort } : {}),
+    };
+    const llm = readService(ctx, 'llm');
+    if (!llm || typeof llm.resolveCallConfig !== 'function') return request;
+    try {
+      const resolved = await llm.resolveCallConfig(request);
+      return {
+        provider: typeof resolved?.provider === 'string' && resolved.provider.length > 0 ? resolved.provider : provider,
+        model: typeof resolved?.model === 'string' && resolved.model.length > 0 ? resolved.model : model,
+        ...(typeof resolved?.reasoningEffort === 'string' && resolved.reasoningEffort.length > 0
+          ? { reasoningEffort: resolved.reasoningEffort }
+          : {}),
+      };
+    } catch (error) {
+      const mapped = mapDshError(error);
+      if (mapped !== error) throw mapped;
+      throw new HostError(
+        'bad-request',
+        typeof error?.message === 'string' && error.message.length > 0
+          ? error.message
+          : 'The DSH model selection is unavailable.',
+      );
+    }
+  }
+
+  /**
+   * Install a session-local model/thinking selection.
+   *
+   * DSH's public `sessionController.selectModel` also persists the selection as
+   * the global `agentDefaultModel`, which rewrites the profile patch file and
+   * makes DSH live-reload the profile (dropping connected clients) while the
+   * new-chat command is still in flight. The controller's agent service has
+   * the same session-local install (`selectForNextRequest`, which appends the
+   * durable `model/selection` event) without saving the default. Prefer that
+   * path; fall back to the controller only when the runtime does not expose it.
+   */
+  async function selectSessionModel({ sessionId, provider, model, reasoningEffort }) {
+    const ctrl = controller();
+    const selected = await resolveSessionSelection({ provider, model, reasoningEffort });
+    const sessionAgents = ctrl?.agents;
+    if (
+      sessionAgents &&
+      typeof sessionAgents.resolveAgent === 'function' &&
+      typeof sessionAgents.selectForNextRequest === 'function'
+    ) {
+      let found;
+      try {
+        found = await sessionAgents.resolveAgent(sessionId);
+      } catch (error) {
+        throw mapDshError(error);
+      }
+      if (found && found.error) throw mapDshError(found.error);
+      const agent = found?.agent;
+      if (!agent) throw new HostError('not-found', 'Chat not found.');
+      const install = () => {
+        sessionAgents.selectForNextRequest(agent, selected);
+        return { selected: { ...selected } };
+      };
+      return typeof sessionAgents.serializeImageAdmission === 'function'
+        ? sessionAgents.serializeImageAdmission(agent, install)
+        : install();
+    }
+    try {
+      const result = await ctrl.selectModel({
+        sessionId,
+        provider: selected.provider,
+        model: selected.model,
+        ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
+      });
+      return { selected: result?.selected };
+    } catch (error) {
+      throw mapDshError(error);
+    }
+  }
+
   async function createSession({ workspaceId, cwd, selection } = {}) {
     let created;
     try {
@@ -705,13 +789,11 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error('DSH session creation returned no session id');
     if (selection && typeof selection.provider === 'string' && typeof selection.model === 'string') {
       try {
-        await controller().selectModel({
+        await selectSessionModel({
           sessionId,
           provider: selection.provider,
           model: selection.model,
-          ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort.length > 0
-            ? { reasoningEffort: selection.reasoningEffort }
-            : {}),
+          reasoningEffort: selection.reasoningEffort,
         });
       } catch (error) {
         logger?.warn?.('agentlan: model selection on new DSH session failed', { message: error?.message ?? String(error) });
@@ -804,17 +886,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
   }
 
   async function selectModel({ sessionId, provider, model, reasoningEffort }) {
-    try {
-      const result = await controller().selectModel({
-        sessionId,
-        provider,
-        model,
-        ...(typeof reasoningEffort === 'string' && reasoningEffort.length > 0 ? { reasoningEffort } : {}),
-      });
-      return { selected: result?.selected };
-    } catch (error) {
-      throw mapDshError(error);
-    }
+    return selectSessionModel({ sessionId, provider, model, reasoningEffort });
   }
 
   async function listWorkspaces() {

@@ -5,7 +5,10 @@ import dev.agentlan.mobile.data.CollapseTiming
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.net.AgentLanHttp
+import dev.agentlan.mobile.net.HostFileLinks
+import dev.agentlan.mobile.net.HostLinkTarget
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.net.LocalFileLink
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Attachment
 import dev.agentlan.mobile.proto.Capabilities
@@ -26,6 +29,7 @@ import dev.agentlan.mobile.proto.TranscriptEvent
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.UploadLimits
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +65,18 @@ class ChatController(
     private val now: () -> Long = System::currentTimeMillis,
     /** Interaction to show first when opened from an alert notification (deep link). */
     private var focusInteractionId: String? = null,
+    /**
+     * Reports the history snapshot's authoritative run state to the chat list
+     * (host `sessions.open`, including reconnect, or cached transcript history).
+     * `activeRun` is the host runtime truth; the summary's `running` flag may be
+     * stale.
+     */
+    private val onSessionHistory: suspend (sessionId: String, summary: SessionSummary?, activeRun: ActiveRun?) -> Unit =
+        { _, _, _ -> },
+    /** Streams a validated local-file link into Android Downloads; gated before any request. */
+    private val downloader: ChatDownloader = ChatDownloader { _, _ ->
+        HostResult.Err("not-supported", "This host does not support file downloads.")
+    },
 ) {
     private val _state = MutableStateFlow(ChatUiState(sessionId = sessionId, connectionName = connectionName))
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -68,6 +84,9 @@ class ChatController(
     private val attachmentBytes = LinkedHashMap<String, ByteArray>()
     private var attachmentCounter = 0
     private var uploadLimits = UploadLimits()
+
+    /** True once the host history snapshot loaded; cached history must not overwrite it. */
+    private var hostHistoryLoaded = false
 
     /**
      * Applies the host runtime snapshot. A non-null [hello] is a full catalog
@@ -149,16 +168,20 @@ class ChatController(
     suspend fun loadCached() {
         val cached = cache.loadTranscript(connectionId, sessionId)
         if (cached != null) {
+            var applied = false
             _state.update { current ->
                 if (current.items.isNotEmpty() || current.session != null) {
                     current
                 } else {
+                    applied = true
                     val deliveries = LinkedHashMap(current.deliveries)
                     for (item in cached.items) {
                         item.delivery?.let { deliveries[item.id] = mergeDelivery(deliveries[item.id], it)!! }
                     }
                     current.copy(
-                        session = cached.session,
+                        // Cached history's active run is the chat's own evidence
+                        // of running; keep the summary flag aligned with it.
+                        session = cached.session?.copy(running = cached.activeRun != null),
                         items = sortTranscript(cached.items),
                         deliveries = deliveries,
                         pendingInteractions = orderPending(cached.pendingInteractions),
@@ -166,6 +189,13 @@ class ChatController(
                         loading = false,
                     )
                 }
+            }
+            if (applied && !hostHistoryLoaded) {
+                onSessionHistory(
+                    sessionId,
+                    cached.session?.copy(running = cached.activeRun != null),
+                    cached.activeRun,
+                )
             }
         }
         loadDraftIfNeeded()
@@ -177,13 +207,16 @@ class ChatController(
         when (val result = commands.sessionsOpen(sessionId)) {
             is HostResult.Ok -> {
                 val open = result.value
+                // `activeRun` is the host runtime truth; the summary's running
+                // flag can lag behind it (and is stale on some hosts).
+                val settledSession = open.session.copy(running = open.activeRun != null)
                 val deliveries = LinkedHashMap(_state.value.deliveries)
                 for (item in open.transcript.items) {
                     item.delivery?.let { deliveries[item.id] = mergeDelivery(deliveries[item.id], it)!! }
                 }
                 _state.update { current ->
                     current.copy(
-                        session = open.session,
+                        session = settledSession,
                         items = sortTranscript(open.transcript.items),
                         deliveries = deliveries,
                         pendingInteractions = orderPending(open.pendingInteractions),
@@ -195,6 +228,8 @@ class ChatController(
                         thinkingSelectionSuppressed = false,
                     )
                 }
+                hostHistoryLoaded = true
+                onSessionHistory(sessionId, settledSession, open.activeRun)
                 loadDraftIfNeeded()
                 persistSnapshot()
             }
@@ -246,9 +281,11 @@ class ChatController(
         when (event.action) {
             "updated" -> {
                 val summary = event.summary ?: return
-                _state.update {
-                    it.copy(
-                        session = summary,
+                _state.update { current ->
+                    current.copy(
+                        // Keep the cached summary's running flag aligned with the
+                        // chat's live active run, never a stale host flag.
+                        session = summary.copy(running = current.activeRun != null),
                         sessionDeleted = false,
                         thinkingSelectionSuppressed = false,
                     )
@@ -325,6 +362,7 @@ class ChatController(
                         runTimings = it.runTimings + (event.runId to RunTiming(startedAt = event.startedAt, endedAt = null)),
                         runError = null,
                         stopping = false,
+                        session = it.session?.copy(running = true),
                     )
                 }
                 persistSnapshot()
@@ -371,6 +409,8 @@ class ChatController(
             stopping = false,
             runOutcomes = runOutcomes + (event.runId to event.status),
             runTimings = runTimings + (event.runId to RunTiming(startedAt = startedAt, endedAt = event.endedAt)),
+            // A settled turn never keeps a cached Working flag.
+            session = session?.copy(running = false),
         )
     }
 
@@ -383,13 +423,17 @@ class ChatController(
     private suspend fun refreshSessionSummary(provided: SessionSummary?) {
         if (_state.value.sessionDeleted) return
         val summary = provided?.takeIf { it.id == sessionId } ?: fetchSessionSummaryFromList() ?: return
+        // The terminal run already cleared this chat's active run; a host
+        // summary that still says running=true is stale (DSH can publish the
+        // terminal run before its agent status flips) and must not be cached.
+        val settledSummary = if (summary.running) summary.copy(running = false) else summary
         _state.update { current ->
             if (current.sessionDeleted) {
                 current
             } else {
                 // A session summary update is the reconciliation point after a
                 // failed thinking fallback.
-                current.copy(session = summary, thinkingSelectionSuppressed = false)
+                current.copy(session = settledSummary, thinkingSelectionSuppressed = false)
             }
         }
         persistSnapshot()
@@ -462,6 +506,153 @@ class ChatController(
 
     fun dismissRunError() {
         _state.update { it.copy(runError = null) }
+    }
+
+    /**
+     * Handles a link tapped in an assistant answer. External links return
+     * false so MarkdownView's normal http(s) opening is preserved. A local
+     * absolute path / file:// URI is always handled here (never sent to a
+     * browser): when the active host is online and advertises `fileDownload`
+     * it opens the confirmation dialog without fetching anything; otherwise it
+     * opens an informational dialog explaining why no download is offered.
+     */
+    fun onLinkClick(url: String): Boolean {
+        val current = _state.value
+        return when (val target = HostFileLinks.classify(url)) {
+            HostLinkTarget.External -> false
+
+            is HostLinkTarget.InvalidLocal -> {
+                _state.update { state ->
+                    state.copy(
+                        download = ChatDownloadUiState(
+                            link = null,
+                            displayName = "file",
+                            path = target.rawUrl,
+                            status = DownloadStatus.UNAVAILABLE,
+                            message = target.message,
+                        ),
+                    )
+                }
+                true
+            }
+
+            is HostLinkTarget.LocalFile -> {
+                val unavailable = when {
+                    !current.online -> "Connect to $connectionName to download files."
+                    !current.capabilities.fileDownload -> "This host doesn't support file downloads."
+                    else -> null
+                }
+                _state.update { state ->
+                    state.copy(
+                        download = ChatDownloadUiState(
+                            link = target.link,
+                            displayName = target.link.displayName,
+                            path = target.link.hostPath,
+                            status = if (unavailable == null) DownloadStatus.CONFIRM else DownloadStatus.UNAVAILABLE,
+                            message = unavailable,
+                        ),
+                    )
+                }
+                true
+            }
+        }
+    }
+
+    /**
+     * Confirms the pending local-file download. Nothing was requested before
+     * this call. Re-checks online/capability first, then streams through the
+     * injected [ChatDownloader] with progress; success/failure update the
+     * dialog. Cancellation cancels the caller's coroutine and the downloader
+     * aborts any pending destination; `dismissDownload()` clears the dialog.
+     */
+    suspend fun confirmDownload() {
+        val pending = _state.value.download ?: return
+        if (pending.status != DownloadStatus.CONFIRM) return
+        val link = pending.link ?: return
+        val current = _state.value
+        if (!current.online) {
+            updateDownloadFor(link) {
+                it.copy(
+                    status = DownloadStatus.UNAVAILABLE,
+                    message = "Connect to $connectionName to download files.",
+                )
+            }
+            return
+        }
+        if (!current.capabilities.fileDownload) {
+            updateDownloadFor(link) {
+                it.copy(
+                    status = DownloadStatus.UNAVAILABLE,
+                    message = "This host doesn't support file downloads.",
+                )
+            }
+            return
+        }
+        _state.update { state ->
+            val dialog = state.download ?: return@update state
+            if (dialog.status != DownloadStatus.CONFIRM || dialog.link != link) return@update state
+            state.copy(
+                download = dialog.copy(
+                    status = DownloadStatus.DOWNLOADING,
+                    bytesDownloaded = 0L,
+                    totalBytes = null,
+                    message = null,
+                ),
+            )
+        }
+        val result = try {
+            downloader.download(link) { bytes, total ->
+                _state.update { state ->
+                    val dialog = state.download ?: return@update state
+                    if (dialog.status != DownloadStatus.DOWNLOADING || dialog.link != link) return@update state
+                    state.copy(
+                        download = dialog.copy(
+                            bytesDownloaded = bytes.coerceAtLeast(0L),
+                            totalBytes = total?.takeIf { it >= 0L },
+                        ),
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+        when (result) {
+            is HostResult.Ok -> {
+                val saved = result.value
+                updateDownloadFor(link) {
+                    it.copy(
+                        status = DownloadStatus.SUCCESS,
+                        bytesDownloaded = saved.sizeBytes.coerceAtLeast(0L),
+                        totalBytes = it.totalBytes ?: saved.sizeBytes.coerceAtLeast(0L),
+                        savedName = saved.displayName,
+                        savedSizeBytes = saved.sizeBytes,
+                        message = null,
+                    )
+                }
+            }
+
+            is HostResult.Err -> {
+                updateDownloadFor(link) {
+                    it.copy(
+                        status = DownloadStatus.FAILED,
+                        message = result.message.ifBlank { "The file could not be downloaded." },
+                    )
+                }
+            }
+        }
+    }
+
+    /** Dismisses the download dialog; the caller cancels any active download job first. */
+    fun dismissDownload() {
+        _state.update { it.copy(download = null) }
+    }
+
+    private fun updateDownloadFor(link: LocalFileLink, transform: (ChatDownloadUiState) -> ChatDownloadUiState) {
+        _state.update { state ->
+            val dialog = state.download ?: return@update state
+            if (dialog.link != link) return@update state
+            state.copy(download = transform(dialog))
+        }
     }
 
     fun clearInteractionError() {

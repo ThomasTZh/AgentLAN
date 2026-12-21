@@ -89,25 +89,40 @@ test('pairing HTML escapes values and shows the PIN, addresses, URI and fields',
   assert.ok(noLan.includes('data-pin="012345"'));
 });
 
-test('console pairing block prints address, PIN, mDNS, URI, page and QR fields', () => {
+test('console pairing block prints only the full LAN address and PIN lines', () => {
   const text = renderConsolePairing(info());
-  assert.match(text, /AgentLAN DSH host: Desk DSH \(harness dsh, protocol v1\)/);
-  assert.match(text, /Address: 192\.168\.0\.15:3083/);
-  assert.match(text, /Address: 10\.0\.0\.8:3083/);
-  assert.match(text, /PIN: 012345 \(stored in \/home\/me\/\.config\/agentlan\/dsh\/pin\)/);
-  assert.match(text, /mDNS: _agentlan\._tcp\.local TXT version=1 harness=dsh name=Desk DSH/);
-  assert.match(text, /Pairing URI \(QR payload\): agentlan:\/\/pair\?v=1&host=192\.168\.0\.15&port=3083&pin=012345&harness=dsh&name=Desk\+DSH/);
-  assert.match(text, /Pairing page \(this computer only\): http:\/\/127\.0\.0\.1:3083\/pair/);
-  assert.match(text, /QR fields: host=192\.168\.0\.15 port=3083 pin=012345 harness=dsh name=Desk DSH/);
-  assert.match(text, /QR fields: host=10\.0\.0\.8 port=3083 pin=012345 harness=dsh name=Desk DSH/);
+  assert.equal(
+    text,
+    '  Address: 192.168.0.15:3083\n' +
+      '  Address: 10.0.0.8:3083\n' +
+      '  PIN: 012345\n',
+  );
+  // No title line, and the loopback page does not render a scannable QR code,
+  // so its URL is not advertised; mDNS, pairing URIs, QR fields, the host name
+  // and the PIN path stay off the banner.
+  for (const absent of [
+    'AgentLAN DSH host',
+    'Desk DSH',
+    'mDNS:',
+    'Pairing URI',
+    'QR fields',
+    'Pairing page',
+    '/pair',
+    'stored in',
+    'harness',
+    'protocol',
+  ]) {
+    assert.ok(!text.includes(absent), `console banner must not contain ${absent}`);
+  }
 
   const bare = renderConsolePairing(info({ addresses: [], mdns: false, pinFile: undefined }));
-  assert.match(bare, /Address: <no private LAN address detected>:3083/);
-  assert.match(bare, /PIN: 012345\n/);
-  assert.ok(!bare.includes('mDNS:'));
-  assert.ok(!bare.includes('Pairing URI'));
-  assert.ok(!bare.includes('QR fields'));
-  assert.ok(bare.includes('http://127.0.0.1:3083/pair'));
+  assert.equal(
+    bare,
+    '  Address: <no private LAN address detected>:3083\n' +
+      '  PIN: 012345\n',
+  );
+  assert.ok(!bare.includes('AgentLAN DSH host'));
+  assert.ok(!bare.includes('http://127.0.0.1:3083/pair'));
 });
 
 test('pairing handler serves only loopback GET requests and never leaks the PIN to LAN peers', () => {

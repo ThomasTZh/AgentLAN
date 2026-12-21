@@ -34,12 +34,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +53,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.alerts.ChatDeepLink
 import dev.agentlan.mobile.data.ConnectionsFile
@@ -104,6 +109,8 @@ fun ChatListScreen(
     onOpenSettings: () -> Unit = {},
     deepLink: ChatDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {},
+    onChatViewed: (connectionId: String, sessionId: String) -> Unit = { _, _ -> },
+    onChatLeft: (connectionId: String, sessionId: String) -> Unit = { _, _ -> },
 ) {
     val phase by runtime.phase.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -183,6 +190,69 @@ fun ChatListScreen(
         onDeepLinkConsumed()
     }
 
+    // Viewing a chat auto-dismisses its alert notifications. The chat counts as
+    // viewed while it is the open chat (opened from the list, a deep link, a new
+    // chat or a notification) and the app is at least STARTED: opening it clears
+    // its posted notifications, returning from the background clears any that
+    // arrived meanwhile, and leaving the chat or backgrounding lets later new
+    // alerts notify again. Other chats' notifications stay untouched.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Returning to the foreground refreshes the list (refresh on focus and on
+    // reconnect), so runs that settled while AgentLAN was in the background
+    // leave Working even for chats this connection never opened.
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                scope.launch { controller.refresh() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val currentOnChatViewed by rememberUpdatedState(onChatViewed)
+    val currentOnChatLeft by rememberUpdatedState(onChatLeft)
+    // The viewed chat is tracked as state, not as "effect entered/exited":
+    // if the effect is re-registered for the same still-open chat (for example
+    // when the lifecycle owner identity changes), no chatLeft/chatViewed churn
+    // is emitted and the viewed mark never clears transiently. Only leaving
+    // the screen (key Unit) withdraws it on disposal; lifecycle ON_STOP and
+    // leaving/backgrounding the chat move the state to null through sync.
+    val viewedChat = remember { ViewedChatTracker() }
+    DisposableEffect(Unit) {
+        onDispose { viewedChat.clear(currentOnChatLeft) }
+    }
+    DisposableEffect(connection.id, openSessionId, lifecycleOwner) {
+        val viewedConnectionId = connection.id
+        val viewedSessionId = openSessionId
+        var started = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        fun syncViewed() {
+            val target = if (started && viewedSessionId != null) {
+                viewedConnectionId to viewedSessionId
+            } else {
+                null
+            }
+            viewedChat.sync(target, currentOnChatViewed, currentOnChatLeft)
+        }
+        syncViewed()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    started = true
+                    syncViewed()
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    started = false
+                    syncViewed()
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val openChatId = openSessionId
     if (openChatId != null) {
         ChatScreen(
@@ -193,13 +263,21 @@ fun ChatListScreen(
             onBack = {
                 openSessionId = null
                 focusInteractionId = null
-                scope.launch { controller.loadDrafts() }
+                scope.launch {
+                    controller.loadDrafts()
+                    // Returning to the list is a focus refresh: pick up run
+                    // states that changed while the chat was open.
+                    controller.refresh()
+                }
             },
             onUpdatePin = { onEditConnection(connection) },
             onReconnect = onReconnect,
             focusInteractionId = focusInteractionId,
             workDetailsMode = workDetailsMode,
             collapseTiming = collapseTiming,
+            onSessionHistory = { sessionId, summary, activeRun ->
+                controller.observeHistory(sessionId, summary, activeRun)
+            },
         )
         return
     }

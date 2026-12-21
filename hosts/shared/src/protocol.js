@@ -18,6 +18,7 @@ export const PATHS = Object.freeze({
   login: '/agentlan/v1/login',
   logout: '/agentlan/v1/logout',
   upload: '/agentlan/v1/upload',
+  download: '/agentlan/v1/download',
   ws: '/agentlan/v1/ws',
 });
 
@@ -124,6 +125,8 @@ export const CAPABILITY_KEYS = Object.freeze([
   'liveFollow',
   'sandboxPolicy',
   'agentUpdates',
+  'fileDownload',
+  'questionCustomAnswers',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -148,6 +151,8 @@ export const CAPABILITY_LABELS = Object.freeze({
   liveFollow: 'live session following',
   sandboxPolicy: 'sandbox policy',
   agentUpdates: 'agent updates',
+  fileDownload: 'downloading host files',
+  questionCustomAnswers: 'custom question answers',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */
@@ -294,6 +299,12 @@ function normalizeString(value, name, { minLength = 1, maxLength = 65536, trim =
 function optionalString(value, name, options) {
   if (value === undefined || value === null) return undefined;
   return normalizeString(value, name, options);
+}
+
+function normalizeStringList(value, name, { maxItems = 256, maxLength = 512 } = {}) {
+  if (!Array.isArray(value)) bad(`${name} must be an array`);
+  if (value.length > maxItems) bad(`${name} must contain at most ${maxItems} entries`);
+  return value.map((item, index) => normalizeString(item, `${name}[${index}]`, { maxLength }));
 }
 
 function normalizeBoolean(value, name) {
@@ -461,6 +472,13 @@ export function normalizeAnswerShape(raw) {
   if (raw.text !== undefined && raw.text !== null) {
     answer.text = normalizeString(raw.text, 'params.answer.text', { minLength: 0, maxLength: 65536 });
   }
+  if (raw.selected !== undefined && raw.selected !== null) {
+    answer.selected = normalizeStringList(raw.selected, 'params.answer.selected');
+  }
+  if (raw.custom !== undefined && raw.custom !== null) {
+    const custom = normalizeString(raw.custom, 'params.answer.custom', { minLength: 0, maxLength: 65536, trim: true });
+    if (custom.length > 0) answer.custom = custom;
+  }
   if (raw.answers !== undefined && raw.answers !== null) {
     if (!Array.isArray(raw.answers)) bad('params.answer.answers must be an array');
     if (raw.answers.length < 1 || raw.answers.length > 64) bad('params.answer.answers must contain 1-64 entries');
@@ -474,14 +492,21 @@ export function normalizeAnswerShape(raw) {
       if (item.text !== undefined && item.text !== null) {
         entry.text = normalizeString(item.text, `${name}.text`, { minLength: 0, maxLength: 65536 });
       }
-      if (entry.optionId === undefined && entry.text === undefined) {
-        bad(`${name} needs optionId or text`);
+      if (item.selected !== undefined && item.selected !== null) {
+        entry.selected = normalizeStringList(item.selected, `${name}.selected`);
+      }
+      if (item.custom !== undefined && item.custom !== null) {
+        const custom = normalizeString(item.custom, `${name}.custom`, { minLength: 0, maxLength: 65536, trim: true });
+        if (custom.length > 0) entry.custom = custom;
+      }
+      if (entry.optionId === undefined && entry.text === undefined && entry.selected === undefined && entry.custom === undefined) {
+        bad(`${name} needs optionId, text, selected or custom`);
       }
       return entry;
     });
   }
   if (Object.keys(answer).length === 0) {
-    bad('params.answer must contain optionId, text or answers');
+    bad('params.answer must contain optionId, text, selected, custom or answers');
   }
   return answer;
 }

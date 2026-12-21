@@ -89,6 +89,7 @@ code, pre { font-family: var(--mono); }
   background: var(--surface); border-right: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 12px; padding: 14px; min-height: 0; overflow-y: auto;
 }
+.sidebar-actions, .search-row, .pairing, .sidebar-footer { flex: 0 0 auto; }
 .sidebar-actions { display: flex; gap: 8px; }
 .sidebar-actions .primary { flex: 1 1 auto; }
 .search-row input { width: 100%; }
@@ -101,7 +102,9 @@ textarea { resize: vertical; width: 100%; }
   font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
   margin: 0 0 8px; font-weight: 600;
 }
-.session-nav { flex: 0 1 auto; min-height: 0; }
+.session-nav {
+  flex: 1 1 auto; min-height: 160px; overflow-y: auto; overscroll-behavior: contain;
+}
 .session-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .session-item {
   width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
@@ -230,7 +233,7 @@ button.option-button:hover, .folder-button:hover, .workspace-button:hover, .sess
 
 @media (max-width: 860px) {
   .workspace-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 42vh; }
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: min(62vh, 520px); }
   .pairing-grid { align-items: center; }
   .item-user { max-width: 92%; }
   .item-assistant, .item-thinking, .item-tool, .item-error, .item-notice { max-width: 100%; }

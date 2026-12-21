@@ -147,10 +147,19 @@ ${fields ? `<h2>QR fields</h2>\n${fields}` : ''}
 `;
 }
 
-/** Render the console pairing block printed when the helper starts. */
+/**
+ * Render the brief console pairing block printed once when the helper starts.
+ *
+ * Only the connection details a person needs on the computer are printed: one
+ * full LAN address line (`host:port`) per detected address and the PIN line.
+ * There is no title line. The loopback pairing page is not advertised here
+ * because this page shows the pairing URI and QR fields as text, not a
+ * scannable QR code. mDNS, pairing URIs, QR fields and the PIN file path remain
+ * available on the loopback page, in `pairingInfo` and in host logs; they do
+ * not belong in the launch banner.
+ */
 export function renderConsolePairing(info) {
   const lines = [];
-  lines.push(`AgentLAN DSH host: ${info.name} (harness ${info.harness}, protocol v1)`);
   if (info.addresses.length > 0) {
     for (const address of info.addresses) {
       lines.push(`  Address: ${address}:${info.port}`);
@@ -158,15 +167,7 @@ export function renderConsolePairing(info) {
   } else {
     lines.push(`  Address: <no private LAN address detected>:${info.port}`);
   }
-  lines.push(`  PIN: ${info.pin}${info.pinFile ? ` (stored in ${info.pinFile})` : ''}`);
-  if (info.mdns) {
-    lines.push(`  mDNS: ${info.mdns.service} TXT version=1 harness=${info.harness} name=${info.name}`);
-  }
-  for (const { uri } of info.uris) lines.push(`  Pairing URI (QR payload): ${uri}`);
-  lines.push(`  Pairing page (this computer only): http://127.0.0.1:${info.port}/pair`);
-  for (const fields of info.qrFields) {
-    lines.push(`  QR fields: host=${fields.host} port=${fields.port} pin=${fields.pin} harness=${fields.harness} name=${fields.name}`);
-  }
+  lines.push(`  PIN: ${info.pin}`);
   return `${lines.join('\n')}\n`;
 }
 

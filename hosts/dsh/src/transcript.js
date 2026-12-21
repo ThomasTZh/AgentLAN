@@ -45,6 +45,29 @@ export function joinReasoningBlocks(content) {
     .join('');
 }
 
+/**
+ * First streamed delta time for each streamed block kind in a DSH
+ * `assistant/message` compact stream. DSH stores the same timestamps on the
+ * live transient frames, so a cold/history rebuild can keep the same createdAt
+ * as the live streamed item instead of the later durable commit time.
+ */
+function streamStartTimes(stream) {
+  const starts = {};
+  if (!Array.isArray(stream)) return starts;
+  for (const entry of stream) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.type === 'reasoning-chunks' && starts.thinking === undefined && typeof entry.time0 === 'number') {
+      starts.thinking = entry.time0;
+    } else if (entry.type === 'text-chunks' && starts.text === undefined && typeof entry.time0 === 'number') {
+      starts.text = entry.time0;
+    } else if (entry.type === 'chunk' && entry.chunk && typeof entry.time === 'number') {
+      if (entry.chunk.type === 'reasoning-delta' && starts.thinking === undefined) starts.thinking = entry.time;
+      else if (entry.chunk.type === 'text-delta' && starts.text === undefined) starts.text = entry.time;
+    }
+  }
+  return starts;
+}
+
 /** Deterministic user item id for one request id minted by the host. */
 export function userItemIdForRequest(requestId) {
   return `user_${requestId}`;
@@ -388,6 +411,8 @@ export class TranscriptState {
     const thinkingId = `think_${turn}_${step}`;
     const textId = `asst_${turn}_${step}`;
     const existingThinking = this.items.get(thinkingId);
+    const existingText = this.items.get(textId);
+    const streamStarts = streamStartTimes(data.stream);
     if (reasoning.length > 0 || existingThinking) {
       const previousText = existingThinking?.text ?? '';
       const delta = reasoning.startsWith(previousText) ? reasoning.slice(previousText.length) : reasoning;
@@ -397,7 +422,12 @@ export class TranscriptState {
         role: 'assistant',
         kind: 'thinking',
         text: reasoning,
-        createdAt: time,
+        // Keep the start time of a streamed item. The durable commit can land
+        // after an Agent Teams update row that arrived while the model was
+        // thinking; using the commit time here would make createdAt-based
+        // client ordering move the thinking row after that update. A rebuild
+        // from the durable log uses the same stored stream start time.
+        createdAt: existingThinking?.createdAt ?? streamStarts.thinking ?? time,
         updatedAt: time,
         status,
         runId: existingThinking?.runId ?? runId,
@@ -405,15 +435,13 @@ export class TranscriptState {
       });
       this.touch(item);
       this.turnOfItem.set(thinkingId, turn);
-      if (!existingThinking && this.items.has(textId)) {
-        // A step's thinking item is shown before its answer even when only the
-        // answer streamed before the commit.
-        const thinkingIndex = this.order.indexOf(thinkingId);
-        const textIndex = this.order.indexOf(textId);
-        if (thinkingIndex > textIndex && textIndex !== -1) {
-          this.order.splice(thinkingIndex, 1);
-          this.order.splice(textIndex, 0, thinkingId);
-        }
+      // A step's thinking item is shown before its answer even when only the
+      // answer streamed before the commit.
+      const thinkingIndex = this.order.indexOf(thinkingId);
+      const textIndex = this.order.indexOf(textId);
+      if (textIndex !== -1 && thinkingIndex > textIndex) {
+        this.order.splice(thinkingIndex, 1);
+        this.order.splice(textIndex, 0, thinkingId);
       }
       if (emit) events.push({
         type: 'thinking',
@@ -426,7 +454,6 @@ export class TranscriptState {
       });
     }
 
-    const existingText = this.items.get(textId);
     if (text.length > 0 || existingText) {
       const previousText = existingText?.text ?? '';
       const delta = text.startsWith(previousText) ? text.slice(previousText.length) : text;
@@ -436,7 +463,7 @@ export class TranscriptState {
         role: 'assistant',
         kind: 'message',
         text,
-        createdAt: time,
+        createdAt: existingText?.createdAt ?? streamStarts.text ?? time,
         updatedAt: time,
         status,
         runId: existingText?.runId ?? runId,

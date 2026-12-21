@@ -31,6 +31,7 @@ test('DSH config defaults point at port 3083, the dsh PIN file and the home root
   assert.equal(config.mdns, true);
   assert.equal(config.allowLoopback, true);
   assert.equal(config.hostVersion, '0.1.0');
+  assert.equal(config.sessionCreateTimeoutMs, 18_000);
   assert.deepEqual(config.capabilities, {});
   assert.deepEqual(defaultDshPaths('/home/example'), {
     dataDir: '/home/example/.config/agentlan/dsh',
@@ -85,6 +86,7 @@ test('DH config validates ports and normalizes option shapes', () => {
       upload: { maxFiles: 2 },
       httpRateLimit: false,
       logLevel: 'debug',
+      sessionCreateTimeoutMs: 250,
       capabilities: { delete: true },
     },
     {},
@@ -96,7 +98,10 @@ test('DH config validates ports and normalizes option shapes', () => {
   assert.deepEqual(custom.upload, { maxFiles: 2 });
   assert.equal(custom.httpRateLimit, false);
   assert.equal(custom.logLevel, 'debug');
+  assert.equal(custom.sessionCreateTimeoutMs, 250);
   assert.deepEqual(custom.capabilities, { delete: true });
+  assert.throws(() => resolveDshConfig({ sessionCreateTimeoutMs: 0 }, {}), TypeError);
+  assert.throws(() => resolveDshConfig({ sessionCreateTimeoutMs: 'soon' }, {}), TypeError);
 
   const mdnsObject = resolveDshConfig({ mdns: { hostLabel: 'desk', addresses: ['192.168.0.15'] } }, {});
   assert.deepEqual(mdnsObject.mdns, { hostLabel: 'desk', addresses: ['192.168.0.15'] });

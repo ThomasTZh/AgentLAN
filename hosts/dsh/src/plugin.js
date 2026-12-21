@@ -17,6 +17,26 @@ export const name = 'agentlan-dsh-host';
 export const inject = ['sessionController', 'workspaceRegistry', 'agents'];
 
 /**
+ * Process-wide marker for the console pairing banner.
+ *
+ * DSH re-applies a plugin row on a live profile reload (for example after a
+ * config-editor write or a host update). The helper host restarts on each
+ * apply, but the launch banner must be printed only once per DSH process.
+ * A process-global symbol also survives an HMR re-import of this module.
+ */
+export const PAIRING_BANNER_PRINTED = Symbol.for('agentlan.dsh-host.pairing-banner-printed');
+
+function printPairingBannerOnce(text) {
+  if (globalThis[PAIRING_BANNER_PRINTED] === true) return;
+  try {
+    process.stdout.write(String(text));
+    globalThis[PAIRING_BANNER_PRINTED] = true;
+  } catch {
+    // Console pairing output must never break host startup.
+  }
+}
+
+/**
  * Start the plugin and return the host state. Used by `apply` and by tests.
  * Cordis plugin callbacks must not return a promise that resolves to a
  * non-function object, so `apply` ignores this promise.
@@ -65,7 +85,12 @@ export function startDshPlugin(ctx, rawConfig = {}) {
       roots: resolved.roots,
       home: resolved.home,
     });
-    const hostState = await createDshHost({ services, config, env: process.env, deps: { logger: log } });
+    const hostState = await createDshHost({
+      services,
+      config,
+      env: process.env,
+      deps: { logger: log, print: printPairingBannerOnce },
+    });
     if (disposed) {
       await hostState.stop();
       return hostState;

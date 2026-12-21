@@ -2,8 +2,8 @@
 
 Status: **settled**. This brief records the product decisions that AgentLAN v1
 implements, followed by the settled **v1.1 additions** in section 18, the
-**v1.2 additions** in section 19, the **v1.3 additions** in section 20 and the
-**v1.4 additions** in section 21. The wire
+**v1.2 additions** in section 19, the **v1.3 additions** in section 20, the
+**v1.4 additions** in section 21 and the **v1.5 additions** in section 22. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -110,8 +110,22 @@ Pi.
      private LAN address, fetches `/info`, detects the harness, then logs in.
   3. **QR scan** where a host offers it (DSH loopback pairing page, Pi desktop
      page); the QR carries the pairing URI from the protocol document.
+- **Local-network access (v1.5):** the app targets Android 17 (API 37) and
+  declares `ACCESS_LOCAL_NETWORK`. On Android 17+ the first time the connect
+  screen is active, an in-app `Allow local network access` rationale appears
+  first and `Allow` opens the system `ACCESS_LOCAL_NETWORK` request (`Not now`
+  launches no request); a denial shows an inline banner
+  `Local network access is off. Allow it to connect to AgentLAN hosts on your
+  Wi-Fi.` with `Allow local network` (which re-shows the rationale) or
+  `Open settings` after a permanent denial, and Settings has a Local network
+  section with the same status and actions. Discovery is gated on the
+  permission, manual entry and QR pairing open the audience first, and a cold
+  start with saved hosts but no permission opens the connect screen with
+  guidance instead of timing out. Android 10-16 shows `No local-network
+  permission is needed on this Android version.` and no local-network prompt.
 - **Nearby-device permission (v1.1):** on Android 13+ the first time the
-  connect screen is active, an in-app rationale explains the
+  connect screen is active (after local network access is allowed on Android
+  17+), an in-app rationale explains the
   `NEARBY_WIFI_DEVICES` permission (`neverForLocation`; no location is used,
   requested or tracked) before the system dialog. `Not now` launches no request
   and keeps manual entry and QR available; a denial shows an inline banner with
@@ -156,6 +170,15 @@ Pi.
   offers whatever actions its host advertises through capabilities.
 - **New chat** always asks for a workspace first (section 8), even if the host
   has a recent workspace list.
+- **Working state (v1.5):** a row shows `Working` only while a live run is
+  confirmed. A terminal run event (finished, stopped, error) settles the row
+  even when the host summary still carries `running`, a history load or
+  reconnect uses the host's `activeRun` rather than the summary flag, a cached
+  list never confirms `Working`, a late stale summary cannot rekindle it
+  until a fresh refresh, and the list refreshes on focus and on returning from
+  a chat. The DSH host settles on `turn/end`, broadcasts the corrected
+  summary, and reconstructs an `activeRun` from a durable open turn only when
+  the live agent is actually running.
 - The list is cached so the last known list is readable offline; a refresh
   happens on focus and on reconnect.
 
@@ -207,7 +230,10 @@ the protocol:
   exact when the newest entry is composed or was measured; never-composed new
   rows use a 56dp estimate. From v1.3, `agentUpdates` notices (below) render
   as collapsed expandable rows inline in the same transcript. The v1.3
-  additions are recorded in section 20 and the v1.4 additions in section 21.
+  additions are recorded in section 20, the v1.4 additions in section 21 and
+  the v1.5 additions in section 22 (green user bubbles at 17/20 width with
+  always-visible ticks, floating user-message arrows, the Work details
+  separator, action-row timestamps and the `Think` label).
 - **Two chat-display settings** (device-local JSON, global across chats,
   defaults Detailed + On completion): `Work details` (Compact, Standard,
   Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
@@ -273,14 +299,22 @@ the protocol:
   sizes follow the selected whole-app text size (16dp/18dp at Small,
   18.4dp/20.7dp at Normal and 20.8dp/23.4dp at Large); the 48dp touch targets,
   labels and placement stay. Navigation and other non-chat icons are
-  unchanged.
+  unchanged. From v1.5 each action row also shows the message's real time in
+  Subtle when the host gives one: the user row is right-aligned with the time
+  immediately left of Copy/Edit (toward the centre), and the assistant row is
+  left-aligned with Copy/Retry followed immediately by the time; the format is
+  `HH:mm` on the same day, `M/d HH:mm` earlier the same year and
+  `y-M-d HH:mm` in another year, and a missing timestamp shows nothing rather
+  than an invented time.
 - **Long-press** uses Android's native text selection on selected text; there
   is no custom long-press context menu replacing text selection.
 
 ### Composer
 
 - One minimal floating input field, with a compact toolbar. No queue, no steer
-  and no voice input.
+  and no voice input. From v1.5 the Add and Send/Stop symbols share the exact
+  vertical centre of the composer box and the message input, with their 48dp
+  touch targets and text-sized glyph rules unchanged.
 - **Attachments:** images from gallery or camera and files from the file picker
   on both harnesses (section 9). Attached items show a preview and can be
   removed before sending; upload progress and failures are visible.
@@ -297,7 +331,11 @@ the protocol:
   source with arbitrary ids, labels and order preserved, the picker refreshes
   when the model catalog or the selected model changes, and known level sets
   are never hardcoded. DeepSeek Flash showing exactly Off/Low/High/Max is a
-  result of that mechanism, not a special case.
+  result of that mechanism, not a special case. From v1.5 a new chat uses the
+  host harness's own new-chat default level (the DSH saved selection or model
+  default; Pi's saved per-model/global default clamped to the chosen model's
+  levels), matching the DSH web/TUI and Pi TUI, and never inherits a level
+  from another chat.
 - **Send** sends the prompt. While the assistant is working, **Stop** replaces
   Send; the user stops before sending anything else. There is no message
   queueing or steering. Send returns once the run is stopped or finished.
@@ -319,6 +357,15 @@ the protocol:
     long prefill shows only Sent.
   - Ticks never downgrade, are per run, and a restored transcript does not
     invent ticks the host cannot reconstruct.
+- **From v1.5 both check glyphs are always visible** at the bottom-right of
+  every user bubble, inside the green bubble: Sent then Read, each 11dp, 19dp
+  together with a slight 3dp overlap. Each glyph is gray when off (Subtle
+  `#3C4043` light / `#BDC1C6` dark) and Accent blue when on (`#1967D2` /
+  `#8AB4F8`); a failed send replaces them with the red Error exclamation
+  (`#C5221F` / `#F28B82`). With no signal, or on a host that does not
+  advertise delivery state, both are shown gray/off instead of hidden. The
+  delivery semantics above, the per-run limit and the no-downgrade rule are
+  unchanged.
 
 ### Approvals and questions
 
@@ -332,6 +379,15 @@ the protocol:
   batch). Host timeouts are shown and expired interactions are removed.
 - A pending interaction is part of the session snapshot, so reconnecting or
   opening the chat shows it again with the decision ready.
+- **Custom typed answers (v1.5).** On a host advertising
+  `questionCustomAnswers` (DSH), choice and question sheets match DSH web: a
+  `Type your answer` row for single- and multi-select questions, checkbox rows
+  for multi-select, a `Skip` action only when the question allows an empty
+  answer (sent as `{selected: []}`), and the same per question in a batch. A
+  single-select custom answer replaces the option; a multi-select custom
+  answer is sent with the selected option ids; a blank answer disables Submit;
+  host validation errors stay inline for retry. Hosts without the capability
+  (Pi) keep the earlier option-only behaviour.
 
 ---
 
@@ -354,7 +410,12 @@ the protocol:
   ids/labels/order, refresh before `hello`/`/info` and on catalog or
   selected-model changes, and broadcast a full `catalog` replacement; session
   summaries are republished when a catalog refresh changes a model's valid
-  levels. The app filters the picker to the selected model's current levels
+  levels. From v1.5, `sessions.create` without `model`/`thinking` follows the
+  harness's own new-chat default selection (DSH `agentDefaultModel` without
+  rewriting it; Pi's per-model/global default clamped to the chosen model's
+  levels) and never carries a level from another chat; see
+  [host-protocol.md](host-protocol.md) section 9.3. The app filters the picker
+  to the selected model's current levels
   and falls back safely on older hosts or rejected changes.
 
 ---
@@ -393,6 +454,31 @@ the protocol:
   LAN peers only, loopback pairing/desktop interfaces restricted to loopback,
   default ports (DSH 3083, Pi 7691), and a pairing page/console output with the
   PIN and QR fields.
+- **DSH console banner (v1.5):** the launch print is exactly one
+  `Address: <host>:<port>` line per detected LAN address (or the no-address
+  fallback) and one `PIN: <pin>` line, with no title line, mDNS line, pairing
+  URI, QR fields or pairing-page URL (the loopback `/pair` page draws no
+  scannable QR bitmap, so its URL is omitted). It prints at most once per DSH
+  process even when DSH re-applies the plugin on a live profile reload; the
+  pairing page and host logs are unchanged.
+- **Pi desktop page (v1.5):** the chat list keeps its own scrolling area
+  with a 160px minimum and the sidebar/actions/pairing/footer blocks no longer
+  shrink, so the list never paints over the Pair phone/QR/PIN/URI/LAN block at
+  desktop or narrow (<=860px, sidebar capped at `min(62vh, 520px)`) widths.
+- **Local-file downloads (v1.5):** both hosts advertise `fileDownload` and
+  serve authenticated `GET /agentlan/v1/download?path=...` for any regular
+  file readable by the host account (an absolute path or `file://` URI).
+  Unauthenticated requests are rejected first, capability-false hosts return
+  `not-supported`, and directories, non-regular or unreadable files, relative
+  paths and bad methods are rejected with clear errors. Responses stream with
+  exact length, a safe Unicode `Content-Disposition`, no-store and nosniff
+  headers; paths and filenames are never logged. The security boundary is in
+  [security.md](security.md) section 5.2.
+- **Question custom answers (v1.5):** both hosts advertise the additive
+  `questionCustomAnswers` flag; DSH is `true` and maps DSH web's
+  `{id, selected, custom?}` answer shape in both directions (single-select
+  custom is exclusive, multi-select keeps selected plus custom, skip is
+  `{selected: []}`), while Pi is `false` and sends no rich fields.
 
 ---
 
@@ -416,6 +502,13 @@ the protocol:
   explanation, and a battery-optimization shortcut is offered when needed.
 - Nothing is auto-sent from a notification. Answering an interaction happens in
   the sheet, not as a chat prompt.
+- **Viewed-chat auto-dismiss (v1.5).** Viewing a chat (from the list, a deep
+  link, a notification, a new chat, or returning to the app with the chat
+  open) automatically withdraws that chat's pending approvals, questions, runs
+  and chat errors. Only that chat's notifications are cleared; other chats,
+  other connections and host-level alerts are untouched. A dismissed pending
+  interaction is not reposted on later snapshots, reconnects or service
+  restarts, and new interactions after leaving the chat notify again.
 - **Full background stop (v1.1):** removing AgentLAN from Android's Recents
   screen, or the explicit `Stop AgentLAN` action in Settings > Background or on
   the ongoing notification, stops the alert service and every watcher, withdraws
@@ -495,6 +588,16 @@ the protocol:
   circular `surface` button with a 3dp primary tonal elevation (and 3dp
   shadow) and an Accent 24dp down arrow; the v1.3 pill record is kept in
   section 20. Chat action glyphs changed sizes with the preset, not colours.
+- **v1.5 colour changes (recorded in [theme.md](theme.md) section 10).** The
+  user bubble becomes a restful green (light `#DCF2E0`, dark `#1E3A2B`) with
+  the Body text `#202124` / `#E8EAED` unchanged (13.66:1 light, 10.28:1 dark);
+  the Sent/Read ticks use Accent blue when on and Subtle gray when off (both
+  at least 4.5:1 on the greens) with Error red for a failed send; the
+  user-message navigation arrows are bare black (light) / white (dark)
+  glyphs overlaid on the content with no background or shadow, dimmed with
+  `disabledText` (`#5F6368` / `#9AA0A6`) when disabled; and the Work details
+  separator is 1dp `outlineVariant` (`#DADCE0` light / `#3C4043` dark).
+  Action-row times use Subtle. No other token changes.
 - **v1.0 record:** the v1.0 green theme used the `#c8e3ce` page in light mode
   with `#0e1f14` text and deep green `#0b5d3b` actions, and a pure black dark
   page with mint `#c8e3ce` text; its token record is kept in
@@ -506,7 +609,7 @@ the protocol:
   `#0b1a14`) with a themed monochrome layer; the light-surface alternative is
   kept in `assets/icon/` but is not wired because Android does not switch app
   icons with the system theme. The icon and its assets are unchanged in v1.1,
-  v1.2, v1.3 and v1.4.
+  v1.2, v1.3, v1.4 and v1.5.
   The chat surface is minimal and content-first, with accessible contrast and
   touch targets.
 
@@ -532,7 +635,8 @@ the protocol:
 ## 15. Platform and repository shape
 
 - **Android app** (`app/`): package `dev.agentlan.mobile`, minSdk 29, targetSdk
-  36, compileSdk 37, JDK 17, Jetpack Compose, OkHttp, kotlinx.serialization.
+  37 (Android 17; v1.5), compileSdk 37, JDK 17, Jetpack Compose, OkHttp,
+  kotlinx.serialization.
 - **Hosts** (`hosts/`): Node 22 ESM, zero third-party dependencies.
   - `hosts/shared`: protocol validation/models, auth and session helpers, LAN
     peer guard, mDNS advertiser, WebSocket server, upload helpers, workspace
@@ -580,6 +684,17 @@ the protocol:
   Markdown table/code widths, picker sheets, settings rows/toggles and
   composer chips, and text-scaled chat action glyphs. Device checks confirm the
   measured 1.15x and 1.30x text growth.
+- v1.5 adds JVM and Compose coverage for the Android 17 local-network
+  permission rules and Settings/Connect states (and a manifest/targetSdk 37
+  check), host-file link classification, download names/streams/MediaStore,
+  the download dialog and fallbacks, custom/multi/skip question answer
+  builders and sheets, always-visible tick states and theme roles, user-bubble
+  width/ticks layout, previous/next user-message targets and geometry,
+  separator/timestamp helpers, Agent Teams transcript grouping and rendering,
+  the viewed-chat notification ledger/state, and chat-list Working-state
+  transitions. Host suites cover file download, custom question answers,
+  new-chat defaults/reliability, the brief DSH banner, running/activeRun
+  settlement, transcript completeness/ordering and the Pi desktop page.
 
 ---
 
@@ -614,14 +729,23 @@ the protocol:
 | Stability and latency (v1.2) | Cache-first DSH host info removes a redundant session list per chat open (large-chat host open −56.7% to −98.8% depending on history size); app large-chat open −41% with JSON decode off the main thread; foreground recovery after offline ~4× faster; duplicate cached loads/opens removed (one per connection epoch); bounded Markdown parse cache; lazy cold-start init. Limits: DSH list ~1.4–1.6 s, huge cold open ~1.8 s, scroll jank comparable to v1.1 |
 | Nearby devices (v1.1) | Android 13+: in-app rationale then system NEARBY_WIFI_DEVICES dialog (`neverForLocation`), deny/permanent-deny banners, Settings status/actions, auto-discovery on connect, discovered host prefills the manual PIN sheet; manual and QR never need the permission |
 | Background stop (v1.1) | Recents swipe or explicit `Stop AgentLAN` (Settings > Background and ongoing notification) fully stops the service, watchers and all AgentLAN notifications; Back/Home do not; reopening restores alerts; persisted data survives |
-| Delivery ticks (v1.2) | Pi/local exact: Sent at prefill start after any model loading, Read at prefill end and thinking/tool/answering start, neither while the model loads into memory. DSH/cloud approximation: Sent when the request is sent to the engine, Read at the first thinking/tool/answering output |
+| Delivery ticks (v1.2, revised v1.5) | Pi/local exact: Sent at prefill start after any model loading, Read at prefill end and thinking/tool/answering start, neither while the model loads into memory. DSH/cloud approximation: Sent when the request is sent to the engine, Read at the first thinking/tool/answering output. v1.5: both check glyphs are always visible at the bottom-right of every user bubble (Sent then Read, 11dp each, 19dp together with a slight 3dp overlap), gray off (Subtle) and Accent blue on, a red Error exclamation when failed, both gray/off with no signal or on an unsupported host |
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
 | Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.5: green user bubble `#DCF2E0`/`#1E3A2B`, Sent/Read ticks Accent blue on and Subtle gray off with Error red failure, black/white user-navigation arrows with no background, 1dp `outlineVariant` Work details separator, Subtle action-row times (mappings in theme.md section 10); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
+| Local network access (v1.5) | The app targets Android 17 (API 37) and declares `ACCESS_LOCAL_NETWORK`; Android 17+ shows an `Allow local network access` rationale first, then the system request, with a denied/dismissed inline banner (`Allow local network` / `Open settings`) and Settings > Local network status/actions; discovery, manual entry and QR are gated on it and a cold start with saved hosts but no permission opens Connect with guidance; Android 10-16 shows `No local-network permission is needed on this Android version.` and no local-network prompt; the nearby-devices flow follows after local network access |
+| Local-file downloads (v1.5) | DSH and Pi advertise `fileDownload` (`GET /agentlan/v1/download`); tapping an absolute host path or `file://` link in an answer asks first (`Download file?` with filename, path, Save to Downloads, Cancel, Download), then streams through the authenticated host endpoint into Android's Download folder via MediaStore with progress, duplicate-name numbering, unicode/space names and large files; Cancel makes no request; missing files, invalid local links, offline and unsupported hosts show clear messages; http(s) links open as before; any regular file readable by the host account is allowed |
+| Custom question answers (v1.5) | DSH `questionCustomAnswers` capability; DSH-web-style `Type your answer`, multi-select checkboxes and Skip on choice and batch questions with `custom`/`selected` answer fields and inline validation errors; Pi capability false keeps legacy option-only sheets |
+| New-chat defaults and connection (v1.5) | New chats use the harness's own new-chat default model/thinking (DSH saved `agentDefaultModel` selection or model default; Pi probed per-model/global default clamped to the model levels), never a level from another chat; DSH creates the chat without `selectModel`/saving the global default or rewriting the profile patch, builds the summary without a full list scan, and bounds creation at 18 s with a clear `busy` error for a responsive stall |
+| Working state and viewed-chat notifications (v1.5) | Chat-list `Working` only while a live run is confirmed: terminal events settle the row despite a stale summary, history/reconnect uses `activeRun`, cached lists never confirm Working, late stale summaries do not rekindle it; DSH host summaries and `activeRun` follow live status and settle on `turn/end`. Viewing a chat clears only that chat's pending notifications, suppresses reposts of dismissed internal interactions and still notifies for new ones; other chats/connections stay |
+| Composer and labels (v1.5) | Composer Add and Send/Stop symbols are vertically centred in the composer box and input with 48dp targets and text-sized glyphs unchanged; the thinking Work-details member row is titled `Think` (was `Thought Process`); accessibility description `Copy thought process` stays |
+| Agent Teams main-session work (v1.5) | DSH buffers and replays events/stream frames arriving during `sessions.open` and keeps stream-start `createdAt`, so the captain's thinking/tool items are complete and ordered with update rows; the app starts a new Work details group at each host run (not only at human prompts), so agent-team work stays with its update rows and answer |
+| Chat presentation (v1.5) | User bubbles are green (`#DCF2E0` / `#1E3A2B`) and grow to 17/20 (85%) of transcript width with no blank strip and 12dp side margins; bare up/down user-message arrows (36dp x 7.5dp glyph, 2dp stroke, black/white, no background/gutter, 48dp targets, labels `Previous user message` / `Next user message`, disabled at ends) jump to the previous/next user message top-aligned, including from a fresh bottom-pinned open; 1dp neutral separator from Work details group to answer; action-row times (`HH:mm`, `M/d HH:mm`, `y-M-d HH:mm`); the v1.4 text sizes, scroll pinning, Jump to latest and keyboard lift are kept |
+| Host banner and Pi desktop page (v1.5) | DSH console launch banner prints only the full LAN `Address:` line(s) and `PIN:` line, once per DSH process, with no title/mDNS/pairing URI/QR fields/page URL (the loopback `/pair` page is unchanged and draws no QR bitmap); the Pi desktop page keeps the chat list in its own scroll area (minimum 160px, narrower sidebar cap `min(62vh, 520px)` at <=860px) so it never overlaps the Pair phone/QR/PIN block |
 | Deliverables | Android app, shared host package, DSH host, Pi host + launcher, verification fixtures, docs, adding-harness guide, third-party attribution, clean publication tree |
 
 ---
@@ -1045,3 +1169,190 @@ wire-protocol or capability changes; the typography and control mappings are in
   for deterministic captures (restored afterwards; the final public set has no
   banner). The full list is in the root README and
   [testing.md](testing.md) section 5.1.
+
+---
+
+## 22. v1.5 additions (settled)
+
+v1.5 changes the user-visible behaviour below. The v1.5 colour and control
+mappings are in [theme.md](theme.md) section 10; the additive wire changes
+(`fileDownload`, `questionCustomAnswers` and the custom/multi-select question
+fields) are in [host-protocol.md](host-protocol.md) sections 5.5, 8.6 and 9;
+the v1.5 verification record is in [testing.md](testing.md) section 5.9 and
+[verification/README.md](verification/README.md).
+
+- **Android 17 local network access.** The app targets Android 17 (API 37) and
+  declares `ACCESS_LOCAL_NETWORK`. On Android 17+ the first-run flow shows an
+  in-app `Allow local network access` rationale before the nearby-devices
+  prompt; `Allow` opens the system `ACCESS_LOCAL_NETWORK` request and `Not now`
+  launches none. A denied or dismissed permission shows the inline banner
+  `Local network access is off. Allow it to connect to AgentLAN hosts on your
+  Wi-Fi.` with `Allow local network` (re-shows the rationale) or `Open
+  settings` after a permanent denial, and Settings > Local network shows the
+  allowed/off/not-applicable state with the same actions. Discovery is gated
+  on the permission, manual entry, QR pairing, saved-host reconnects and
+  `Find hosts on Wi-Fi` open the audience first, and a cold start with saved
+  hosts but no permission lands on the connect screen with guidance; an
+  attempt while the permission is missing shows the blocked message instead of
+  waiting out a socket timeout. Discovery start failures from the permission
+  denied error (NSD code 7) are prevented by the gate. On Android 10-16 the
+  Local network section shows `No local-network permission is needed on this
+  Android version.` and no local-network UI, request or banner appears; the
+  nearby-devices flow, manual entry, QR pairing and discovery are unchanged.
+  The nearby rationale follows the local-network flow (or is auto-granted by
+  the same permission group).
+- **Local-file links download to Downloads.** An assistant answer link to an
+  absolute host path or a `file://` URI is classified as a local-file link and
+  opens a `Download file?` confirmation showing the filename, the host path,
+  `Save to Downloads`, `Cancel` and `Download`; nothing is fetched before
+  `Download`, and `Cancel` makes no request. `Download` streams through the
+  active host's authenticated `GET /agentlan/v1/download` endpoint (DSH and
+  Pi advertise `fileDownload`) with determinate progress in bytes where the
+  length is known, and saves to Android's Download folder through MediaStore
+  (`RELATIVE_PATH=Download`, pending then committed), numbering duplicate names
+  `(1)`, `(2)`, ... without overwriting, and preserving unicode and spaces.
+  Success shows `Download complete` with the saved name and size and `Find it
+  in the Downloads app.`; failures show `Download failed` with the host
+  message; an offline host shows `Download unavailable` with
+  `Connect to <name> to download files.`; a host without the capability shows
+  `This host doesn't support file downloads.`; a malformed or unsupported
+  `file://` authority shows `That file link is not a valid local file:// path.`
+  and opens no browser. `http(s)` links open externally as before; plain text
+  has no link action. A 401 re-logins once and retries; sink and host errors
+  abort the pending MediaStore row. The endpoint serves any regular file
+  readable by the host account (the user's explicit choice, section 5.2 of
+  [security.md](security.md)); `HEAD`/Range are not part of v1.
+- **Custom typed answers to ask-questions.** On a host advertising
+  `questionCustomAnswers` (DSH; Pi is `false`), choice and question sheets
+  match DSH web: radio rows for single-select, checkbox rows for multi-select,
+  a `Type your answer` row (single-select custom overrides the option;
+  multi-select sends selected ids plus optional trimmed custom; custom alone
+  sends `selected: []` plus custom), `Skip` only when the question allows an
+  empty answer (sent as `{selected: []}`), and the same per question in a
+  batch with a per-question Skip marker and optional omission. Blank or
+  whitespace custom input disables Submit unless an option is selected or the
+  question is skipped; duplicates collapse; selected ids must exist and be
+  unique; custom is trimmed and capped at 65,536 characters. Host validation
+  errors (for example `bad-request`) stay inline and keep the pending request
+  for retry. Confirm, free text and editor interactions are unchanged. With
+  `questionCustomAnswers: false` or rich fields absent, the legacy option-only
+  sheets remain.
+- **New-chat defaults and connection reliability.** A new chat without
+  `model`/`thinking` follows the harness's own new-chat default: DSH's saved
+  `agentDefaultModel` selection (or the chosen model's
+  `reasoning.defaultEffort`, otherwise the provider default) without calling
+  `selectModel` or saving a global default, and Pi's saved per-model/global
+  default clamped to the chosen model's advertised levels. A level from
+  another chat is never inherited. DSH model/thinking selections are installed
+  session-locally (`selectForNextRequest`), so creating a chat or changing
+  model/thinking no longer rewrites `cordis.patch.yml`, triggers a live
+  profile reload or closes connected clients. The new-chat summary is built
+  from creation data and cached instead of scanning the full session list;
+  uncached selection events update the cached row without a list refresh.
+  `sessions.create` is bounded by `sessionCreateTimeoutMs` (default 18 s) and
+  returns `busy` with a clear message and stage log for a responsive-event-loop
+  stall (the app's own command timeout is 20 s). A DSH `/info`, `/login` and
+  WS remain usable through slow and failed creates.
+- **Working state, viewed-chat notifications and labels.** A chat-list row
+  shows `Working` only while a live run is confirmed: terminal run events
+  settle the row even when the summary still says running, `run started`
+  marks it in place, history load/reconnect uses the host's `activeRun`
+  (summary `running` normalized to `activeRun != null`), cached lists clear
+  unconfirmed flags, refresh/reconnect reconciles with a version counter and a
+  just-finished chat is protected from a stale reload, and a late stale
+  `session updated` cannot rekindle `Working` until a fresh refresh. The DSH
+  host settles on `turn/end`, sets the cached running flag false, broadcasts
+  the corrected summary, derives running/`activeRun` from live agent status,
+  and reconstructs a durable open turn only when the live agent is actually
+  running (history-only opens report `activeRun: null`). Viewing a chat (from
+  the list, a deep link, a notification, a new chat, or returning to the app
+  with the chat open) withdraws that chat's pending approvals, questions, runs
+  and chat errors through the persisted ledger and marks it viewed; only that
+  chat's notifications are cleared, other chats/connections and host-level
+  alerts are untouched, posts for the viewed chat are suppressed, dismissed
+  interactions are not reposted on resync/reconnect/service restart and new
+  interactions after leaving notify again. The composer Add and Send/Stop
+  symbols are vertically centred in the composer box and message input
+  (Alignment.CenterVertically, no extra bottom padding) with 48dp targets and
+  text-sized glyphs unchanged. The thinking Work-details member row is titled
+  `Think` (it was `Thought Process`); `Copy thought process` stays as the
+  accessibility description.
+- **Agent Teams main-session thinking and tool calls.** The DSH host buffers
+  live events and stream frames that arrive while `sessions.open` reads
+  history, installs the durable snapshot and replays the buffered entries in
+  order before returning, so the captain's main-session thinking and tool
+  items are complete and ordered with the collapsed `agentUpdate` rows. Streamed
+  thinking/answer items keep their stream-start `createdAt` in both live and
+  history (update rows keep the durable event time), and thinking sorts before
+  its answer. The app's `WorkDetailsBuilder` starts a new group whenever the
+  host run id changes as well as after a human user message, resetting at each
+  prompt; a run-woken Agent Teams turn gets its own Work details group next to
+  its update rows and answer, with real run timing when live and no fabricated
+  duration in history, instead of being merged into an older collapsed group.
+- **Chat presentation (v1.5).** User bubbles use a restful green (light
+  `#DCF2E0`, dark `#1E3A2B`) with the unchanged Body text; the fixed 340dp cap
+  and the reserved tick column are removed, so a long user bubble grows to
+  17/20 (85%) of the transcript's available width (normal 12dp side margins
+  preserved) with no internal blank strip; ticks sit inline at the bottom-right
+  when they fit without reserving a column, otherwise on a bottom-right row
+  below the full-width text; a short single-line bubble stays text plus the
+  tick pair. Both Sent and Read ticks are always visible (see Delivery ticks
+  above) and sit closer with a 3dp overlap (19dp pair). Two bare up/down
+  arrows (custom 36dp x 7.5dp chevrons, 2dp round stroke, black light / white
+  dark, dimmed disabled, no surface, background, ripple or gutter) float
+  vertically centred at the right edge (8dp margin, 48dp touch targets,
+  labels `Previous user message` / `Next user message`, merged accessibility
+  semantics). Up/Down target the closest user message above/below the first
+  visible entry and align its top with the transcript top; a jump from a
+  fresh, bottom-pinned open is marked as an app scroll so it does not re-pin
+  and snap back. A 1dp `outlineVariant` separator marks a Work details group
+  before its assistant answer (only in that position). Each message action row
+  shows the message's real time in Subtle: user row right-aligned with the
+  time left of Copy/Edit; assistant row left-aligned with the time right of
+  Copy/Retry; `HH:mm` same day, `M/d HH:mm` same year, `y-M-d HH:mm` earlier
+  year; no time when the host gives none. The v1.4 whole-app text sizes,
+  positional scrolling, icon-only Jump to latest and keyboard lift are kept;
+  the v1.4 verification record is section 21 and the v1.4 screenshots remain in
+  the history.
+- **DSH launch banner and Pi desktop page.** The DSH console launch banner
+  prints exactly one `Address: <lan-host>:<port>` line per detected LAN address
+  (or the no-address fallback) and `PIN: <pin>`, no title, mDNS, pairing URI,
+  QR fields or pairing-page URL (the loopback `/pair` page draws no scannable
+  QR bitmap), at most once per DSH process even when DSH re-applies the plugin
+  on a profile reload. The pairing page, `pairingInfo` and host logs are
+  unchanged (PINs redacted). The Pi desktop page's `.session-nav` owns its
+  scroll area (`flex: 1 1 auto; min-height: 160px; overflow-y: auto;
+  overscroll-behavior: contain`) while `.sidebar-actions`, `.search-row`,
+  `.pairing` and `.sidebar-footer` are `flex: 0 0 auto`, and the narrow
+  (<=860px) sidebar cap is `min(62vh, 520px)`, so the session list no longer
+  overlaps the Pair phone/QR/PIN/URI/LAN block at desktop or narrow widths.
+- **Version and release.** The app is version 1.5 (`versionCode` 7, targetSdk
+  37); the public release adds `AgentLAN-v1.5.apk` with a SHA-256 checksum on
+  the existing repository, signed with the same release key as v1.4, v1.3,
+  v1.2, v1.1 and v1.0 so it installs as an update. `RELEASE-NOTES.md` lists the
+  v1.5 changes in short bullets; v1.4, v1.3, v1.2, v1.1 and v1.0 releases,
+  artifacts and history are preserved. Host-side v1.5 changes (file download,
+  custom question answers, new-chat defaults/reliability, DSH banner, running
+  and transcript fixes, Pi desktop page) load after a host reload or restart:
+  DSH `bash hosts/dsh/scripts/install-into-profile.sh` (never restarts DSH;
+  restart `dsh web` once only if needed), Pi `hosts/pi/scripts/stop.sh` then
+  `serve.sh`.
+- **Verification limitation recorded for v1.5.** QA's device checks ran on the
+  ASUS Android 15 (API 35) testing phone; the Android 17 daily phone was
+  unavailable to QA, so the Android 17 first-run local-network prompt, grant,
+  denial and Settings recovery were verified by the user on the Android 17
+  phone while QA verified the Android 10-16 gating (no local-network UI or
+  request) and the Android 17 code paths by unit/Compose tests. The
+  device-verified artifact is the debug build (`versionName` 1.5,
+  `versionCode` 7, SHA-256 `ef4af535...5792`); the signed release APK is built
+  from the same source and verified by signature, `zipalign`, badging,
+  launcher-layer and checksum checks and was not installed on the phone. Real
+  DSH and Pi hosts were connected and real chats opened read-only; download,
+  custom-answer, notification, Working-state, width and arrow checks used
+  protocol-faithful fixture hosts with no model loaded (one isolated real DSH
+  default-thinking/reload check sent two short cloud-model turns). The
+  isolated-DSH new-chat event-loop stall is upstream and remains; restart DSH
+  and follow section 5.8 of [testing.md](testing.md). Floating arrows can
+  overlay content; tick/bubble/arrow colours are in [theme.md](theme.md)
+  section 10. The full list is in the root README and
+  [testing.md](testing.md) section 5.9.

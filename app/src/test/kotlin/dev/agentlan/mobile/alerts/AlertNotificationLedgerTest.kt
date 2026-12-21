@@ -15,10 +15,14 @@ import org.junit.Test
  */
 class AlertNotificationLedgerTest {
 
-    private val approvalId = AlertKeys.notificationId(AlertKeys.interaction("conn-a", "s1", "i1"))
-    private val questionId = AlertKeys.notificationId(AlertKeys.interaction("conn-a", "s2", "i2"))
-    private val finishedId = AlertKeys.notificationId(AlertKeys.run("conn-b", "s3", "r1", "finished"))
-    private val errorId = AlertKeys.notificationId(AlertKeys.error("conn-b", null, "busy", "Host overloaded."))
+    private val approvalKey = AlertKeys.interaction("conn-a", "s1", "i1")
+    private val questionKey = AlertKeys.interaction("conn-a", "s2", "i2")
+    private val finishedKey = AlertKeys.run("conn-b", "s3", "r1", "finished")
+    private val errorKey = AlertKeys.error("conn-b", null, "busy", "Host overloaded.")
+    private val approvalId = AlertKeys.notificationId(approvalKey)
+    private val questionId = AlertKeys.notificationId(questionKey)
+    private val finishedId = AlertKeys.notificationId(finishedKey)
+    private val errorId = AlertKeys.notificationId(errorKey)
 
     @Test
     fun postedAlertsAreTrackedWithTheirOwningConnection() {
@@ -106,5 +110,96 @@ class AlertNotificationLedgerTest {
         assertEquals(1, ledger.pendingCount())
         assertEquals("conn-a", ledger.forget(approvalId))
         assertEquals(0, ledger.pendingCount())
+    }
+
+    @Test
+    fun clearingOneChatsNotificationsLeavesOtherChatsConnectionsAndHostAlertsIntact() {
+        val ledger = AlertNotificationLedger()
+        ledger.record(approvalId, "conn-a", "s1", approvalKey)
+        ledger.record(questionId, "conn-a", "s2", questionKey)
+        // Same session id on another connection is a different chat.
+        ledger.record(finishedId, "conn-b", "s1", finishedKey)
+        // Host-level error has no session and must never match a chat clear.
+        ledger.record(errorId, "conn-a", null, errorKey)
+
+        val cleared = ledger.clearChat("conn-a", "s1")
+        assertEquals(listOf(approvalId), cleared.map { it.first })
+        assertEquals(AlertOwner("conn-a", "s1", approvalKey), cleared.single().second)
+
+        assertEquals(listOf(questionId, finishedId, errorId), ledger.pendingIds())
+        assertEquals(listOf(questionId), ledger.idsForChat("conn-a", "s2"))
+        assertEquals(listOf(finishedId), ledger.idsForChat("conn-b", "s1"))
+        assertTrue(ledger.idsForChat("conn-a", "s1").isEmpty())
+        assertNull(ledger.ownerOf(approvalId))
+        assertEquals("conn-a", ledger.connectionOf(questionId))
+        assertEquals("conn-a", ledger.connectionOf(errorId))
+        assertEquals("conn-b", ledger.connectionOf(finishedId))
+    }
+
+    @Test
+    fun clearingAnUnknownChatIsANoOpAndKeepsEveryNotification() {
+        val ledger = AlertNotificationLedger()
+        ledger.record(approvalId, "conn-a", "s1", approvalKey)
+        ledger.record(questionId, "conn-a", "s2", questionKey)
+        ledger.record(errorId, "conn-a", null, errorKey)
+
+        assertTrue(ledger.clearChat("conn-a", "missing").isEmpty())
+        assertTrue(ledger.clearChat("conn-b", "s1").isEmpty())
+        assertEquals(listOf(approvalId, questionId, errorId), ledger.pendingIds())
+        assertEquals(3, ledger.pendingCount())
+    }
+
+    @Test
+    fun chatEntriesKeepTheirOwnerSessionAndKeyForPersistence() {
+        val ledger = AlertNotificationLedger()
+        ledger.record(approvalId, "conn-a", "s1", approvalKey)
+        ledger.record(errorId, "conn-b", null, errorKey)
+
+        assertEquals(AlertOwner("conn-a", "s1", approvalKey), ledger.ownerOf(approvalId))
+        assertEquals(AlertOwner("conn-b", null, errorKey), ledger.ownerOf(errorId))
+        assertEquals(mapOf(approvalId to "conn-a", errorId to "conn-b"), ledger.snapshot())
+        assertEquals(
+            mapOf(
+                approvalId to AlertOwner("conn-a", "s1", approvalKey),
+                errorId to AlertOwner("conn-b", null, errorKey),
+            ),
+            ledger.ownerSnapshot(),
+        )
+    }
+
+    @Test
+    fun repostingAReusedNotificationIdReplacesItsSessionAndKeyWithOneEntry() {
+        val ledger = AlertNotificationLedger()
+        ledger.record(approvalId, "conn-a", "s1", approvalKey)
+        ledger.record(approvalId, "conn-a", "s2", questionKey)
+        assertEquals(1, ledger.pendingCount())
+        assertEquals(AlertOwner("conn-a", "s2", questionKey), ledger.ownerOf(approvalId))
+        assertTrue(ledger.idsForChat("conn-a", "s1").isEmpty())
+        assertEquals(listOf(approvalId), ledger.idsForChat("conn-a", "s2"))
+    }
+
+    @Test
+    fun anOwnerSnapshotRebuildsTheLedgerForANewProcessAndStillClearsByChat() {
+        val original = AlertNotificationLedger()
+        original.record(approvalId, "conn-a", "s1", approvalKey)
+        original.record(questionId, "conn-a", "s2", questionKey)
+        original.record(errorId, "conn-b", null, errorKey)
+
+        val restored = AlertNotificationLedger()
+        for ((id, owner) in original.ownerSnapshot()) {
+            restored.record(id, owner.connectionId, owner.sessionId, owner.notificationKey)
+        }
+        assertEquals(original.ownerSnapshot(), restored.ownerSnapshot())
+        assertEquals(listOf(approvalId), restored.clearChat("conn-a", "s1").map { it.first })
+        assertEquals(listOf(questionId, errorId), restored.pendingIds())
+    }
+
+    @Test
+    fun legacyConnectionOnlyEntriesStillClearWithTheirConnection() {
+        val ledger = AlertNotificationLedger(mapOf(approvalId to "conn-a", errorId to "conn-b"))
+        assertEquals(AlertOwner("conn-a", null, null), ledger.ownerOf(approvalId))
+        assertEquals(listOf(approvalId), ledger.idsFor(setOf("conn-a")))
+        assertTrue(ledger.idsForChat("conn-a", "s1").isEmpty())
+        assertTrue(ledger.clearChat("conn-a", "s1").isEmpty())
     }
 }

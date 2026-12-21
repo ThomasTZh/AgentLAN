@@ -112,6 +112,38 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun localNetworkPermissionFlagsDefaultFalseAndPersistAlongsideTheTheme() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        val initial = store.ensureLoaded()
+        assertFalse(initial.localNetworkPermissionPromptSeen)
+        assertFalse(initial.localNetworkPermissionRequested)
+        assertFalse(file.exists())
+
+        store.setLocalNetworkPermissionPromptSeen(true)
+        val promptSeen = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertTrue(promptSeen.localNetworkPermissionPromptSeen)
+        assertFalse(promptSeen.localNetworkPermissionRequested)
+        assertFalse("nearby flags must remain independent", promptSeen.nearbyPermissionPromptSeen)
+
+        store.setLocalNetworkPermissionRequested(true)
+        val both = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertTrue(both.localNetworkPermissionPromptSeen)
+        assertTrue(both.localNetworkPermissionRequested)
+
+        store.setThemeMode(ThemeMode.DARK)
+        val reloaded = SettingsStore(file).apply { ensureLoaded() }
+        assertEquals(ThemeMode.DARK, reloaded.state.value.themeMode)
+        assertTrue(reloaded.state.value.localNetworkPermissionPromptSeen)
+        assertTrue(reloaded.state.value.localNetworkPermissionRequested)
+
+        val raw = file.readText()
+        assertTrue(raw.contains("\"localNetworkPermissionPromptSeen\":true"))
+        assertTrue(raw.contains("\"localNetworkPermissionRequested\":true"))
+        assertEquals(1, SettingsCodec.decode(raw)!!.version)
+    }
+
+    @Test
     fun workDetailsDefaultsAreDetailedAndOnCompletion() = runBlocking {
         val file = File(temp.root, "settings.json")
         val store = SettingsStore(file)

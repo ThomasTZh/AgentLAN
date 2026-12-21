@@ -55,6 +55,7 @@ test('info endpoint advertises the host and unknown routes return not-found', as
     login: '/agentlan/v1/login',
     logout: '/agentlan/v1/logout',
     upload: '/agentlan/v1/upload',
+    download: '/agentlan/v1/download',
     ws: '/agentlan/v1/ws',
   });
   assert.equal(info.body.upload.maxFileBytes, 25 * 1024 * 1024);
@@ -1275,4 +1276,40 @@ test('a failing adapter catalog refresh falls back to the cached catalog', async
   assert.deepEqual(contexts, ['info', 'hello']);
   assert.deepEqual(hello.models.map((model) => model.id), ['model-one', 'model-two']);
   assert.equal(hello.defaultModel, 'model-one');
+});
+
+test('a slow or failing sessions.create keeps the connection open with a clear response', async (t) => {
+  const adapter = createFakeAdapter();
+  const originalCreate = adapter.sessionsCreate.bind(adapter);
+  adapter.sessionsCreate = async (params) => {
+    await sleep(300);
+    return originalCreate(params);
+  };
+  const server = await startTestServer({ adapter, ws: { pingIntervalMs: 30 } });
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  // A slow command with heartbeats still running returns its normal result on
+  // the same WebSocket instead of closing the connection.
+  const slow = await client.request('sessions.create', { workspaceId: '/home/test/proj' });
+  assert.equal(slow.session.workspaceId, '/home/test/proj');
+  assert.equal(client.ws.readyState, 1);
+  await sleep(120);
+  assert.equal(client.ws.readyState, 1);
+
+  // A failure after a wait is a clear protocol error, not a dropped socket.
+  adapter.sessionsCreate = async () => {
+    await sleep(120);
+    throw new HostError('bad-request', 'DSH session creation failed for the test.');
+  };
+  const failed = await client.sendCommand('sessions.create', { workspaceId: '/home/test/proj' });
+  assert.equal(failed.type, 'error');
+  assert.equal(failed.code, 'bad-request');
+  assert.match(failed.message, /DSH session creation failed for the test/);
+  assert.equal(client.ws.readyState, 1);
+
+  adapter.sessionsCreate = originalCreate;
+  const after = await client.request('sessions.create', { workspaceId: '/home/test/proj', title: 'After failure' });
+  assert.equal(after.session.title, 'After failure');
+  assert.equal(client.ws.readyState, 1);
 });

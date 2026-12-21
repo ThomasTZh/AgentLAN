@@ -152,6 +152,8 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     cancel: [],
     rename: [],
     selectModel: [],
+    sessionLocalSelections: [],
+    agentDefaultSaves: 0,
     create: [],
     archive: [],
     pin: [],
@@ -742,7 +744,9 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
   const sessionTitle = {};
   const agentDefaultModel = {
     currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }),
-    saveSelection: async () => {},
+    saveSelection: async () => {
+      calls.agentDefaultSaves += 1;
+    },
   };
   const agentRegistry = {
     get(id) {
@@ -752,6 +756,73 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       return [...agentsMap.values()];
     },
   };
+
+  // The LLM registry's call-config validation (no saved default side effect).
+  const llm = {
+    async resolveCallConfig(request) {
+      const group = modelCatalog.groups.find((entry) => entry.id === request.provider);
+      const model = group?.models.find((entry) => entry.id === request.model);
+      if (!model) {
+        throw new RemoteError('session/model-unavailable', `model "${request.provider}/${request.model}" is unavailable`, {
+          provider: request.provider,
+          model: request.model,
+        });
+      }
+      const effort = request.reasoningEffort ?? model.reasoning?.defaultEffort;
+      if (
+        request.reasoningEffort !== undefined &&
+        !(model.reasoning?.efforts ?? []).some((entry) => entry.id === request.reasoningEffort)
+      ) {
+        throw new RemoteError(
+          'session/model-unavailable',
+          `reasoning effort "${request.reasoningEffort}" is unavailable for ${request.model}`,
+          { provider: request.provider, model: request.model },
+        );
+      }
+      return {
+        provider: request.provider,
+        model: request.model,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+      };
+    },
+  };
+
+  // Session-local selection API exposed by the real DSH session controller as
+  // `sessionController.agents` (ApiSessionAgentController): it appends the
+  // durable model/selection event and installs the pending selection without
+  // saving the global agentDefaultModel default (which would rewrite the DSH
+  // profile patch and trigger a live reload).
+  function sessionLocalAgentApi() {
+    return {
+      async resolveAgent(sessionId) {
+        const row = sessions.get(sessionId);
+        if (!row) {
+          return { error: new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId }) };
+        }
+        let agent = agentsMap.get(sessionId);
+        if (!agent) {
+          agent = {
+            id: sessionId,
+            session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
+            status: row.running ? 'running' : 'idle',
+          };
+          agentsMap.set(sessionId, agent);
+        }
+        return { agent };
+      },
+      selectForNextRequest(agent, selection) {
+        calls.sessionLocalSelections.push({ sessionId: agent.id, selection: clone(selection) });
+        const row = sessions.get(agent.id);
+        if (!row) throw new RemoteError('session/not-found', `session "${agent.id}" not found`, { sessionId: agent.id });
+        row.modelSelection = { lastUsed: null, next: clone(selection) };
+        appendEvent(agent.id, 'model/selection', clone(selection));
+      },
+      serializeImageAdmission(agent, operation) {
+        void agent;
+        return Promise.resolve().then(operation);
+      },
+    };
+  }
 
   const sandboxPolicy = {
     get defaultMode() {
@@ -850,6 +921,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     directoryPickerController,
     directoryPicker,
     fileUploads,
+    llm,
     agents: agentRegistry,
     sessionQuery,
     sessionTitle,
@@ -939,6 +1011,16 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     /** Simulate a cold/persisted session with no attached DSH Agent or Session. */
     detachAgent(sessionId) {
       agentsMap.delete(sessionId);
+    },
+    /**
+     * Expose the real DSH session controller's `agents` selection API
+     * (resolveAgent / selectForNextRequest / serializeImageAdmission) on the
+     * fake sessionController. Tests that expect the session-local selection
+     * path call this; otherwise the helper uses the controller.selectModel
+     * compatibility fallback.
+     */
+    enableSessionLocalSelection() {
+      sessionController.agents = sessionLocalAgentApi();
     },
     /** Re-attach a live DSH Agent/Session for a fixture session. */
     attachAgent(sessionId) {

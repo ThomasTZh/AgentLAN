@@ -252,7 +252,7 @@ test('protocol document and shared schema cover the additive read-only sandbox p
   }
   assert.ok(protocolDoc.includes('### 8.8 SandboxPolicy'), 'protocol doc has the SandboxPolicy section');
   assert.ok(protocolDoc.includes('Always `false` in v1.3'), 'protocol doc states the policy is read-only');
-  assert.ok(protocolDoc.includes('twenty capability keys'), 'protocol doc records the additive capability count');
+  assert.ok(protocolDoc.includes('twenty-two capability keys'), 'protocol doc records the additive capability count');
   assert.ok(/never in `\/info`|Never in `\/info`/.test(protocolDoc), 'protocol doc keeps sandbox paths out of /info');
 });
 
@@ -297,6 +297,41 @@ test('protocol document and shared schema cover the additive agent update payloa
   assert.ok(protocolDoc.includes('no new command, item kind or'), 'protocol doc records the additive limits');
 });
 
+test('protocol document and shared schema cover authenticated host file downloads', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'fileDownload');
+  includesToken(protocolDoc, 'GET /agentlan/v1/download');
+  assert.ok(protocolDoc.includes('### 5.5 `GET /agentlan/v1/download`'), 'protocol doc has the download section');
+  for (const token of [
+    'absolute host filesystem path',
+    'file://',
+    'any regular file readable by the host account',
+    'Content-Disposition',
+    'filename*=UTF-8',
+    'Content-Length',
+    'application/octet-stream',
+    'not-supported',
+    'not-found',
+    'no artificial',
+    'Range',
+  ]) {
+    assert.ok(protocolDoc.includes(token), `protocol doc must document download token ${token}`);
+  }
+  assert.ok(protocolDoc.includes('endpoints.download'), 'protocol doc records the advertised download endpoint path');
+});
+
+test('protocol document and shared schema cover custom question answers and multi-select', async () => {
+  const { protocolDoc } = await loadDocs();
+  includesToken(protocolDoc, 'questionCustomAnswers');
+  for (const token of ['allowCustom', 'multiSelect', 'custom', 'selected', 'allowEmpty']) {
+    assert.ok(protocolDoc.includes(`\`${token}\``), `protocol doc must document question answer field ${token}`);
+  }
+  assert.ok(protocolDoc.includes("DSH web's exclusive custom row"), 'protocol doc states single-select custom override');
+  assert.ok(protocolDoc.includes('DSH web keeps selected labels'), 'protocol doc describes multi-select custom alongside selection');
+  assert.ok(protocolDoc.includes("DSH web's Skip"), 'protocol doc describes skip via empty selected');
+  assert.ok(protocolDoc.includes('`questionCustomAnswers` capability key'), 'protocol doc records the additive v1.5 capability');
+});
+
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {
   const { packageJson, readme } = await loadDocs();
   assert.equal(packageJson.type, 'module');
@@ -324,6 +359,13 @@ test('shared package is dependency-free Node 22 ESM and its README documents the
     'normalizeAgentUpdate',
     'agentUpdate',
     'agentUpdates',
+    'fileDownload',
+    'openDownloadFile',
+    'resolveDownloadPath',
+    'contentDispositionHeader',
+    'questionCustomAnswers',
+    'allowCustom',
+    'multiSelect',
   ]) {
     assert.ok(readme.includes(token), `hosts/shared README must document ${token}`);
   }

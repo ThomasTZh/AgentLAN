@@ -149,19 +149,25 @@ function skippedAnswer(id) {
 /**
  * Build the normalized interaction for one DSH user-questions request.
  *
- * Mapping:
+ * Mapping (with the additive `questionCustomAnswers` capability):
  *  - single question, plan-review intent -> generic `questions` batch with one
- *    nested choice (detail carries the plan)
- *  - single question with single-select options -> `choice`
- *  - single question without options -> `text` (allowEmpty: skip)
- *  - single multi-select question -> `text` with the option labels in the detail
- *  - several questions -> `questions` batch (nested choice / text; optional)
+ *    nested choice (detail carries the plan; no custom row)
+ *  - single single-select question with options -> `choice` with
+ *    `allowCustom: true` and `allowEmpty: true`
+ *  - single multi-select question with options -> `choice` with
+ *    `multiSelect: true`, `allowCustom: true` and `allowEmpty: true`
+ *  - single question without options -> `text`/`editor` (allowEmpty: skip)
+ *  - several questions -> `questions` batch (nested choice/text; optional)
+ * When `allowCustom` is false (host capability disabled), single/multi choice
+ * questions fall back to the pre-v1.5 shape (plan text or a text input with
+ * options listed in the prompt) so clients do not receive rich fields they
+ * cannot use.
  *
  * @param {object} request DSH user-questions/request payload (questions, agent?, wait?, signal?)
- * @param {{ id: string, now?: number }} options
+ * @param {{ id: string, now?: number, allowCustom?: boolean }} options
  * @returns {{ event: string, interaction: object, mapping: object } | null}
  */
-export function normalizeQuestionRequest(request, { id, now = Date.now() } = {}) {
+export function normalizeQuestionRequest(request, { id, now = Date.now(), allowCustom = true } = {}) {
   if (typeof id !== 'string' || id.length === 0) throw new TypeError('question interaction needs an id');
   const questions = Array.isArray(request?.questions)
     ? request.questions.filter((question) => question && typeof question === 'object' && typeof question.id === 'string' && question.id.length > 0)
@@ -188,7 +194,7 @@ export function normalizeQuestionRequest(request, { id, now = Date.now() } = {})
           questions: [{ id: question.id, prompt, kind: 'choice', options, required: true }],
           createdAt: now,
         },
-        mapping: { mode: 'batch', questions: [{ id: question.id, mode: 'choice', options: labels }] },
+        mapping: { mode: 'batch', questions: [{ id: question.id, mode: 'choice', options: labels, allowCustom: false }] },
       };
     }
     if (labels.length > 0 && question.multiSelect !== true) {
@@ -201,12 +207,37 @@ export function normalizeQuestionRequest(request, { id, now = Date.now() } = {})
           prompt,
           ...(detail === undefined ? {} : { detail }),
           options,
+          ...(allowCustom ? { allowCustom: true, allowEmpty: true } : {}),
           createdAt: now,
         },
-        mapping: { mode: 'single', single: { mode: 'choice', questionId: question.id, options: labels } },
+        mapping: {
+          mode: 'single',
+          single: { mode: 'choice', questionId: question.id, options: labels, allowCustom: allowCustom === true },
+        },
       };
     }
     if (labels.length > 0 && question.multiSelect === true) {
+      if (allowCustom) {
+        return {
+          event: 'user-questions/request',
+          interaction: {
+            id,
+            kind: 'choice',
+            title: header ?? 'Question',
+            prompt,
+            ...(detail === undefined ? {} : { detail }),
+            options,
+            multiSelect: true,
+            allowCustom: true,
+            allowEmpty: true,
+            createdAt: now,
+          },
+          mapping: {
+            mode: 'single',
+            single: { mode: 'multi-choice', questionId: question.id, options: labels, allowCustom: true },
+          },
+        };
+      }
       const guide = `Options: ${labels.join(', ')}. Name one or more options (separate with commas), or type your own answer.`;
       return {
         event: 'user-questions/request',
@@ -261,6 +292,7 @@ export function normalizeQuestionRequest(request, { id, now = Date.now() } = {})
     const labels = optionLabels(question);
     const promptBase = typeof question.question === 'string' && question.question.length > 0 ? question.question : 'Question from DSH';
     const detailSuffix = typeof question.detail === 'string' && question.detail.length > 0 ? `\n\n${question.detail}` : '';
+    const customAllowed = allowCustom === true && question.intent?.kind !== 'plan-review';
     if (labels.length > 0 && question.multiSelect !== true) {
       nested.push({
         id: question.id,
@@ -268,18 +300,33 @@ export function normalizeQuestionRequest(request, { id, now = Date.now() } = {})
         kind: 'choice',
         options: protocolOptions(question),
         required: false,
+        ...(customAllowed ? { allowCustom: true, allowEmpty: true } : {}),
       });
-      mappingQuestions.push({ id: question.id, mode: 'choice', options: labels });
+      mappingQuestions.push({ id: question.id, mode: 'choice', options: labels, allowCustom: customAllowed });
     } else if (labels.length > 0 && question.multiSelect === true) {
-      const guide = `Options: ${labels.join(', ')}. Name one or more options (separate with commas), or type your own answer.`;
-      nested.push({
-        id: question.id,
-        prompt: `${promptBase}${detailSuffix}\n\n${guide}`,
-        kind: 'text',
-        required: false,
-        allowEmpty: true,
-      });
-      mappingQuestions.push({ id: question.id, mode: 'multi-text', options: labels });
+      if (customAllowed) {
+        nested.push({
+          id: question.id,
+          prompt: `${promptBase}${detailSuffix}`,
+          kind: 'choice',
+          options: protocolOptions(question),
+          required: false,
+          multiSelect: true,
+          allowCustom: true,
+          allowEmpty: true,
+        });
+        mappingQuestions.push({ id: question.id, mode: 'multi-choice', options: labels, allowCustom: true });
+      } else {
+        const guide = `Options: ${labels.join(', ')}. Name one or more options (separate with commas), or type your own answer.`;
+        nested.push({
+          id: question.id,
+          prompt: `${promptBase}${detailSuffix}\n\n${guide}`,
+          kind: 'text',
+          required: false,
+          allowEmpty: true,
+        });
+        mappingQuestions.push({ id: question.id, mode: 'multi-text', options: labels });
+      }
     } else {
       nested.push({
         id: question.id,
@@ -305,12 +352,26 @@ export function normalizeQuestionRequest(request, { id, now = Date.now() } = {})
   };
 }
 
+function cleanCustom(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function answerForMapping(mode, options, entry) {
   if (mode === 'choice') {
+    const custom = cleanCustom(entry?.custom);
+    if (custom.length > 0) return { selected: [], custom };
     if (typeof entry?.optionId === 'string' && entry.optionId.length > 0) {
-      return { id: undefined, selected: [entry.optionId] };
+      return { selected: [entry.optionId] };
     }
     return { selected: [], custom: undefined, skipped: true };
+  }
+  if (mode === 'multi-choice') {
+    const custom = cleanCustom(entry?.custom);
+    const selected = Array.isArray(entry?.selected)
+      ? entry.selected.filter((label) => typeof label === 'string')
+      : (typeof entry?.optionId === 'string' && entry.optionId.length > 0 ? [entry.optionId] : []);
+    if (selected.length === 0 && custom.length === 0) return { selected: [], skipped: true };
+    return compact({ selected, ...(custom.length > 0 ? { custom } : {}) });
   }
   const text = typeof entry?.text === 'string' ? entry.text : '';
   if (mode === 'multi-text') {
@@ -364,12 +425,18 @@ export function questionAnswerToDsh(mapping, answer) {
 
 function singleDshAnswerToNormalized(mode, single, item) {
   if (!item) return {};
+  const custom = cleanCustom(item.custom);
   if (mode === 'choice') {
+    if (custom.length > 0) return single.allowCustom === false ? { text: custom } : { custom };
     const selected = Array.isArray(item.selected) ? item.selected : [];
     const first = selected.find((label) => (single.options ?? []).includes(label));
     if (first !== undefined) return { optionId: first };
-    if (typeof item.custom === 'string' && item.custom.length > 0) return { text: item.custom };
-    return { text: '' };
+    return single.allowCustom === false ? { text: '' } : { selected: [] };
+  }
+  if (mode === 'multi-choice') {
+    const selected = (Array.isArray(item.selected) ? item.selected : []).filter((label) => (single.options ?? []).includes(label));
+    if (selected.length === 0 && custom.length === 0) return { selected: [] };
+    return compact({ selected, ...(custom.length > 0 ? { custom } : {}) });
   }
   if (mode === 'multi-text') {
     const parts = [...(Array.isArray(item.selected) ? item.selected : []), ...(typeof item.custom === 'string' && item.custom.length > 0 ? [item.custom] : [])];
@@ -403,9 +470,22 @@ export function questionAnswerFromDsh(mapping, dshAnswer) {
     const item = items.get(question.id);
     if (!item) continue;
     if (question.mode === 'choice') {
+      const custom = cleanCustom(item.custom);
+      if (custom.length > 0) {
+        answers.push(question.allowCustom === false
+          ? { questionId: question.id, text: custom }
+          : { questionId: question.id, custom });
+        continue;
+      }
       const selected = item.selected.find((label) => (question.options ?? []).includes(label));
       if (selected !== undefined) answers.push({ questionId: question.id, optionId: selected });
-      else if (typeof item.custom === 'string' && item.custom.length > 0) answers.push({ questionId: question.id, text: item.custom });
+      continue;
+    }
+    if (question.mode === 'multi-choice') {
+      const selected = item.selected.filter((label) => (question.options ?? []).includes(label));
+      const custom = cleanCustom(item.custom);
+      if (selected.length === 0 && custom.length === 0) continue;
+      answers.push(compact({ questionId: question.id, selected, ...(custom.length > 0 ? { custom } : {}) }));
       continue;
     }
     if (question.mode === 'multi-text') {

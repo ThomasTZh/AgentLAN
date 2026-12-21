@@ -6,6 +6,7 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionStatus
 import dev.agentlan.mobile.ui.connect.NearbyPermissionStatus
 import dev.agentlan.mobile.ui.sandbox.SandboxPolicyUi
 
@@ -26,6 +27,8 @@ data class SettingsUiState(
     val showBatteryShortcut: Boolean = false,
     /** True while at least one connection is eligible for the background alert service. */
     val backgroundAlertsRunning: Boolean = AlertSettings.shouldRunService(connections),
+    /** Android 17+ local-network access permission state (API 37+ runtime grant; not applicable below). */
+    val localNetworkPermissionStatus: LocalNetworkPermissionStatus = LocalNetworkPermissionStatus.NOT_APPLICABLE,
     /** Nearby-devices discovery permission state (API 33+ runtime grant; not applicable below). */
     val nearbyPermissionStatus: NearbyPermissionStatus = NearbyPermissionStatus.NOT_APPLICABLE,
     /** Read-only sandbox policy state of the active host connection. */
@@ -48,6 +51,10 @@ data class SettingsActions(
     val onOpenBatterySettings: () -> Unit = {},
     /** Complete stop: background alerts, connections, pending alerts and the app task. */
     val onStopAgentLan: () -> Unit = {},
+    /** Launch the Android 17+ local-network permission request (API 37+). */
+    val onAllowLocalNetwork: () -> Unit = {},
+    /** Open the app's Android settings page to turn local-network access on. */
+    val onOpenLocalNetworkSettings: () -> Unit = {},
     /** Launch the nearby-devices permission request (API 33+). */
     val onAllowNearby: () -> Unit = {},
     /** Open the app's Android settings page to turn the nearby-devices permission on. */

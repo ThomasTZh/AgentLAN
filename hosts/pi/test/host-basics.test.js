@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTestEnv, startTestPiHost, STUB_PATH, TEST_PIN } from '../test-support/pi-harness.js';
@@ -36,6 +37,7 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
     assert.equal(info.body.auth.cookie, 'agentlan_session');
     assert.equal(info.body.auth.pinLength, 6);
     assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
+    assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
     assert.equal(info.body.upload.maxFileBytes, 26214400);
     assert.equal(info.body.upload.maxFiles, 4);
     for (const key of CAPABILITY_KEYS) assert.equal(typeof info.body.capabilities[key], 'boolean', key);
@@ -61,6 +63,8 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         liveFollow: info.body.capabilities.liveFollow,
         sandboxPolicy: info.body.capabilities.sandboxPolicy,
         agentUpdates: info.body.capabilities.agentUpdates,
+        fileDownload: info.body.capabilities.fileDownload,
+        questionCustomAnswers: info.body.capabilities.questionCustomAnswers,
       },
       {
         rename: true,
@@ -83,6 +87,8 @@ test('/info reports Pi harness, capabilities, auth and endpoints without secrets
         liveFollow: true,
         sandboxPolicy: false,
         agentUpdates: false,
+        fileDownload: true,
+        questionCustomAnswers: false,
       },
     );
     assert.equal('sandbox' in info.body, false, 'Pi reports no sandbox policy');
@@ -165,9 +171,42 @@ test('hello advertises Pi models, thinking levels and defaults', async () => {
     assert.equal('sandbox' in hello, false);
     // Pi has no subagent or agent-team runtime: no normalized agentUpdate rows.
     assert.equal(hello.capabilities.agentUpdates, false);
+    assert.equal(hello.capabilities.fileDownload, true);
+    // Pi's select/input/editor dialogs have no ask-questions custom option row.
+    assert.equal(hello.capabilities.questionCustomAnswers, false);
     await ws.close();
   } finally {
     await t.cleanup();
+  }
+});
+
+test('authenticated Pi download streams a readable file outside workspace roots', async () => {
+  const t = await startTestPiHost();
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'agentlan-pi-download-'));
+  try {
+    const file = path.join(outside, 'Pi report résumé 2026.txt');
+    const content = 'Pi host download outside workspace roots\n';
+    await writeFile(file, content);
+    const { cookie } = await t.login();
+    const url = `${t.baseUrl}/agentlan/v1/download?path=${encodeURIComponent(file)}`;
+
+    const unauth = await fetch(url);
+    assert.equal(unauth.status, 401);
+    const response = await fetch(url, { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(content)));
+    assert.match(response.headers.get('content-disposition'), /filename\*=UTF-8''Pi%20report%20r%C3%A9sum%C3%A9%202026\.txt/);
+    assert.equal(await response.text(), content);
+
+    const directory = await fetch(`${t.baseUrl}/agentlan/v1/download?path=${encodeURIComponent(outside)}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(directory.status, 400);
+    assert.equal((await directory.json()).code, 'bad-request');
+  } finally {
+    await t.cleanup();
+    await rm(outside, { recursive: true, force: true });
   }
 });
 

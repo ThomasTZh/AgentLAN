@@ -9,6 +9,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import {
   AuthStore,
   PIN_LENGTH,
@@ -17,6 +18,7 @@ import {
   clearSessionCookie,
   sessionTokenFromCookieHeader,
 } from './auth.js';
+import { contentDispositionHeader, openDownloadFile } from './download.js';
 import { createLogger } from './logger.js';
 import { normalizeMdnsConfig, startMdnsAdvertiser } from './mdns.js';
 import { createPeerGuard, normalizeIp } from './network.js';
@@ -469,6 +471,12 @@ export class HostServer {
       await this.handleUpload(req, res, remote);
       return;
     }
+    if (pathname === PATHS.download) {
+      this.requireMethod(req, res, 'GET');
+      if (req.method !== 'GET') return;
+      await this.handleDownload(req, res, url, remote);
+      return;
+    }
 
     if (typeof this.adapter.handleHttp === 'function') {
       const handled = await this.adapter.handleHttp(req, res, url, { remoteAddress: remote, server: this });
@@ -514,6 +522,7 @@ export class HostServer {
         login: PATHS.login,
         logout: PATHS.logout,
         upload: PATHS.upload,
+        download: PATHS.download,
         ws: PATHS.ws,
       },
       upload: { maxFileBytes: this.uploadOptions.maxFileBytes, maxFiles: this.uploadOptions.maxFiles },
@@ -686,6 +695,42 @@ export class HostServer {
       return null;
     }
     return { token, session };
+  }
+
+  async handleDownload(req, res, url, remote) {
+    const auth = this.requireSession(req, res);
+    if (!auth) return;
+    if (!this.capabilities.fileDownload) {
+      const error = notSupportedError('fileDownload');
+      sendJson(res, 403, { type: 'error', ...error.toJSON() });
+      return;
+    }
+    const file = await openDownloadFile(url.searchParams.get('path'));
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(file.size));
+    res.setHeader('Content-Disposition', contentDispositionHeader(file.filename));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (file.size === 0) {
+      await file.handle.close().catch(() => {});
+      res.end();
+      this.logger.info('download served', { remote, bytes: 0 });
+      return;
+    }
+    const stream = file.handle.createReadStream({ start: 0, end: file.size - 1, autoClose: true });
+    try {
+      await pipeline(stream, res);
+      this.logger.info('download served', { remote, bytes: file.size });
+    } catch (error) {
+      stream.destroy();
+      if (!res.destroyed) res.destroy();
+      if (!['ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET', 'EPIPE'].includes(error?.code)) {
+        this.logger.warn('Download stream failed', { message: error?.message ?? String(error) });
+      }
+    } finally {
+      await file.handle.close().catch(() => {});
+    }
   }
 
   async handleUpload(req, res, remote) {

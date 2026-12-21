@@ -121,6 +121,32 @@ test('desktop static assets are loopback-only, same-origin and speak the AgentLA
   }
 });
 
+test('desktop sidebar gives chat rows their own scroll area so pairing cannot overlap them', async () => {
+  const t = await startTestPiHost();
+  try {
+    const css = (await t.http('/desktop/app.css')).text;
+    const navRule = /\.session-nav\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    assert.match(navRule, /flex:\s*1 1 auto/);
+    assert.match(navRule, /min-height:\s*160px/);
+    assert.match(navRule, /overflow-y:\s*auto/);
+    assert.match(navRule, /overscroll-behavior:\s*contain/);
+    // Fixed sidebar blocks must not shrink while the chat list consumes the
+    // remaining height; otherwise the list overflows over the pairing panel.
+    assert.match(
+      css,
+      /\.sidebar-actions,\s*\.search-row,\s*\.pairing,\s*\.sidebar-footer\s*\{[^}]*flex:\s*0 0 auto/,
+    );
+    // Narrow windows keep enough sidebar height for the QR while the list
+    // still owns its own scroll region.
+    assert.match(
+      css,
+      /@media \(max-width: 860px\)[\s\S]*?\.sidebar\s*\{[^}]*max-height:\s*min\(62vh, 520px\)/,
+    );
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('desktop page and assets deny non-loopback peers without leaking the PIN or JavaScript', () => {
   const req = { method: 'GET' };
   const isLoopback = (address) => address === '127.0.0.1';

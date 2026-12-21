@@ -4,6 +4,8 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.AgentLanSocket
 import dev.agentlan.mobile.net.CommandTransport
+import dev.agentlan.mobile.net.DownloadSinkFactory
+import dev.agentlan.mobile.net.DownloadedFile
 import dev.agentlan.mobile.net.HostResult
 import dev.agentlan.mobile.net.LocalNetworkPolicy
 import dev.agentlan.mobile.net.ReconnectBackoff
@@ -227,6 +229,63 @@ class HostConnection(
             result.notSupported -> HostResult.Err("not-supported", result.error ?: "Not supported yet.")
             result.unauthorized -> HostResult.Err("unauthorized", result.error ?: "The host needs a fresh session.")
             else -> HostResult.Err("upload-failed", result.error ?: "Upload failed.")
+        }
+    }
+
+    /**
+     * Authenticated streaming download of an absolute host file (or file://
+     * path resolved by [HostFileLinks]) into [sinkFactory]. Gated on the host's
+     * `fileDownload` capability; on `401` it re-logins once with the sealed PIN
+     * and retries, while an opened sink is aborted by [AgentLanHttp.download]
+     * on cancellation or failure.
+     */
+    suspend fun download(
+        hostPath: String,
+        suggestedName: String,
+        sinkFactory: DownloadSinkFactory,
+        onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ): HostResult<DownloadedFile> {
+        val hostInfo = lastInfo ?: return HostResult.Err("offline", "Not connected to ${connection.name}.")
+        val supported = (_phase.value as? ConnectionPhase.Online)?.hello?.capabilities?.fileDownload
+            ?: hostInfo.capabilities.fileDownload
+        if (!supported) {
+            return HostResult.Err("not-supported", "This host does not support file downloads.")
+        }
+        val path = LocalNetworkPolicy.normalizePath(hostInfo.endpoints.download, Protocol.DOWNLOAD_PATH)
+        val token = cookie ?: return HostResult.Err("offline", "Not connected to ${connection.name}.")
+        var result = http.download(
+            baseUrl = connection.baseUrl,
+            cookie = token,
+            cookieName = cookieName,
+            hostPath = hostPath,
+            suggestedName = suggestedName,
+            sinkFactory = sinkFactory,
+            path = path,
+            onProgress = onProgress,
+        )
+        if (result.unauthorized) {
+            val pin = pinProvider() ?: return HostResult.Err("unauthorized", "Enter the PIN for ${connection.name}.")
+            val relogin = http.login(connection.baseUrl, pin, cookieName)
+            if (!relogin.ok || relogin.cookie == null) {
+                return HostResult.Err("unauthorized", relogin.error ?: "That PIN was not accepted.")
+            }
+            cookie = relogin.cookie
+            result = http.download(
+                baseUrl = connection.baseUrl,
+                cookie = relogin.cookie,
+                cookieName = cookieName,
+                hostPath = hostPath,
+                suggestedName = suggestedName,
+                sinkFactory = sinkFactory,
+                path = path,
+                onProgress = onProgress,
+            )
+        }
+        return when {
+            result.ok -> HostResult.Ok(result.saved ?: return HostResult.Err("download-failed", "Download failed."))
+            result.notSupported -> HostResult.Err("not-supported", result.error ?: "This host does not support file downloads.")
+            result.unauthorized -> HostResult.Err("unauthorized", result.error ?: "The host needs a fresh session.")
+            else -> HostResult.Err(result.errorCode ?: "download-failed", result.error ?: "Download failed.")
         }
     }
 

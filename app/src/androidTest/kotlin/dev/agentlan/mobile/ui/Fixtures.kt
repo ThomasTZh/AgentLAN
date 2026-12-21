@@ -28,6 +28,8 @@ object UiFixtures {
         deliveryTicks = false,
         liveFollow = true,
         agentUpdates = true,
+        fileDownload = true,
+        questionCustomAnswers = true,
     )
 
     /** Pi-like host: no pin/archive, delivery ticks on. */
@@ -38,6 +40,7 @@ object UiFixtures {
         retryMessage = false,
         deliveryTicks = true,
         agentUpdates = false,
+        questionCustomAnswers = false,
     )
 
     fun session(

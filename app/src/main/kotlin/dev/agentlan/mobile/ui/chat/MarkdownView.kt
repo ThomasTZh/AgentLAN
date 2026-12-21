@@ -26,7 +26,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,11 +36,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -80,6 +85,13 @@ fun MarkdownView(
     modifier: Modifier = Modifier,
     /** False while the assistant message is streaming: code blocks then show no Copy symbol. */
     showCodeCopy: Boolean = true,
+    /**
+     * Optional link interceptor. Returning true consumes the click (for
+     * example a local-file download confirmation); returning false opens the
+     * URL through the platform UriHandler exactly like the default link
+     * behavior, so http(s) links keep opening as before.
+     */
+    onLinkClick: ((String) -> Boolean)? = null,
 ) {
     val blocks = remember(text) { MarkdownParser.parse(text) }
     val extra = LocalAgentLanExtraColors.current
@@ -90,12 +102,21 @@ fun MarkdownView(
         codeText = extra.codePunctuation,
     )
     val palette = rememberCodePalette()
+    val uriHandler = LocalUriHandler.current
+    val currentOnLinkClick by rememberUpdatedState(onLinkClick)
+    val linkHandler = remember(uriHandler) {
+        MarkdownLinkHandler(
+            onLinkClick = { url -> currentOnLinkClick?.invoke(url) ?: false },
+            uriHandler = uriHandler,
+        )
+    }
     MarkdownBlocks(
         blocks = blocks,
         onCopyCode = onCopyCode,
         showCodeCopy = showCodeCopy,
         palette = palette,
         colors = colors,
+        linkHandler = linkHandler,
         modifier = modifier.fillMaxWidth(),
         compact = false,
     )
@@ -108,6 +129,21 @@ private data class MarkdownTextColors(
     val codeText: Color,
 )
 
+/**
+ * Routes a Markdown link click through [onLinkClick] first; external/false
+ * results open through the platform [uriHandler], preserving the previous
+ * behavior for http(s), mailto and other links.
+ */
+private class MarkdownLinkHandler(
+    private val onLinkClick: (String) -> Boolean,
+    private val uriHandler: UriHandler,
+) {
+    fun listener(): LinkInteractionListener = LinkInteractionListener { annotation ->
+        val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
+        if (!onLinkClick(url)) uriHandler.openUri(url)
+    }
+}
+
 @Composable
 private fun MarkdownBlocks(
     blocks: List<MarkdownBlock>,
@@ -115,6 +151,7 @@ private fun MarkdownBlocks(
     showCodeCopy: Boolean,
     palette: CodePalette,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     spacing: Dp = 6.dp,
@@ -127,6 +164,7 @@ private fun MarkdownBlocks(
                 showCodeCopy = showCodeCopy,
                 palette = palette,
                 colors = colors,
+                linkHandler = linkHandler,
                 compact = compact,
             )
         }
@@ -140,13 +178,14 @@ private fun MarkdownBlockView(
     showCodeCopy: Boolean,
     palette: CodePalette,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     compact: Boolean,
 ) {
     val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
     when (block) {
         is MarkdownBlock.Paragraph -> SelectionContainer {
             Text(
-                text = annotate(block.spans, colors),
+                text = annotate(block.spans, colors, linkHandler),
                 style = bodyStyle,
                 color = colors.prose,
             )
@@ -154,7 +193,7 @@ private fun MarkdownBlockView(
 
         is MarkdownBlock.Heading -> SelectionContainer {
             Text(
-                text = annotate(block.spans, colors),
+                text = annotate(block.spans, colors, linkHandler),
                 style = headingTextStyle(block.level, compact),
                 fontWeight = FontWeight.SemiBold,
                 color = colors.prose,
@@ -172,6 +211,7 @@ private fun MarkdownBlockView(
             block = block,
             depth = 0,
             colors = colors,
+            linkHandler = linkHandler,
             compact = compact,
         )
 
@@ -181,11 +221,13 @@ private fun MarkdownBlockView(
             showCodeCopy = showCodeCopy,
             palette = palette,
             colors = colors,
+            linkHandler = linkHandler,
         )
 
         is MarkdownBlock.Table -> TableView(
             block = block,
             colors = colors,
+            linkHandler = linkHandler,
             compact = compact,
         )
 
@@ -224,6 +266,7 @@ private fun QuoteView(
     showCodeCopy: Boolean,
     palette: CodePalette,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
 ) {
     val barColor = MaterialTheme.colorScheme.outline
     Card(
@@ -237,6 +280,7 @@ private fun QuoteView(
             showCodeCopy = showCodeCopy,
             palette = palette,
             colors = colors,
+            linkHandler = linkHandler,
             compact = true,
             spacing = 4.dp,
             modifier = Modifier
@@ -258,10 +302,17 @@ private fun ListBlockView(
     block: MarkdownBlock.ListBlock,
     depth: Int,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     compact: Boolean,
 ) {
     SelectionContainer {
-        ListBlockColumn(block = block, depth = depth, colors = colors, compact = compact)
+        ListBlockColumn(
+            block = block,
+            depth = depth,
+            colors = colors,
+            linkHandler = linkHandler,
+            compact = compact,
+        )
     }
 }
 
@@ -270,6 +321,7 @@ private fun ListBlockColumn(
     block: MarkdownBlock.ListBlock,
     depth: Int,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     compact: Boolean,
 ) {
     val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
@@ -297,14 +349,20 @@ private fun ListBlockColumn(
                         )
                     }
                     Text(
-                        text = annotate(item.spans, colors),
+                        text = annotate(item.spans, colors, linkHandler),
                         style = bodyStyle,
                         color = colors.prose,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 item.children.forEach { child ->
-                    ListBlockColumn(block = child, depth = depth + 1, colors = colors, compact = compact)
+                    ListBlockColumn(
+                        block = child,
+                        depth = depth + 1,
+                        colors = colors,
+                        linkHandler = linkHandler,
+                        compact = compact,
+                    )
                 }
             }
         }
@@ -341,6 +399,7 @@ private fun TaskCheckbox(task: TaskState) {
 private fun TableView(
     block: MarkdownBlock.Table,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     compact: Boolean,
 ) {
     val columnCount = block.columnCount
@@ -394,6 +453,7 @@ private fun TableView(
                             topDivider = false,
                             dividerColor = dividerColor,
                             colors = colors,
+                            linkHandler = linkHandler,
                             compact = compact,
                         )
                         block.rows.forEachIndexed { rowIndex, row ->
@@ -407,6 +467,7 @@ private fun TableView(
                                 topDivider = true,
                                 dividerColor = dividerColor,
                                 colors = colors,
+                                linkHandler = linkHandler,
                                 compact = compact,
                             )
                         }
@@ -428,6 +489,7 @@ private fun TableRow(
     topDivider: Boolean,
     dividerColor: Color,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
     compact: Boolean,
 ) {
     val bodyStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
@@ -451,7 +513,7 @@ private fun TableRow(
             val width = widths.getOrElse(index) { MarkdownTableLayout.MinColumnWidthDp }
             val alignment = alignments.getOrElse(index) { TableAlignment.START }
             Text(
-                text = annotate(cells.getOrElse(index) { emptyList() }, colors),
+                text = annotate(cells.getOrElse(index) { emptyList() }, colors, linkHandler),
                 style = bodyStyle,
                 fontWeight = if (header) FontWeight.SemiBold else null,
                 color = colors.prose,
@@ -571,13 +633,15 @@ private fun CodeBlockView(
 private fun annotate(
     spans: List<InlineSpan>,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
 ): AnnotatedString = buildAnnotatedString {
-    appendSpans(spans, colors)
+    appendSpans(spans, colors, linkHandler)
 }
 
 private fun AnnotatedString.Builder.appendSpans(
     spans: List<InlineSpan>,
     colors: MarkdownTextColors,
+    linkHandler: MarkdownLinkHandler,
 ) {
     for (span in spans) {
         when (span) {
@@ -591,15 +655,15 @@ private fun AnnotatedString.Builder.appendSpans(
             ) { append(span.text) }
 
             is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                appendSpans(span.spans, colors)
+                appendSpans(span.spans, colors, linkHandler)
             }
 
             is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendSpans(span.spans, colors)
+                appendSpans(span.spans, colors, linkHandler)
             }
 
             is InlineSpan.Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                appendSpans(span.spans, colors)
+                appendSpans(span.spans, colors, linkHandler)
             }
 
             is InlineSpan.Link -> {
@@ -608,9 +672,10 @@ private fun AnnotatedString.Builder.appendSpans(
                     styles = TextLinkStyles(
                         style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
                     ),
+                    linkInteractionListener = linkHandler.listener(),
                 )
                 withLink(link) {
-                    appendSpans(span.label, colors)
+                    appendSpans(span.label, colors, linkHandler)
                 }
             }
         }

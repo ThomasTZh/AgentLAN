@@ -83,22 +83,38 @@ test('single questions map to choice, editor or text with matching answers', () 
   assert.equal(choice.interaction.title, 'Target');
   assert.equal(choice.interaction.prompt, 'Where should this deploy?');
   assert.equal(choice.interaction.detail, 'Deploying build 42');
+  assert.equal(choice.interaction.allowCustom, true);
+  assert.equal(choice.interaction.allowEmpty, true);
   assert.deepEqual(choice.interaction.options, [
     { id: 'Staging', label: 'Staging', description: 'Stage environment' },
     { id: 'Production', label: 'Production' },
   ]);
   assert.equal(choice.mapping.mode, 'single');
   assert.equal(choice.mapping.single.mode, 'choice');
+  assert.equal(choice.mapping.single.allowCustom, true);
   assert.deepEqual(questionAnswerToDsh(choice.mapping, { optionId: 'Staging' }), {
     answers: [{ id: 'env', selected: ['Staging'] }],
   });
-  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: ['Production'], custom: 'Other note' }] }), {
+  // DSH web single-select custom answers override the selected option.
+  assert.deepEqual(questionAnswerToDsh(choice.mapping, { custom: 'Free help' }), {
+    answers: [{ id: 'env', selected: [], custom: 'Free help' }],
+  });
+  assert.deepEqual(questionAnswerToDsh(choice.mapping, { optionId: 'Production', custom: 'Free help' }), {
+    answers: [{ id: 'env', selected: [], custom: 'Free help' }],
+  });
+  assert.deepEqual(questionAnswerToDsh(choice.mapping, { selected: [] }), {
+    answers: [{ id: 'env', selected: [] }],
+  });
+  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: ['Production'] }] }), {
     optionId: 'Production',
   });
-  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: [], custom: 'Free help' }] }), {
-    text: 'Free help',
+  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: ['Production'], custom: 'Other note' }] }), {
+    custom: 'Other note',
   });
-  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: [] }] }), { text: '' });
+  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: [], custom: 'Free help' }] }), {
+    custom: 'Free help',
+  });
+  assert.deepEqual(questionAnswerFromDsh(choice.mapping, { answers: [{ id: 'env', selected: [] }] }), { selected: [] });
 
   // A free-text question without detail is a single-line text interaction.
   const text = normalizeQuestionRequest(
@@ -129,23 +145,54 @@ test('single questions map to choice, editor or text with matching answers', () 
     text: 'New notice text',
   });
 
-  // Multi-select questions become a text input with the option labels in the detail.
+  // Multi-select questions use a multiSelect choice with custom answers.
   const multi = normalizeQuestionRequest(
     { agent: { id: 's1' }, questions: [{ id: 'checks', question: 'Which checks?', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: true }] },
     { id: 'dsh_question_d', now: NOW },
   );
-  assert.equal(multi.interaction.kind, 'text');
-  assert.match(multi.interaction.detail, /Options: Alpha, Beta/);
-  assert.deepEqual(questionAnswerToDsh(multi.mapping, { text: 'alpha, beta, extra notes' }), {
+  assert.equal(multi.interaction.kind, 'choice');
+  assert.equal(multi.interaction.multiSelect, true);
+  assert.equal(multi.interaction.allowCustom, true);
+  assert.equal(multi.interaction.allowEmpty, true);
+  assert.equal(multi.interaction.detail, undefined);
+  assert.deepEqual(multi.interaction.options.map((option) => option.id), ['Alpha', 'Beta']);
+  assert.equal(multi.mapping.single.mode, 'multi-choice');
+  assert.deepEqual(questionAnswerToDsh(multi.mapping, { selected: ['Alpha', 'Beta'], custom: 'extra notes' }), {
     answers: [{ id: 'checks', selected: ['Alpha', 'Beta'], custom: 'extra notes' }],
   });
-  assert.deepEqual(questionAnswerToDsh(multi.mapping, { text: 'something else' }), {
+  assert.deepEqual(questionAnswerToDsh(multi.mapping, { custom: 'something else' }), {
     answers: [{ id: 'checks', selected: [], custom: 'something else' }],
   });
-  assert.deepEqual(questionAnswerToDsh(multi.mapping, { text: '' }), { answers: [{ id: 'checks', selected: [] }] });
-  assert.deepEqual(questionAnswerFromDsh(multi.mapping, { answers: [{ id: 'checks', selected: ['Alpha'], custom: 'extra' }] }), {
-    text: 'Alpha, extra',
+  assert.deepEqual(questionAnswerToDsh(multi.mapping, { selected: [] }), { answers: [{ id: 'checks', selected: [] }] });
+  assert.deepEqual(questionAnswerToDsh(multi.mapping, { optionId: 'Alpha' }), {
+    answers: [{ id: 'checks', selected: ['Alpha'] }],
   });
+  assert.deepEqual(questionAnswerFromDsh(multi.mapping, { answers: [{ id: 'checks', selected: ['Alpha'], custom: 'extra' }] }), {
+    selected: ['Alpha'],
+    custom: 'extra',
+  });
+  assert.deepEqual(questionAnswerFromDsh(multi.mapping, { answers: [{ id: 'checks', selected: ['Alpha'] }] }), {
+    selected: ['Alpha'],
+  });
+  assert.deepEqual(questionAnswerFromDsh(multi.mapping, { answers: [{ id: 'checks', selected: [] }] }), { selected: [] });
+
+  // With the capability disabled the legacy text/multi-text mapping is kept.
+  const legacyMulti = normalizeQuestionRequest(
+    { agent: { id: 's1' }, questions: [{ id: 'checks', question: 'Which checks?', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: true }] },
+    { id: 'dsh_question_legacy', now: NOW, allowCustom: false },
+  );
+  assert.equal(legacyMulti.interaction.kind, 'text');
+  assert.match(legacyMulti.interaction.detail, /Options: Alpha, Beta/);
+  assert.deepEqual(questionAnswerToDsh(legacyMulti.mapping, { text: 'alpha, beta, note' }), {
+    answers: [{ id: 'checks', selected: ['Alpha', 'Beta'], custom: 'note' }],
+  });
+  const legacyChoice = normalizeQuestionRequest(
+    { agent: { id: 's1' }, questions: [{ id: 'env', question: 'Where?', options }] },
+    { id: 'dsh_question_legacy2', now: NOW, allowCustom: false },
+  );
+  assert.equal(legacyChoice.interaction.allowCustom, undefined);
+  assert.equal(legacyChoice.interaction.allowEmpty, undefined);
+  assert.equal(legacyChoice.mapping.single.allowCustom, false);
 });
 
 test('plan review is a generic question batch with the plan as detail', () => {
@@ -223,25 +270,44 @@ test('question batches keep nested kinds, optional questions and skipped answers
   const [mode, note, tags, why] = interaction.questions;
   assert.equal(mode.kind, 'choice');
   assert.equal(mode.required, false);
+  assert.equal(mode.allowCustom, true);
+  assert.equal(mode.allowEmpty, true);
   assert.deepEqual(mode.options.map((option) => option.id), ['Fast', 'Careful']);
   assert.equal(note.kind, 'editor');
   assert.match(note.prompt, /Shown to the model/);
   assert.equal(note.required, false);
-  assert.equal(tags.kind, 'text');
-  assert.match(tags.prompt, /Options: api, ui/);
+  assert.equal(tags.kind, 'choice');
+  assert.equal(tags.multiSelect, true);
+  assert.equal(tags.allowCustom, true);
+  assert.equal(tags.allowEmpty, true);
+  assert.equal(tags.required, false);
+  assert.deepEqual(tags.options.map((option) => option.id), ['api', 'ui']);
   assert.equal(why.kind, 'text');
   assert.equal(why.required, false);
   assert.equal(why.allowEmpty, true);
   assert.deepEqual(mapping.questions.map((question) => [question.id, question.mode]), [
     ['q_mode', 'choice'],
     ['q_note', 'text'],
-    ['q_tags', 'multi-text'],
+    ['q_tags', 'multi-choice'],
     ['q_why', 'text'],
   ]);
+  assert.equal(mapping.questions[0].allowCustom, true);
+  assert.equal(mapping.questions[2].allowCustom, true);
 
   // Answer mode+tags and omit the optional note/why; shared validation allows omissions.
-  const answer = { answers: [{ questionId: 'q_mode', optionId: 'Careful' }, { questionId: 'q_tags', text: 'api, extra' }] };
+  const answer = {
+    answers: [
+      { questionId: 'q_mode', optionId: 'Careful' },
+      { questionId: 'q_tags', selected: ['api'], custom: 'extra' },
+    ],
+  };
   const validated = validateInteractionAnswer(interaction, answer);
+  assert.deepEqual(validated, {
+    answers: [
+      { questionId: 'q_mode', optionId: 'Careful' },
+      { questionId: 'q_tags', selected: ['api'], custom: 'extra' },
+    ],
+  });
   assert.deepEqual(questionAnswerToDsh(mapping, validated), {
     answers: [
       { id: 'q_mode', selected: ['Careful'] },
@@ -251,20 +317,21 @@ test('question batches keep nested kinds, optional questions and skipped answers
     ],
   });
 
-  // All four answered.
-  const full = questionAnswerToDsh(mapping, {
+  // All four answered, including a custom single-choice answer and multi-select.
+  const fullAnswer = {
     answers: [
-      { questionId: 'q_mode', optionId: 'Fast' },
+      { questionId: 'q_mode', custom: 'Custom mode' },
       { questionId: 'q_note', text: 'Note text' },
-      { questionId: 'q_tags', text: 'ui' },
+      { questionId: 'q_tags', selected: ['ui'], custom: 'also' },
       { questionId: 'q_why', text: '' },
     ],
-  });
-  assert.deepEqual(full, {
+  };
+  const fullValidated = validateInteractionAnswer(interaction, fullAnswer);
+  assert.deepEqual(questionAnswerToDsh(mapping, fullValidated), {
     answers: [
-      { id: 'q_mode', selected: ['Fast'] },
+      { id: 'q_mode', selected: [], custom: 'Custom mode' },
       { id: 'q_note', selected: [], custom: 'Note text' },
-      { id: 'q_tags', selected: ['ui'] },
+      { id: 'q_tags', selected: ['ui'], custom: 'also' },
       { id: 'q_why', selected: [] },
     ],
   });
@@ -281,7 +348,20 @@ test('question batches keep nested kinds, optional questions and skipped answers
     answers: [
       { questionId: 'q_mode', optionId: 'Fast' },
       { questionId: 'q_note', text: 'Note text' },
-      { questionId: 'q_tags', text: 'api, ui, also' },
+      { questionId: 'q_tags', selected: ['api', 'ui'], custom: 'also' },
+    ],
+  });
+  assert.deepEqual(questionAnswerFromDsh(mapping, {
+    answers: [
+      { id: 'q_mode', selected: [], custom: 'Web custom' },
+      { id: 'q_note', selected: [], custom: 'Note text' },
+      { id: 'q_tags', selected: ['ui'], custom: 'web extra' },
+    ],
+  }), {
+    answers: [
+      { questionId: 'q_mode', custom: 'Web custom' },
+      { questionId: 'q_note', text: 'Note text' },
+      { questionId: 'q_tags', selected: ['ui'], custom: 'web extra' },
     ],
   });
   assert.deepEqual(questionAnswerFromDsh(mapping, { answers: [] }), { answers: [] });

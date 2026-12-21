@@ -7,12 +7,18 @@ import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.proto.ProtocolJson
 import dev.agentlan.mobile.proto.UploadLimits
 import dev.agentlan.mobile.proto.UploadResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -58,6 +64,14 @@ class AgentLanHttp(
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)
+        .build()
+
+    // Host file downloads stream large files with no overall call timeout;
+    // each network read may wait up to 120s, and cancellation aborts the call.
+    private val downloadClient: OkHttpClient = client.newBuilder()
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
     data class InfoResult(val info: HostInfo? = null, val error: String? = null) {
@@ -335,6 +349,195 @@ class AgentLanHttp(
             }
         } catch (error: IOException) {
             UploadResult(error = describeNetwork(error))
+        }
+    }
+
+    /**
+     * Authenticated streaming download of one absolute host file into
+     * [sinkFactory]. Builds `GET <baseUrl><path>?path=<percent-encoded path>`
+     * with the session cookie (never credentials in the URL), streams raw
+     * bytes without a size cap, reports bytes/total progress, opens the sink
+     * only after a validated 200, and aborts the sink (removing any pending
+     * destination) on errors or coroutine cancellation. A 401 is reported as
+     * [DownloadResult.unauthorized] so the connection can re-login and retry.
+     */
+    suspend fun download(
+        baseUrl: String,
+        cookie: String,
+        cookieName: String,
+        hostPath: String,
+        suggestedName: String,
+        sinkFactory: DownloadSinkFactory,
+        path: String = Protocol.DOWNLOAD_PATH,
+        onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ): DownloadResult = withContext(Dispatchers.IO) {
+        val normalized = LocalNetworkPolicy.normalizeBaseUrl(baseUrl)
+        val endpoint = normalized.endpoint
+            ?: return@withContext DownloadResult(
+                errorCode = "local",
+                error = normalized.error ?: "Use a private LAN address. Public and overlay addresses are not allowed.",
+            )
+        if (hostPath.isEmpty() || !hostPath.startsWith("/") || hostPath.any { it == '\u0000' }) {
+            return@withContext DownloadResult(
+                errorCode = "bad-request",
+                error = "That file link is not an absolute host path.",
+            )
+        }
+        if (cookie.isEmpty()) {
+            return@withContext DownloadResult(
+                unauthorized = true,
+                errorCode = "unauthorized",
+                error = "The host needs a fresh session.",
+            )
+        }
+        val baseUrl = (endpoint.baseUrl + LocalNetworkPolicy.normalizePath(path, Protocol.DOWNLOAD_PATH))
+            .toHttpUrlOrNull()
+            ?: return@withContext DownloadResult(errorCode = "local", error = "That download address is not valid.")
+        val url = baseUrl.newBuilder().addQueryParameter("path", hostPath).build()
+        val name = if (cookieName.isValidCookieName()) cookieName else Protocol.COOKIE_NAME
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/octet-stream")
+            .header("Cache-Control", "no-store")
+            .header("Cookie", "$name=$cookie")
+            .build()
+        val call = downloadClient.newCall(request)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        var sink: DownloadSink? = null
+        try {
+            ensureActive()
+            call.execute().use { response ->
+                if (response.code != 200) {
+                    val body = readCapped(response.body, 64L * 1024)
+                    return@withContext downloadFailure(response.code, body)
+                }
+                ensureActive()
+                val body = response.body
+                    ?: return@withContext DownloadResult(
+                        errorCode = "download-failed",
+                        error = "The host returned an empty download.",
+                    )
+                val contentLength = body.contentLength().takeIf { it >= 0L }
+                    ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { it >= 0L }
+                val headerName = DownloadNames.fromContentDisposition(response.header("Content-Disposition"))
+                val filename = DownloadNames.sanitize(
+                    headerName?.takeIf { it.isNotBlank() } ?: suggestedName,
+                )
+                val activeSink = try {
+                    sinkFactory.open(
+                        DownloadFileInfo(
+                            filename = filename,
+                            contentType = response.header("Content-Type"),
+                            contentLength = contentLength,
+                        ),
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    throw DownloadSaveException(error)
+                }
+                sink = activeSink
+                val input = body.byteStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                runCatching { onProgress(0L, contentLength) }
+                while (true) {
+                    ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    try {
+                        activeSink.write(buffer, 0, read)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        throw DownloadSaveException(error)
+                    }
+                    total += read
+                    runCatching { onProgress(total, contentLength) }
+                }
+                ensureActive()
+                val saved = try {
+                    activeSink.commit(total)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    throw DownloadSaveException(error)
+                }
+                sink = null
+                return@withContext DownloadResult(saved = saved)
+            }
+        } catch (save: DownloadSaveException) {
+            sink?.let { runCatching { it.abort() } }
+            DownloadResult(
+                errorCode = "local",
+                error = "The file could not be saved to Downloads.",
+            )
+        } catch (cancelled: CancellationException) {
+            sink?.let { runCatching { it.abort() } }
+            throw cancelled
+        } catch (error: IOException) {
+            sink?.let { runCatching { it.abort() } }
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Download cancelled.", error)
+            }
+            DownloadResult(errorCode = "offline", error = describeNetwork(error))
+        } catch (error: Exception) {
+            sink?.let { runCatching { it.abort() } }
+            DownloadResult(
+                errorCode = "local",
+                error = "The file could not be saved to Downloads.",
+            )
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
+
+    /** Marks failures from the destination sink so they are not reported as network errors. */
+    private class DownloadSaveException(cause: Throwable) : Exception(cause)
+
+    private fun downloadFailure(code: Int, body: String): DownloadResult {
+        val fromHost = parseApiError(body)?.message?.takeIf { it.isNotBlank() }
+        return when (code) {
+            401 -> DownloadResult(
+                unauthorized = true,
+                errorCode = "unauthorized",
+                error = fromHost ?: "The host needs a fresh session.",
+            )
+
+            403 -> DownloadResult(
+                notSupported = true,
+                errorCode = "not-supported",
+                error = fromHost ?: "This host does not support file downloads.",
+            )
+
+            404 -> DownloadResult(
+                errorCode = "not-found",
+                error = fromHost ?: "The file was not found on the host.",
+            )
+
+            400 -> DownloadResult(
+                errorCode = "bad-request",
+                error = fromHost ?: "The host rejected that file path.",
+            )
+
+            405 -> DownloadResult(
+                errorCode = "bad-request",
+                error = fromHost ?: "The host does not accept this download request.",
+            )
+
+            429 -> DownloadResult(
+                errorCode = "unauthorized",
+                error = fromHost ?: "Too many requests to the host. Try again shortly.",
+            )
+
+            else -> DownloadResult(
+                errorCode = "download-failed",
+                error = fromHost ?: "Unexpected response from the host ($code).",
+            )
         }
     }
 

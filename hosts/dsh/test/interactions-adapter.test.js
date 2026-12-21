@@ -298,6 +298,21 @@ test('DSH web answers settle interactions and phone late answers are interaction
   });
   assert.equal(lateQuestion.code, 'interaction-closed');
 
+  // Web types a custom single-choice answer: custom overrides selected and the
+  // resolved AgentLAN answer carries the additive custom field.
+  const customPromise = server.fixture.requestQuestion({
+    sessionId: 's1',
+    questions: [{ id: 'env', question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] }],
+  });
+  const customRequested = await client.waitFor(isRequested());
+  const customDshAnswer = { answers: [{ id: 'env', selected: [], custom: 'Web typed environment' }] };
+  assert.equal(server.fixture.webAnswerQuestion(customDshAnswer), true);
+  const customResolved = await client.waitFor(isResolved());
+  assert.equal(customResolved.interaction.id, customRequested.interaction.id);
+  assert.deepEqual(customResolved.interaction.resolution.answer, { custom: 'Web typed environment' });
+  assert.equal(customResolved.interaction.resolution.answeredBy, 'dsh');
+  assert.deepEqual(await customPromise, customDshAnswer);
+
   assert.deepEqual((await client.request('sessions.open', { sessionId: 's1' })).pendingInteractions, []);
   await sleep(30);
   assert.equal(client.pending(), 0);
@@ -337,6 +352,27 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
   assert.deepEqual(await planPromise, { answers: [{ id: 'plan-review', selected: ['Approve'] }] });
   await client.waitFor(isResolved((message) => message.interaction.id === plan.id));
 
+  // Single-choice question accepts a DSH web-style custom typed answer, which
+  // is sent as selected: [] + custom (and overrides an option if both arrive).
+  const choicePromise = server.fixture.requestQuestion({
+    sessionId: 's1',
+    questions: [{ id: 'env', header: 'Target', question: 'Which environment?', options: [{ label: 'Staging' }, { label: 'Production' }] }],
+  });
+  const choiceRequested = await client.waitFor(isRequested());
+  assert.equal(choiceRequested.interaction.kind, 'choice');
+  assert.equal(choiceRequested.interaction.allowCustom, true);
+  assert.equal(choiceRequested.interaction.allowEmpty, true);
+  assert.equal(choiceRequested.interaction.multiSelect, undefined);
+  const choiceAnswered = await client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: choiceRequested.interaction.id,
+    answer: { custom: '  Canary  ' },
+  });
+  assert.deepEqual(choiceAnswered.answer, { custom: 'Canary' });
+  assert.deepEqual(await choicePromise, { answers: [{ id: 'env', selected: [], custom: 'Canary' }] });
+  const choiceResolved = await client.waitFor(isResolved((message) => message.interaction.id === choiceRequested.interaction.id));
+  assert.deepEqual(choiceResolved.interaction.resolution.answer, { custom: 'Canary' });
+
   // Free-text question.
   const textPromise = server.fixture.requestQuestion({ sessionId: 's1', questions: [{ id: 'name', question: 'What should we call it?' }] });
   const textRequested = await client.waitFor(isRequested());
@@ -366,21 +402,26 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
   assert.deepEqual(await editorPromise, { answers: [{ id: 'doc', selected: [], custom: 'New notice text' }] });
   await client.waitFor(isResolved((message) => message.interaction.id === editorRequested.interaction.id));
 
-  // Multi-select question: labels are parsed and unknown words become custom text.
+  // Multi-select question: options plus selected labels and a custom answer.
   const multiPromise = server.fixture.requestQuestion({
     sessionId: 's1',
     questions: [{ id: 'tags', question: 'Pick tags', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: true }],
   });
   const multiRequested = await client.waitFor(isRequested());
-  assert.equal(multiRequested.interaction.kind, 'text');
-  assert.match(multiRequested.interaction.detail, /Options: Alpha, Beta/);
-  await client.request('interactions.answer', {
+  assert.equal(multiRequested.interaction.kind, 'choice');
+  assert.equal(multiRequested.interaction.multiSelect, true);
+  assert.equal(multiRequested.interaction.allowCustom, true);
+  assert.equal(multiRequested.interaction.allowEmpty, true);
+  assert.deepEqual(multiRequested.interaction.options.map((option) => option.id), ['Alpha', 'Beta']);
+  const multiAnswered = await client.request('interactions.answer', {
     sessionId: 's1',
     interactionId: multiRequested.interaction.id,
-    answer: { text: 'alpha, beta, extra notes' },
+    answer: { selected: ['Alpha', 'Beta'], custom: 'extra notes' },
   });
+  assert.deepEqual(multiAnswered.answer, { selected: ['Alpha', 'Beta'], custom: 'extra notes' });
   assert.deepEqual(await multiPromise, { answers: [{ id: 'tags', selected: ['Alpha', 'Beta'], custom: 'extra notes' }] });
-  await client.waitFor(isResolved((message) => message.interaction.id === multiRequested.interaction.id));
+  const multiResolved = await client.waitFor(isResolved((message) => message.interaction.id === multiRequested.interaction.id));
+  assert.deepEqual(multiResolved.interaction.resolution.answer, { selected: ['Alpha', 'Beta'], custom: 'extra notes' });
 
   // Question batch with optional questions omitted.
   const batchPromise = server.fixture.requestQuestion({
@@ -394,7 +435,10 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
   const batchRequested = await client.waitFor(isRequested());
   assert.equal(batchRequested.interaction.kind, 'questions');
   assert.equal(batchRequested.interaction.title, 'Mode');
-  assert.deepEqual(batchRequested.interaction.questions.map((question) => question.kind), ['choice', 'editor', 'text']);
+  assert.deepEqual(batchRequested.interaction.questions.map((question) => question.kind), ['choice', 'editor', 'choice']);
+  assert.equal(batchRequested.interaction.questions[0].allowCustom, true);
+  assert.equal(batchRequested.interaction.questions[2].multiSelect, true);
+  assert.equal(batchRequested.interaction.questions[2].allowCustom, true);
   const batchInvalid = await client.sendCommand('interactions.answer', {
     sessionId: 's1',
     interactionId: batchRequested.interaction.id,
@@ -406,20 +450,20 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
     interactionId: batchRequested.interaction.id,
     answer: {
       answers: [
-        { questionId: 'mode', optionId: 'Careful' },
-        { questionId: 'tags', text: 'api, extra' },
+        { questionId: 'mode', custom: 'Custom mode' },
+        { questionId: 'tags', selected: ['api'], custom: 'extra' },
       ],
     },
   });
   assert.deepEqual(batchAnswered.answer, {
     answers: [
-      { questionId: 'mode', optionId: 'Careful' },
-      { questionId: 'tags', text: 'api, extra' },
+      { questionId: 'mode', custom: 'Custom mode' },
+      { questionId: 'tags', selected: ['api'], custom: 'extra' },
     ],
   });
   assert.deepEqual(await batchPromise, {
     answers: [
-      { id: 'mode', selected: ['Careful'] },
+      { id: 'mode', selected: [], custom: 'Custom mode' },
       { id: 'note', selected: [] },
       { id: 'tags', selected: ['api'], custom: 'extra' },
     ],
@@ -427,6 +471,52 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
   await client.waitFor(isResolved((message) => message.interaction.id === batchRequested.interaction.id));
   await sleep(30);
   assert.equal(client.pending(), 0);
+});
+
+test('questionCustomAnswers capability gates rich choice fields', async (t) => {
+  const server = await startDshTestHost({ config: { capabilities: { questionCustomAnswers: false } } });
+  t.after(() => server.close());
+  const { client, hello } = await openClient(server, t);
+  assert.equal(hello.capabilities.questionCustomAnswers, false);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  const choicePromise = server.fixture.requestQuestion({
+    sessionId: 's1',
+    questions: [{ id: 'env', question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] }],
+  });
+  const choiceRequested = await client.waitFor(isRequested());
+  assert.equal(choiceRequested.interaction.kind, 'choice');
+  assert.equal(choiceRequested.interaction.allowCustom, undefined);
+  assert.equal(choiceRequested.interaction.allowEmpty, undefined);
+  const customRejected = await client.sendCommand('interactions.answer', {
+    sessionId: 's1',
+    interactionId: choiceRequested.interaction.id,
+    answer: { custom: 'typed' },
+  });
+  assert.equal(customRejected.code, 'bad-request');
+  await client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: choiceRequested.interaction.id,
+    answer: { optionId: 'Prod' },
+  });
+  assert.deepEqual(await choicePromise, { answers: [{ id: 'env', selected: ['Prod'] }] });
+  await client.waitFor(isResolved((message) => message.interaction.id === choiceRequested.interaction.id));
+
+  // Without the capability, multi-select keeps the legacy text/comma fallback.
+  const multiPromise = server.fixture.requestQuestion({
+    sessionId: 's1',
+    questions: [{ id: 'tags', question: 'Pick tags', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: true }],
+  });
+  const multiRequested = await client.waitFor(isRequested());
+  assert.equal(multiRequested.interaction.kind, 'text');
+  assert.match(multiRequested.interaction.detail, /Options: Alpha, Beta/);
+  await client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: multiRequested.interaction.id,
+    answer: { text: 'alpha, extra notes' },
+  });
+  assert.deepEqual(await multiPromise, { answers: [{ id: 'tags', selected: ['Alpha'], custom: 'extra notes' }] });
+  await client.waitFor(isResolved((message) => message.interaction.id === multiRequested.interaction.id));
 });
 
 test('timed questions: timeout keeps the interaction pending as continued and answers route through the DSH continued API', async (t) => {

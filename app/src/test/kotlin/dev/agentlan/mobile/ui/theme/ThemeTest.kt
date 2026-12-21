@@ -125,8 +125,8 @@ class ThemeTest {
     fun v12AssistantProseUsesBodyColoursWhileSuccessStaysForSuccessMarkers() {
         // v1.2: assistant message prose moves from Success to Body: #202124 in
         // light mode and #E8EAED in dark mode. Success remains the semantic
-        // colour for actual success markers (Completed, Read, Connected and
-        // diff additions), so both extra.success tokens stay intact.
+        // colour for actual success markers (Completed, Connected and diff
+        // additions), so both extra.success tokens stay intact.
         assertEquals(Color(0xFF202124), LightColors.onBackground)
         assertEquals(Color(0xFFE8EAED), DarkColors.onBackground)
         assertEquals(Color(0xFF188038), LightExtraColors.success)
@@ -251,6 +251,8 @@ class ThemeTest {
     @Test
     fun extraTokensAreExactInBothModes() {
         val light = LightExtraColors
+        assertEquals(Color(0xFFDCF2E0), light.userBubble)
+        assertEquals(Color(0xFF000000), light.userNavGlyph)
         assertEquals(Color(0xFF5F6368), light.disabledText)
         assertEquals(Color(0xFFF1F3F4), light.disabledContainer)
         assertEquals(Color(0xFFDADCE0), light.disabledOutline)
@@ -271,6 +273,8 @@ class ThemeTest {
         assertEquals(Color(0xFF202124), light.codePunctuation)
 
         val dark = DarkExtraColors
+        assertEquals(Color(0xFF1E3A2B), dark.userBubble)
+        assertEquals(Color(0xFFFFFFFF), dark.userNavGlyph)
         assertEquals(Color(0xFF9AA0A6), dark.disabledText)
         assertEquals(Color(0xFF1E1F22), dark.disabledContainer)
         assertEquals(Color(0xFF3C4043), dark.disabledOutline)
@@ -301,24 +305,52 @@ class ThemeTest {
             for ((name, color) in surfaces) {
                 assertContrast("$label Body on $name", scheme.onBackground, color, 7.0)
             }
-            assertContrast("$label user bubble Body on primaryContainer", scheme.onPrimaryContainer, scheme.primaryContainer, 7.0)
+            assertContrast("$label user bubble Body on green", scheme.onPrimaryContainer, extra.userBubble, 7.0)
         }
     }
 
     @Test
-    fun deliveryTickIconsReachNonTextContrastOnTheUserBubble() {
+    fun deliveryTicksUseAccentBlueWhenOnSubtleGrayWhenOffAndErrorWhenFailed() {
+        // The always-visible Sent and Read indicators share the same colours:
+        // gray Subtle while off, Accent blue while on (deeper in light mode,
+        // brighter in dark mode), and Error red for the failed exclamation.
+        assertEquals(Color(0xFF1967D2), AgentLanPalette.LightAccent)
+        assertEquals(Color(0xFF8AB4F8), AgentLanPalette.DarkAccent)
+        assertTrue(
+            "dark accent blue must be brighter than light accent blue",
+            luminance(AgentLanPalette.DarkAccent) > luminance(AgentLanPalette.LightAccent),
+        )
+
         for ((label, scheme, extra) in listOf(
             Triple("light", LightColors, LightExtraColors),
             Triple("dark", DarkColors, DarkExtraColors),
         )) {
-            // The ticks are drawn glyphs inside the user bubble: Sent is Subtle,
-            // Read is Success and a failed delivery is Error. Non-text UI needs
-            // 3:1; light Success is 4.16:1 here, which is why the glyph is drawn
-            // rather than set as text (whose AA target would be 4.5:1).
-            assertContrast("$label Sent tick Subtle on primaryContainer", scheme.onSurfaceVariant, scheme.primaryContainer, 3.0)
-            assertContrast("$label Read tick Success on primaryContainer", extra.success, scheme.primaryContainer, 3.0)
-            assertContrast("$label failed tick Error on primaryContainer", scheme.error, scheme.primaryContainer, 3.0)
+            // Drawn glyphs inside the green user bubble: the off gray, on blue
+            // and failed red all stay at or above AA 4.5:1 on the new green.
+            assertContrast("$label on tick Accent on green bubble", scheme.primary, extra.userBubble, 4.5)
+            assertContrast("$label off tick Subtle on green bubble", scheme.onSurfaceVariant, extra.userBubble, 4.5)
+            assertContrast("$label failed tick Error on green bubble", scheme.error, extra.userBubble, 4.5)
+            // Accent blue is theme primary, not Success green.
+            assertFalse("$label tick on colour must not be Success", scheme.primary == extra.success)
         }
+
+        val theme = mainSourceFiles().first { it.name == "Theme.kt" }.readText()
+        assertTrue(
+            "tick on colour must resolve to Accent (primary)",
+            theme.contains("on = MaterialTheme.colorScheme.primary"),
+        )
+        assertTrue(
+            "tick off colour must resolve to Subtle gray",
+            theme.contains("off = MaterialTheme.colorScheme.onSurfaceVariant"),
+        )
+        assertTrue(
+            "failed tick colour must resolve to Error",
+            theme.contains("failed = MaterialTheme.colorScheme.error"),
+        )
+
+        val chat = mainSourceFiles().first { it.name == "ChatContent.kt" }.readText()
+        assertTrue("ChatContent must use the shared tick colour roles", chat.contains("agentLanDeliveryTickColors()"))
+        assertTrue("both delivery indicators must always be rendered", chat.contains("DeliveryTicksView("))
     }
 
     @Test
@@ -350,7 +382,7 @@ class ThemeTest {
                 assertContrast("$label $name", foreground, background, 4.5)
 
             pair("onPrimary on primary", scheme.onPrimary, scheme.primary)
-            pair("user bubble Body on primaryContainer", scheme.onPrimaryContainer, scheme.primaryContainer)
+            pair("user bubble Body on green", scheme.onPrimaryContainer, extra.userBubble)
             pair("onSecondary on secondary", scheme.onSecondary, scheme.secondary)
             pair("onSecondaryContainer on secondaryContainer", scheme.onSecondaryContainer, scheme.secondaryContainer)
             pair("onTertiary on tertiary", scheme.onTertiary, scheme.tertiary)
@@ -428,6 +460,114 @@ class ThemeTest {
     }
 
     @Test
+    fun userBubbleUsesEyeFriendlyGreensAndKeepsBodyAndTickContrast() {
+        // Exact chosen restful greens: pale #DCF2E0 in light mode and deep
+        // #1E3A2B in dark mode. Both are green-dominant and distinct from every
+        // neutral page/surface/bubble token, so only the user bubble changes.
+        assertEquals(Color(0xFFDCF2E0), LightExtraColors.userBubble)
+        assertEquals(Color(0xFF1E3A2B), DarkExtraColors.userBubble)
+        for ((label, bubble) in listOf("light" to LightExtraColors.userBubble, "dark" to DarkExtraColors.userBubble)) {
+            assertTrue("$label bubble must be green-dominant", bubble.green > bubble.red && bubble.green > bubble.blue)
+            assertTrue("$label bubble must be a saturated-enough green tint", bubble.green - bubble.red >= 0.05f)
+        }
+        for ((label, bubble, neutral) in listOf(
+            Triple("light vs background", LightExtraColors.userBubble, LightColors.background),
+            Triple("light vs surface", LightExtraColors.userBubble, LightColors.surface),
+            Triple("light vs surfaceVariant", LightExtraColors.userBubble, LightColors.surfaceVariant),
+            Triple("light vs primaryContainer", LightExtraColors.userBubble, LightColors.primaryContainer),
+            Triple("dark vs background", DarkExtraColors.userBubble, DarkColors.background),
+            Triple("dark vs surface", DarkExtraColors.userBubble, DarkColors.surface),
+            Triple("dark vs surfaceVariant", DarkExtraColors.userBubble, DarkColors.surfaceVariant),
+            Triple("dark vs primaryContainer", DarkExtraColors.userBubble, DarkColors.primaryContainer),
+        )) {
+            assertTrue("$label must be distinct", bubble != neutral)
+        }
+        // Body text colours are unchanged (existing #202124 / #E8EAED).
+        assertEquals(Color(0xFF202124), LightColors.onPrimaryContainer)
+        assertEquals(Color(0xFFE8EAED), DarkColors.onPrimaryContainer)
+        assertEquals(Color(0xFF202124), LightColors.onBackground)
+        assertEquals(Color(0xFFE8EAED), DarkColors.onBackground)
+        // Strong contrast inside the green bubble: Body AAA and all tick roles >=4.5:1.
+        assertContrast("light Body on green", LightColors.onPrimaryContainer, LightExtraColors.userBubble, 7.0)
+        assertContrast("dark Body on green", DarkColors.onPrimaryContainer, DarkExtraColors.userBubble, 7.0)
+        assertContrast("light Sent/Read on blue on green", LightColors.primary, LightExtraColors.userBubble, 4.5)
+        assertContrast("dark Sent/Read on blue on green", DarkColors.primary, DarkExtraColors.userBubble, 4.5)
+        assertContrast("light Sent/Read off gray on green", LightColors.onSurfaceVariant, LightExtraColors.userBubble, 4.5)
+        assertContrast("dark Sent/Read off gray on green", DarkColors.onSurfaceVariant, DarkExtraColors.userBubble, 4.5)
+        assertContrast("light failed red on green", LightColors.error, LightExtraColors.userBubble, 4.5)
+        assertContrast("dark failed red on green", DarkColors.error, DarkExtraColors.userBubble, 4.5)
+
+        // Chat roles resolve the bubble through the explicit extra token while
+        // keeping the existing Body text role and assistant prose untouched.
+        val theme = mainSourceFiles().first { it.name == "Theme.kt" }.readText()
+        assertTrue(theme.contains("userBubble = LocalAgentLanExtraColors.current.userBubble"))
+        assertTrue(theme.contains("userBubbleText = MaterialTheme.colorScheme.onPrimaryContainer"))
+        assertTrue(theme.contains("assistantProse = MaterialTheme.colorScheme.onBackground"))
+    }
+
+    @Test
+    fun userMessageNavigationArrowsAreBlackWhiteGlyphsWithoutBackgroundOrGutter() {
+        // Enabled glyphs are pure black in light mode and pure white in dark
+        // mode; the disabled state dims to the explicit disabledText gray.
+        assertEquals(Color(0xFF000000), LightExtraColors.userNavGlyph)
+        assertEquals(Color(0xFFFFFFFF), DarkExtraColors.userNavGlyph)
+        assertEquals(Color(0xFF5F6368), LightExtraColors.disabledText)
+        assertEquals(Color(0xFF9AA0A6), DarkExtraColors.disabledText)
+        for (glyph in listOf(LightExtraColors.userNavGlyph, DarkExtraColors.userNavGlyph)) {
+            assertEquals("enabled glyph must be neutral", glyph.red, glyph.green)
+            assertEquals("enabled glyph must be neutral", glyph.green, glyph.blue)
+        }
+        assertTrue(
+            "light disabled gray must be dimmer than black",
+            luminance(LightExtraColors.disabledText) > luminance(LightExtraColors.userNavGlyph),
+        )
+        assertTrue(
+            "dark disabled gray must be dimmer than white",
+            luminance(DarkExtraColors.disabledText) < luminance(DarkExtraColors.userNavGlyph),
+        )
+
+        val theme = mainSourceFiles().first { it.name == "Theme.kt" }.readText()
+        assertTrue(theme.contains("enabled = extra.userNavGlyph"))
+        assertTrue(theme.contains("disabled = extra.disabledText"))
+
+        // The arrows are bare clickable 48dp boxes with only a wide custom
+        // chevron Canvas painted: no Surface, background or elevation, and no
+        // reserved gutter. The glyph is 3x the former width, same height band
+        // and stroke, and must not clip inside the 48dp button.
+        val chat = mainSourceFiles().first { it.name == "ChatContent.kt" }.readText()
+        assertTrue("arrows must resolve the shared nav glyph roles", chat.contains("agentLanUserNavColors()"))
+        val navigator = chat.substringAfter("private fun UserMessageNavigator(")
+            .substringBefore("private fun UserMessageNavButton(")
+        val button = chat.substringAfter("private fun UserMessageNavButton(")
+            .substringBefore("/** Height of a top-level transcript entry")
+        for ((label, segment) in listOf("navigator" to navigator, "button" to button)) {
+            assertFalse("$label must have no Surface", segment.contains("Surface("))
+            assertFalse("$label must not paint a background", segment.contains(".background("))
+            assertFalse(
+                "$label must have no elevation",
+                segment.contains("tonalElevation") || segment.contains("shadowElevation"),
+            )
+        }
+        assertTrue("nav button must remain clickable", button.contains("clickable("))
+        assertTrue("nav button must draw only the custom arrow Canvas", button.contains("Canvas("))
+        assertTrue("nav button must draw the wide arrow path", button.contains("drawPath("))
+        assertTrue("nav button must suppress any ripple/indication", button.contains("indication = null"))
+        assertTrue("arrow glyph width must widen three times", button.contains("UserMessageNavGlyphWidth = 36.dp"))
+        assertTrue("arrow glyph height must stay unchanged", button.contains("UserMessageNavGlyphHeight = 7.5.dp"))
+        assertTrue("arrow glyph stroke must stay 2dp", button.contains("UserMessageNavGlyphStroke = 2.dp"))
+        assertFalse("nav button must not use the narrow Material arrow", button.contains("KeyboardArrowUp"))
+        assertTrue(
+            "wider glyph must keep its own test tag for clipping/centring checks",
+            button.contains("testTag(\"\$tag-glyph\")"),
+        )
+        assertFalse("nav arrows must not reserve an end gutter", chat.contains("end = 64.dp"))
+        assertTrue(
+            "content must keep 12dp side padding with no extra end gutter",
+            chat.contains("PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 8.dp)"),
+        )
+    }
+
+    @Test
     fun measuredKeyRatiosMatchTheSpecificationTable() {
         assertRatio("light Body on background", 16.10, LightColors.onBackground, LightColors.background)
         assertRatio("light Body on surfaceVariant", 14.46, LightColors.onBackground, LightColors.surfaceVariant)
@@ -435,7 +575,7 @@ class ThemeTest {
         assertRatio("light Success on background", 5.02, LightExtraColors.success, LightColors.background)
         assertRatio("light Error on background", 5.80, LightColors.error, LightColors.background)
         assertRatio("light Subtle on surfaceVariant", 9.40, LightColors.onSurfaceVariant, LightColors.surfaceVariant)
-        assertRatio("light user bubble", 13.36, LightColors.onPrimaryContainer, LightColors.primaryContainer)
+        assertRatio("light user bubble on green", 13.66, LightColors.onPrimaryContainer, LightExtraColors.userBubble)
 
         assertRatio("dark Body on background", 17.42, DarkColors.onBackground, DarkColors.background)
         assertRatio("dark Body on surfaceVariant", 13.67, DarkColors.onBackground, DarkColors.surfaceVariant)
@@ -443,7 +583,7 @@ class ThemeTest {
         assertRatio("dark Success on background", 10.72, DarkExtraColors.success, DarkColors.background)
         assertRatio("dark Error on background", 8.79, DarkColors.error, DarkColors.background)
         assertRatio("dark Subtle on surfaceVariant", 9.11, DarkColors.onSurfaceVariant, DarkColors.surfaceVariant)
-        assertRatio("dark user bubble", 11.75, DarkColors.onPrimaryContainer, DarkColors.primaryContainer)
+        assertRatio("dark user bubble on green", 10.28, DarkColors.onPrimaryContainer, DarkExtraColors.userBubble)
     }
 
     @Test

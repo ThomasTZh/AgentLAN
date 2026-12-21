@@ -30,10 +30,13 @@ class ProtocolTest {
         )
         assertEquals(16, Protocol.COMMANDS.size)
         assertEquals(16, Protocol.COMMANDS.toSet().size)
-        assertEquals(20, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(20, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(22, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(22, Protocol.CAPABILITY_KEYS.toSet().size)
         assertTrue(Protocol.CAPABILITY_KEYS.contains("sandboxPolicy"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("agentUpdates"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("fileDownload"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("questionCustomAnswers"))
+        assertEquals("/agentlan/v1/download", Protocol.DOWNLOAD_PATH)
     }
 
     @Test
@@ -66,6 +69,8 @@ class ProtocolTest {
         assertFalse(caps.liveFollow)
         assertFalse(caps.sandboxPolicy)
         assertFalse(caps.agentUpdates)
+        assertFalse(caps.fileDownload)
+        assertFalse(caps.questionCustomAnswers)
     }
 
     @Test
@@ -92,6 +97,8 @@ class ProtocolTest {
         assertTrue(caps.liveFollow)
         assertTrue(caps.sandboxPolicy)
         assertTrue(caps.agentUpdates)
+        assertTrue(caps.fileDownload)
+        assertTrue(caps.questionCustomAnswers)
     }
 
     @Test
@@ -102,11 +109,12 @@ class ProtocolTest {
               "harness": "dsh",
               "name": "Desk DSH",
               "version": "0.1.0",
-              "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": false },
+              "capabilities": { "rename": true, "pin": true, "archive": true, "deliveryTicks": false, "fileDownload": true },
               "auth": { "cookie": "agentlan_session", "pinLength": 6 },
               "endpoints": {
                 "info": "/agentlan/v1/info", "login": "/agentlan/v1/login",
-                "logout": "/agentlan/v1/logout", "upload": "/agentlan/v1/upload", "ws": "/agentlan/v1/ws"
+                "logout": "/agentlan/v1/logout", "upload": "/agentlan/v1/upload",
+                "ws": "/agentlan/v1/ws", "download": "/agentlan/v1/download"
               },
               "upload": { "maxFileBytes": 26214400, "maxFiles": 4 },
               "addedInMinorVersion": { "x": 1 }
@@ -119,9 +127,11 @@ class ProtocolTest {
         assertEquals("0.1.0", info.version)
         assertTrue(info.capabilities.rename)
         assertFalse(info.capabilities.deliveryTicks)
+        assertTrue(info.capabilities.fileDownload)
         assertEquals("agentlan_session", info.auth.cookie)
         assertEquals(6, info.auth.pinLength)
         assertEquals("/agentlan/v1/ws", info.endpoints.ws)
+        assertEquals("/agentlan/v1/download", info.endpoints.download)
         assertEquals(26_214_400L, info.upload.maxFileBytes)
         assertEquals(4, info.upload.maxFiles)
     }
@@ -133,8 +143,10 @@ class ProtocolTest {
         assertEquals("", info.harness)
         assertEquals(Protocol.INFO_PATH, info.endpoints.info)
         assertEquals(Protocol.WS_PATH, info.endpoints.ws)
+        assertEquals(Protocol.DOWNLOAD_PATH, info.endpoints.download)
         assertEquals(Protocol.COOKIE_NAME, info.auth.cookie)
         assertFalse(info.capabilities.alerts)
+        assertFalse(info.capabilities.fileDownload)
     }
 
     @Test
@@ -650,6 +662,46 @@ class ProtocolTest {
     }
 
     @Test
+    fun parsesQuestionCustomAnswersMultiSelectAndAllowEmptyFields() {
+        val interaction = ProtocolJson.decodeFromString(
+            Interaction.serializer(),
+            """
+            {"id":"i10","kind":"choice","prompt":"Pick any","allowEmpty":true,"allowCustom":true,"multiSelect":true,
+             "options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}
+            """.trimIndent(),
+        )
+        assertTrue(interaction.allowEmpty!!)
+        assertTrue(interaction.allowCustom!!)
+        assertTrue(interaction.multiSelect!!)
+        assertNull(interaction.questions)
+
+        val batch = ProtocolJson.decodeFromString(
+            Interaction.serializer(),
+            """
+            {"id":"i11","kind":"questions","questions":[
+              {"id":"q1","prompt":"Pick","kind":"choice","options":[{"id":"a","label":"A"}],
+               "allowCustom":true,"multiSelect":true,"allowEmpty":true},
+              {"id":"q2","prompt":"Free","kind":"text","allowEmpty":true}
+            ]}
+            """.trimIndent(),
+        )
+        val choice = batch.questions!![0]
+        assertTrue(choice.allowCustom!!)
+        assertTrue(choice.multiSelect!!)
+        assertTrue(choice.allowEmpty!!)
+        assertNull(batch.questions!![1].allowCustom)
+        assertNull(batch.questions!![1].multiSelect)
+
+        val legacy = ProtocolJson.decodeFromString(
+            Interaction.serializer(),
+            """{"id":"i12","kind":"choice","options":[{"id":"a","label":"A"}]}""",
+        )
+        assertNull(legacy.allowCustom)
+        assertNull(legacy.multiSelect)
+        assertNull(legacy.allowEmpty)
+    }
+
+    @Test
     fun alertCopiesCarrySessionSummaryAndSessionId() {
         val event = ProtocolMessages.parseEvent(
             ProtocolMessages.jsonObject(
@@ -769,6 +821,32 @@ class ProtocolTest {
             ),
         )
         assertEquals("""{"answers":[{"questionId":"q1","optionId":"yes"},{"questionId":"q2","text":"note"}]}""", batch)
+
+        // Custom and selected fields are serialized only when present; empty
+        // selected lists are preserved as an explicit skip answer.
+        val custom = ProtocolJson.encodeToString(InteractionAnswer.serializer(), InteractionAnswer(custom = "Other typed answer"))
+        assertEquals("""{"custom":"Other typed answer"}""", custom)
+        val multi = ProtocolJson.encodeToString(
+            InteractionAnswer.serializer(),
+            InteractionAnswer(selected = listOf("a", "b"), custom = "extra note"),
+        )
+        assertEquals("""{"custom":"extra note","selected":["a","b"]}""", multi)
+        val skip = ProtocolJson.encodeToString(InteractionAnswer.serializer(), InteractionAnswer(selected = emptyList()))
+        assertEquals("""{"selected":[]}""", skip)
+        val richBatch = ProtocolJson.encodeToString(
+            InteractionAnswer.serializer(),
+            InteractionAnswer(
+                answers = listOf(
+                    QuestionAnswer(questionId = "q1", custom = "typed"),
+                    QuestionAnswer(questionId = "q2", selected = listOf("a", "b"), custom = "note"),
+                    QuestionAnswer(questionId = "q3", selected = emptyList()),
+                ),
+            ),
+        )
+        assertEquals(
+            """{"answers":[{"questionId":"q1","custom":"typed"},{"questionId":"q2","custom":"note","selected":["a","b"]},{"questionId":"q3","selected":[]}]}""",
+            richBatch,
+        )
     }
 
     @Test

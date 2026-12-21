@@ -429,7 +429,31 @@ export async function createDshFixture({ keep = false } = {}) {
       }
       const row = addSession({ title: '', workspacePath: workspace.path, createdAt: Date.now(), updatedAt: Date.now() });
       row.blank = true;
-      if (selection) row.selectedModel = { ...selection };
+      if (selection) {
+        // Like DSH's selectModel, a missing effort materializes the model's
+        // reasoning.defaultEffort when one exists.
+        const group = modelCatalog.groups.find((entry) => entry.id === selection.provider);
+        const entry = group?.models.find((candidate) => candidate.id === selection.model);
+        const effort = selection.reasoningEffort ?? entry?.reasoning?.defaultEffort;
+        row.selectedModel = {
+          provider: selection.provider,
+          model: selection.model,
+          ...(effort ? { reasoningEffort: effort } : {}),
+        };
+      } else if (
+        modelCatalog.default &&
+        typeof modelCatalog.default.provider === 'string' &&
+        typeof modelCatalog.default.model === 'string'
+      ) {
+        // No selection: DSH creates from its own agentDefaultModel default.
+        row.selectedModel = {
+          provider: modelCatalog.default.provider,
+          model: modelCatalog.default.model,
+          ...(modelCatalog.default.reasoningEffort ? { reasoningEffort: modelCatalog.default.reasoningEffort } : {}),
+        };
+      } else {
+        row.selectedModel = undefined;
+      }
       return { sessionId: row.sessionId };
     },
 

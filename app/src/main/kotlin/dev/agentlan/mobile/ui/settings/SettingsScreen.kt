@@ -23,6 +23,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.AppGraph
 import dev.agentlan.mobile.alerts.AlertSettings
 import dev.agentlan.mobile.session.ConnectionPhase
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermission
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionRules
 import dev.agentlan.mobile.ui.connect.NearbyPermission
 import dev.agentlan.mobile.ui.connect.NearbyPermissionRules
 import dev.agentlan.mobile.ui.sandbox.SandboxPolicyUi
@@ -45,8 +47,8 @@ import kotlinx.coroutines.launch
  * an alert resync so pending interactions are posted immediately. Stop
  * AgentLAN runs the complete background stop through [AppGraph.stopAgentLan]
  * and closes the app task. Section order is stable: Appearance, Chat display,
- * Notifications, Nearby devices, Alerts, Sandbox permissions, Background,
- * Battery.
+ * Notifications, Local network, Nearby devices, Alerts, Sandbox permissions,
+ * Background, Battery.
  */
 @Composable
 fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
@@ -83,6 +85,15 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
         promptSeen = settings.nearbyPermissionPromptSeen,
         requested = settings.nearbyPermissionRequested,
     )
+    val localNetworkGranted = remember(refresh) { LocalNetworkPermission.isGranted(context) }
+    val localNetworkRationale = remember(refresh) { LocalNetworkPermission.shouldShowRationale(context) }
+    val localNetworkView = LocalNetworkPermissionRules.view(
+        sdkInt = Build.VERSION.SDK_INT,
+        granted = localNetworkGranted,
+        shouldShowRationale = localNetworkRationale,
+        promptSeen = settings.localNetworkPermissionPromptSeen,
+        requested = settings.localNetworkPermissionRequested,
+    )
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refresh += 1
@@ -91,6 +102,9 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
         }
     }
     val nearbyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        refresh += 1
+    }
+    val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         refresh += 1
     }
 
@@ -107,6 +121,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
         batteryOptimizationIgnored = batteryIgnored,
         showBatteryShortcut = AlertSettings.needsBatteryHint(connections, batteryIgnored),
         backgroundAlertsRunning = AlertSettings.shouldRunService(connections),
+        localNetworkPermissionStatus = localNetworkView.status,
         nearbyPermissionStatus = nearbyView.status,
         sandboxPolicy = SandboxPolicyUi.from(
             connectionName = activeRuntime?.connection?.name ?: connectionsFile.active()?.name,
@@ -124,6 +139,16 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
         onOpenNotificationSettings = { BatteryOptimization.openNotificationSettings(context) },
         onOpenBatterySettings = { BatteryOptimization.openSettings(context) },
         onStopAgentLan = { graph.stopAgentLan() },
+        onAllowLocalNetwork = {
+            val started = runCatching { localNetworkLauncher.launch(LocalNetworkPermission.PERMISSION) }.isSuccess
+            if (started) {
+                scope.launch {
+                    graph.settingsStore.setLocalNetworkPermissionPromptSeen(true)
+                    graph.settingsStore.setLocalNetworkPermissionRequested(true)
+                }
+            }
+        },
+        onOpenLocalNetworkSettings = { LocalNetworkPermission.openAppSettings(context) },
         onAllowNearby = {
             val started = runCatching { nearbyLauncher.launch(NearbyPermission.PERMISSION) }.isSuccess
             if (started) scope.launch { graph.settingsStore.setNearbyPermissionRequested(true) }

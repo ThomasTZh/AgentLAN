@@ -2,6 +2,7 @@ package dev.agentlan.mobile.ui.chats
 
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.CatalogEvent
 import dev.agentlan.mobile.proto.HostCommands
@@ -26,7 +27,28 @@ import kotlinx.coroutines.flow.update
  *   generation guard so an older response can never replace a newer query.
  * - rename/delete/pin/archive check the matching capability first and return
  *   the host's message unchanged (`Not supported yet: ...` passes through).
- * - [onHostEvent] keeps the list live from `session` updated/deleted events.
+ * - [onHostEvent] keeps the list live from `session` updated/deleted events and
+ *   from live `run` start/terminal transitions.
+ *
+ * ## Working state
+ *
+ * `SessionSummary.running` is only one input for the row's `Working` label: a
+ * host summary can lag behind the live run (DSH can attach a summary whose
+ * `running` flag is still true to the terminal run event, and a cached list or
+ * summary can carry a stale true). The controller keeps a small live-run state
+ * machine:
+ *
+ * - a live `run` `started` event marks the row Working; any terminal event
+ *   (finished, stopped or error) always settles it, even when the attached
+ *   summary says `running = true`;
+ * - history loaded for a chat ([observeHistory]) is authoritative for that
+ *   chat's run state (`activeRun != null`), not the summary's `running` flag,
+ *   so a settled chat leaves Working on history load and reconnect;
+ * - a fresh `sessions.list` ([refresh]) is authoritative for every row except
+ *   for a live run transition that arrived while the request was in flight;
+ * - a cached list never confirms Working: stale cached `running` flags are
+ *   cleared on [loadCached] until a refresh, history load or live run event
+ *   confirms the session is active.
  */
 class ChatListController(
     private val connectionId: String,
@@ -39,6 +61,23 @@ class ChatListController(
 
     private var searchGeneration = 0
     private var cachedCapabilities: Capabilities? = null
+
+    /** One live run-state observation; [version] orders it against host requests. */
+    private data class ObservedRun(val running: Boolean, val version: Long)
+
+    private var runVersion = 0L
+    private val observedRuns = LinkedHashMap<String, ObservedRun>()
+
+    private fun markRunState(sessionId: String, running: Boolean) {
+        runVersion += 1
+        observedRuns[sessionId] = ObservedRun(running, runVersion)
+    }
+
+    /** Applies a live run-state observation to a summary; absent observations keep the host flag. */
+    private fun reconcile(summary: SessionSummary): SessionSummary {
+        val running = observedRuns[summary.id]?.running ?: summary.running
+        return if (summary.running == running) summary else summary.copy(running = running)
+    }
 
     /**
      * Applies host capabilities. While offline or connecting, runtime
@@ -93,16 +132,18 @@ class ChatListController(
                 error = null,
             )
         }
+        val startedVersion = runVersion
         when (val result = commands.sessionsList(filter = "all")) {
             is HostResult.Ok -> {
                 val stamp = now()
                 val capabilities = _state.value.capabilities
-                cache.saveSessionList(connectionId, result.value.sessions, capabilities, now = stamp)
+                val sessions = reconcileHostList(result.value.sessions, startedVersion)
+                cache.saveSessionList(connectionId, sessions, capabilities, now = stamp)
                 val drafts = cache.loadDrafts(connectionId)
                 _state.update { current ->
                     current.copy(
-                        sessions = result.value.sessions,
-                        sections = groupSessions(result.value.sessions, current.capabilities),
+                        sessions = sessions,
+                        sections = groupSessions(sessions, current.capabilities),
                         cachedAt = stamp,
                         drafts = drafts,
                         loading = false,
@@ -118,13 +159,56 @@ class ChatListController(
         }
     }
 
+    /**
+     * Applies a fresh host list. The host snapshot is authoritative for every
+     * row except a session whose live run state changed while the request was
+     * in flight (newer than the snapshot) and a session forced settled by a
+     * terminal run event. Older local observations are forgotten after a
+     * successful refresh so later `session` updates use the host flag again.
+     */
+    private fun reconcileHostList(
+        hostSessions: List<SessionSummary>,
+        startedVersion: Long,
+        forceSettled: Set<String> = emptySet(),
+    ): List<SessionSummary> {
+        val listedIds = hostSessions.map { it.id }.toSet()
+        val reconciled = hostSessions.map { host ->
+            if (host.id in forceSettled) {
+                markRunState(host.id, false)
+                if (host.running) host.copy(running = false) else host
+            } else {
+                val observed = observedRuns[host.id]
+                if (observed != null && observed.version > startedVersion) {
+                    if (host.running == observed.running) host else host.copy(running = observed.running)
+                } else {
+                    observedRuns.remove(host.id)
+                    host
+                }
+            }
+        }
+        val iterator = observedRuns.entries.iterator()
+        while (iterator.hasNext()) {
+            val (id, observed) = iterator.next()
+            if (id in listedIds) continue
+            if (observed.version <= startedVersion) iterator.remove()
+        }
+        return reconciled
+    }
+
     /** Offline load: last known list, its cached capabilities and local drafts. */
     suspend fun loadCached() {
         val cached = cache.loadSessionList(connectionId)
         val drafts = cache.loadDrafts(connectionId)
         if (cached?.capabilities != null) cachedCapabilities = cached.capabilities
         _state.update { current ->
-            val sessions = if (current.sessions.isEmpty()) cached?.sessions.orEmpty() else current.sessions
+            val sessions = if (current.sessions.isEmpty()) {
+                // A cached Working flag is unconfirmed: clear stale running on
+                // load. A refresh, history load or live run event restores it
+                // only when the session is actually active.
+                cached?.sessions.orEmpty().map { reconcile(it.copy(running = false)) }
+            } else {
+                current.sessions
+            }
             val cachedCaps = cachedCapabilities
             val effective = if (current.capabilities == Capabilities() && cachedCaps != null) {
                 cachedCaps
@@ -218,6 +302,7 @@ class ChatListController(
         return when (val result = commands.sessionsDelete(sessionId)) {
             is HostResult.Err -> result.message
             is HostResult.Ok -> {
+                observedRuns.remove(sessionId)
                 cache.deleteTranscript(connectionId, sessionId)
                 cache.clearDraft(connectionId, sessionId)
                 val stamp = now()
@@ -273,9 +358,9 @@ class ChatListController(
     /**
      * Live list updates from the host: `session` updated replaces (or adds) the
      * summary, `session` deleted removes it and drops its cached transcript and
-     * draft. A terminal `run` event refreshes a row whose title the host derived
-     * from the first prompt (DSH attaches the new summary to the event; Pi does
-     * not, so the list is reloaded once).
+     * draft. Live `run` events drive the row's Working state: `started` marks
+     * it active and a terminal event always settles it, even when a host
+     * attaches a stale `running = true` summary to the terminal event.
      */
     suspend fun onHostEvent(event: HostEvent) {
         when (event) {
@@ -284,7 +369,11 @@ class ChatListController(
                 "deleted" -> removeSession(event.sessionId)
             }
 
-            is RunEvent -> if (event.isTerminal) onTerminalRun(event)
+            is RunEvent -> when {
+                event.status == "started" -> onRunStarted(event)
+                event.isTerminal -> onTerminalRun(event)
+                else -> Unit
+            }
 
             is CatalogEvent -> setCapabilities(event.capabilities, authoritative = true)
 
@@ -293,46 +382,118 @@ class ChatListController(
     }
 
     /**
-     * Refreshes the list after a run finishes. When the event already carries the
-     * refreshed summary (DSH), upsert it; otherwise (Pi) reload the list quietly so
-     * a title derived from the first prompt appears without a manual refresh. A
-     * failed background reload leaves the current list untouched.
+     * History loaded for one chat is authoritative for its live run state:
+     * `activeRun` comes from the host's runtime run map rather than the
+     * summary's `running` flag, so a settled chat (no active run) leaves Working
+     * even when the summary attached to `sessions.open` is stale. Called for
+     * the host history snapshot (including reconnect) and for cached history.
+     */
+    suspend fun observeHistory(sessionId: String, summary: SessionSummary?, activeRun: ActiveRun?) {
+        val running = activeRun != null
+        markRunState(sessionId, running)
+        // Only update a row that is already in the list; a history load that
+        // races the first list load records the run state for reconciliation
+        // instead of fabricating a partial list.
+        if (summary != null && _state.value.sessions.any { it.id == sessionId }) {
+            upsertSession(summary.copy(running = running))
+        } else {
+            updateSessionRunning(sessionId, running)
+        }
+    }
+
+    /**
+     * A live run started. DSH includes the refreshed summary on the event; Pi
+     * does not, so update the existing row in place without a network request.
+     */
+    private suspend fun onRunStarted(event: RunEvent) {
+        markRunState(event.sessionId, true)
+        val summary = event.session?.takeIf { it.id == event.sessionId }
+        if (summary != null) {
+            upsertSession(summary)
+        } else {
+            updateSessionRunning(event.sessionId, true)
+        }
+    }
+
+    /**
+     * A live run finished, stopped or failed. The event always settles the row:
+     * a stale `running = true` on an attached summary (DSH can publish the
+     * terminal run before its agent status flips the cached summary) is
+     * overridden. When the event carries no summary (Pi), the list is reloaded
+     * quietly so a title derived from the first prompt appears; the finished
+     * chat is forced settled even if that response still says it is running.
+     * A failed reload still clears Working locally.
      */
     private suspend fun onTerminalRun(event: RunEvent) {
+        markRunState(event.sessionId, false)
         val summary = event.session?.takeIf { it.id == event.sessionId }
         if (summary != null) {
             upsertSession(summary)
             return
         }
-        if (!_state.value.online) return
+        if (!_state.value.online) {
+            updateSessionRunning(event.sessionId, false)
+            return
+        }
+        val startedVersion = runVersion
         when (val result = commands.sessionsList(filter = "all")) {
             is HostResult.Ok -> {
                 val stamp = now()
-                cache.saveSessionList(connectionId, result.value.sessions, _state.value.capabilities, now = stamp)
+                val sessions = reconcileHostList(
+                    result.value.sessions,
+                    startedVersion,
+                    forceSettled = setOf(event.sessionId),
+                )
                 val drafts = cache.loadDrafts(connectionId)
+                cache.saveSessionList(connectionId, sessions, _state.value.capabilities, now = stamp)
                 _state.update { current ->
                     current.copy(
-                        sessions = result.value.sessions,
-                        sections = groupSessions(result.value.sessions, current.capabilities),
+                        sessions = sessions,
+                        sections = groupSessions(sessions, current.capabilities),
                         cachedAt = stamp,
                         drafts = drafts,
                     )
                 }
             }
 
-            is HostResult.Err -> Unit
+            is HostResult.Err -> updateSessionRunning(event.sessionId, false)
         }
+    }
+
+    /** Updates one existing row's Working flag in place and mirrors it into the cache. */
+    private suspend fun updateSessionRunning(sessionId: String, running: Boolean) {
+        val stamp = now()
+        var updated: List<SessionSummary> = emptyList()
+        var changed = false
+        _state.update { current ->
+            val index = current.sessions.indexOfFirst { it.id == sessionId }
+            if (index < 0 || current.sessions[index].running == running) {
+                updated = current.sessions
+                return@update current
+            }
+            val sessions = current.sessions.toMutableList()
+            sessions[index] = sessions[index].copy(running = running)
+            updated = sessions
+            changed = true
+            current.copy(
+                sessions = sessions,
+                sections = groupSessions(sessions, current.capabilities),
+                cachedAt = stamp,
+            )
+        }
+        if (changed) cache.saveSessionList(connectionId, updated, _state.value.capabilities, now = stamp)
     }
 
     private suspend fun upsertSession(session: SessionSummary) {
         val stamp = now()
+        val effective = reconcile(session)
         var updated: List<SessionSummary> = emptyList()
         _state.update { current ->
-            val index = current.sessions.indexOfFirst { it.id == session.id }
+            val index = current.sessions.indexOfFirst { it.id == effective.id }
             val sessions = if (index >= 0) {
-                current.sessions.toMutableList().also { it[index] = session }
+                current.sessions.toMutableList().also { it[index] = effective }
             } else {
-                listOf(session) + current.sessions
+                listOf(effective) + current.sessions
             }
             updated = sessions
             current.copy(
@@ -341,7 +502,7 @@ class ChatListController(
                 cachedAt = stamp,
                 search = current.search.copy(
                     results = current.search.results.map { result ->
-                        if (result.session.id == session.id) result.copy(session = session) else result
+                        if (result.session.id == effective.id) result.copy(session = effective) else result
                     },
                 ),
             )
@@ -350,6 +511,7 @@ class ChatListController(
     }
 
     private suspend fun removeSession(sessionId: String) {
+        observedRuns.remove(sessionId)
         cache.deleteTranscript(connectionId, sessionId)
         cache.clearDraft(connectionId, sessionId)
         val stamp = now()

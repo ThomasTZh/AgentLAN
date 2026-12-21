@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,11 +17,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,10 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.proto.Interaction
 import dev.agentlan.mobile.proto.InteractionAnswer
+import dev.agentlan.mobile.proto.InteractionOption
 import dev.agentlan.mobile.proto.InteractionQuestion
 import dev.agentlan.mobile.proto.QuestionAnswer
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
@@ -71,37 +79,142 @@ private fun approvalFieldColors(): TextFieldColors {
 }
 
 /**
- * Builds the `answers` payload of a question-batch interaction. Returns null
- * while a required question is unanswered. Optional questions with no answer
- * are omitted; required questions need a choice/option or (unless `allowEmpty`)
- * non-blank text.
+ * Builds the answer for a top-level choice/confirm interaction using the
+ * DSH-web semantics:
+ * - single-select: a non-blank trimmed custom answer (when allowCustom) wins
+ *   and drops any selected option; otherwise the selected option id is sent;
+ * - multi-select (when multiSelect): selected ids plus an optional trimmed
+ *   custom answer; custom alone sends `selected: []` + custom;
+ * - Skip (only when allowEmpty) sends `{ "selected": [] }` with no custom;
+ * - an empty/whitespace-only answer without skip returns null (submit is
+ *   disabled in the UI);
+ * - `customEnabled`/`multiSelectEnabled` are the client capability gates
+ *   (questionCustomAnswers); when false the rich fields are ignored.
+ */
+fun buildChoiceAnswer(
+    interaction: Interaction,
+    selectedOptionIds: List<String>,
+    custom: String,
+    skipped: Boolean = false,
+    customEnabled: Boolean = true,
+    multiSelectEnabled: Boolean = true,
+): InteractionAnswer? {
+    if (interaction.kind == "confirm") {
+        val optionId = selectedOptionIds.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return InteractionAnswer(optionId = optionId)
+    }
+    if (interaction.kind != "choice") return null
+    val allowCustom = customEnabled && interaction.allowCustom == true
+    val multiSelect = multiSelectEnabled && interaction.multiSelect == true
+    val allowEmpty = interaction.allowEmpty == true
+    val trimmedCustom = if (allowCustom) custom.trim() else ""
+    if (skipped) {
+        return if (allowEmpty) InteractionAnswer(selected = emptyList()) else null
+    }
+    if (multiSelect) {
+        val selected = selectedOptionIds.filter { it.isNotBlank() }.distinct()
+        if (selected.isEmpty() && trimmedCustom.isEmpty()) return null
+        return InteractionAnswer(
+            selected = selected,
+            custom = trimmedCustom.takeIf { it.isNotEmpty() },
+        )
+    }
+    // Single-select: custom is exclusive with the option choice (DSH web).
+    if (trimmedCustom.isNotEmpty()) return InteractionAnswer(custom = trimmedCustom)
+    val optionId = selectedOptionIds.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    return InteractionAnswer(optionId = optionId)
+}
+
+/**
+ * Builds the `answers` payload of a question-batch interaction.
+ *
+ * Choice questions follow the same DSH-web rules as [buildChoiceAnswer]:
+ * single-select custom replaces the option; multi-select sends `selected` plus
+ * optional `custom`; `selected: []` is the explicit Skip answer when
+ * `allowEmpty` is true; `skippedQuestions` records questions the user pressed
+ * Skip for. Confirm questions keep option-only answers. Text/editor answers
+ * keep `text` (empty allowed only with `allowEmpty`). Required questions need
+ * an answer (or explicit Skip where allowed); optional unanswered questions
+ * are omitted. `customAnswersAllowed`/`multiSelectAllowed` are capability
+ * gates; when false the rich fields are ignored.
  */
 fun buildQuestionAnswers(
     questions: List<InteractionQuestion>,
     selections: Map<String, String>,
     texts: Map<String, String>,
+    customAnswers: Map<String, String> = emptyMap(),
+    multiSelections: Map<String, List<String>> = emptyMap(),
+    skippedQuestions: Set<String> = emptySet(),
+    customAnswersAllowed: Boolean = true,
+    multiSelectAllowed: Boolean = true,
 ): List<QuestionAnswer>? {
     val answers = mutableListOf<QuestionAnswer>()
     for (question in questions) {
         val required = question.required
-        if (question.kind == "confirm" || question.kind == "choice") {
-            val optionId = selections[question.id]
-            if (optionId.isNullOrBlank()) {
-                if (required) return null
-            } else {
-                answers.add(QuestionAnswer(questionId = question.id, optionId = optionId))
+        when {
+            question.kind == "confirm" -> {
+                val optionId = selections[question.id]
+                if (optionId.isNullOrBlank()) {
+                    if (required) return null
+                } else {
+                    answers.add(QuestionAnswer(questionId = question.id, optionId = optionId))
+                }
             }
-        } else {
-            val value = texts[question.id].orEmpty()
-            val allowEmpty = question.allowEmpty == true
-            if (value.isBlank()) {
-                if (required) {
-                    if (!allowEmpty) return null
+
+            question.kind == "choice" -> {
+                val allowCustom = customAnswersAllowed && question.allowCustom == true
+                val multiSelect = multiSelectAllowed && question.multiSelect == true
+                val allowEmpty = question.allowEmpty == true
+                val custom = if (allowCustom) customAnswers[question.id]?.trim().orEmpty() else ""
+                val skipped = allowEmpty && question.id in skippedQuestions
+                if (skipped) {
+                    answers.add(QuestionAnswer(questionId = question.id, selected = emptyList()))
+                    continue
+                }
+                if (multiSelect) {
+                    val selected = (
+                        multiSelections[question.id]
+                            ?: selections[question.id]?.takeIf { it.isNotBlank() }?.let { listOf(it) }
+                            ?: emptyList()
+                        ).filter { it.isNotBlank() }.distinct()
+                    if (selected.isNotEmpty() || custom.isNotEmpty()) {
+                        answers.add(
+                            QuestionAnswer(
+                                questionId = question.id,
+                                custom = custom.takeIf { it.isNotEmpty() },
+                                selected = selected,
+                            ),
+                        )
+                    } else if (required) {
+                        return null
+                    }
+                } else {
+                    if (custom.isNotEmpty()) {
+                        // Single-select custom is exclusive and drops the option.
+                        answers.add(QuestionAnswer(questionId = question.id, custom = custom))
+                    } else {
+                        val optionId = selections[question.id]
+                        if (!optionId.isNullOrBlank()) {
+                            answers.add(QuestionAnswer(questionId = question.id, optionId = optionId))
+                        } else if (required) {
+                            return null
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val value = texts[question.id].orEmpty()
+                val allowEmpty = question.allowEmpty == true
+                if (value.isBlank()) {
+                    if (required) {
+                        if (!allowEmpty) return null
+                        answers.add(QuestionAnswer(questionId = question.id, text = value))
+                    }
+                    // Optional blank text/editor answers are omitted.
+                } else {
                     answers.add(QuestionAnswer(questionId = question.id, text = value))
                 }
-                // Optional blank text/editor answers are omitted.
-            } else {
-                answers.add(QuestionAnswer(questionId = question.id, text = value))
             }
         }
     }
@@ -125,6 +238,14 @@ fun ApprovalSheetContent(
     online: Boolean,
     onAnswer: (InteractionAnswer) -> Unit,
     onDismissError: () -> Unit = {},
+    /**
+     * Host capability `questionCustomAnswers`: when false, rich choice fields
+     * (allowCustom row, multiSelect checkboxes) are hidden and the sheet falls
+     * back to the legacy single-option behavior. Production passes the active
+     * host's capability; the default true keeps standalone sheet rendering
+     * usable in tests.
+     */
+    questionCustomAnswers: Boolean = true,
 ) {
     val enabled = online && !submitting
     val title = interaction.title?.takeIf { it.isNotBlank() } ?: defaultInteractionTitle(interaction.kind)
@@ -239,6 +360,7 @@ fun ApprovalSheetContent(
             "confirm", "choice" -> ChoiceButtons(
                 interaction = interaction,
                 enabled = enabled,
+                questionCustomAnswers = questionCustomAnswers,
                 onAnswer = onAnswer,
             )
 
@@ -257,6 +379,7 @@ fun ApprovalSheetContent(
             "questions" -> QuestionsAnswer(
                 interaction = interaction,
                 enabled = enabled,
+                questionCustomAnswers = questionCustomAnswers,
                 onAnswer = onAnswer,
             )
 
@@ -273,6 +396,7 @@ fun ApprovalSheetContent(
 private fun ChoiceButtons(
     interaction: Interaction,
     enabled: Boolean,
+    questionCustomAnswers: Boolean,
     onAnswer: (InteractionAnswer) -> Unit,
 ) {
     val extra = LocalAgentLanExtraColors.current
@@ -285,6 +409,23 @@ private fun ChoiceButtons(
         )
         return
     }
+    val allowCustom = questionCustomAnswers && interaction.kind == "choice" && interaction.allowCustom == true
+    val multiSelect = questionCustomAnswers && interaction.kind == "choice" && interaction.multiSelect == true
+    val allowEmpty = interaction.kind == "choice" && interaction.allowEmpty == true
+    if (allowCustom || multiSelect || allowEmpty) {
+        RichChoiceAnswer(
+            interaction = interaction,
+            options = options,
+            enabled = enabled,
+            allowCustom = allowCustom,
+            multiSelect = multiSelect,
+            allowEmpty = allowEmpty,
+            questionCustomAnswers = questionCustomAnswers,
+            onAnswer = onAnswer,
+        )
+        return
+    }
+    // Legacy plain choice/confirm: an option tap answers immediately.
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEachIndexed { index, option ->
             val primary = interaction.kind == "confirm" && index == 0
@@ -320,6 +461,240 @@ private fun ChoiceButtons(
                 )
             }
         }
+    }
+}
+
+/**
+ * DSH-web-style option question form used when the host advertises a rich
+ * choice: optional multi-select checkboxes, an optional "Type your answer"
+ * custom row (exclusive with the option in single-select, additive in
+ * multi-select), an optional Skip (`selected: []`) and an explicit Submit.
+ */
+@Composable
+private fun RichChoiceAnswer(
+    interaction: Interaction,
+    options: List<InteractionOption>,
+    enabled: Boolean,
+    allowCustom: Boolean,
+    multiSelect: Boolean,
+    allowEmpty: Boolean,
+    questionCustomAnswers: Boolean,
+    onAnswer: (InteractionAnswer) -> Unit,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    var selected by remember(interaction.id) { mutableStateOf<List<String>>(emptyList()) }
+    var custom by remember(interaction.id) { mutableStateOf("") }
+    val canSubmit = enabled && (selected.isNotEmpty() || (allowCustom && custom.trim().isNotEmpty()))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { option ->
+            ChoiceOptionRow(
+                option = option,
+                selected = option.id in selected,
+                multiSelect = multiSelect,
+                enabled = enabled,
+                tag = "approval-option-${option.id}",
+                onSelect = {
+                    if (multiSelect) {
+                        selected = if (option.id in selected) {
+                            selected.filterNot { it == option.id }
+                        } else {
+                            selected + option.id
+                        }
+                    } else {
+                        selected = listOf(option.id)
+                        custom = ""
+                    }
+                },
+            )
+        }
+        if (allowCustom) {
+            CustomAnswerField(
+                value = custom,
+                onValueChange = { value ->
+                    custom = value
+                    if (!multiSelect) selected = emptyList()
+                },
+                multiSelect = multiSelect,
+                enabled = enabled,
+                tag = "approval-custom",
+                checkboxTag = "approval-custom-checkbox",
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (allowEmpty) {
+                OutlinedButton(
+                    onClick = {
+                        if (enabled) {
+                            buildChoiceAnswer(
+                                interaction = interaction,
+                                selectedOptionIds = emptyList(),
+                                custom = "",
+                                skipped = true,
+                                customEnabled = questionCustomAnswers,
+                                multiSelectEnabled = questionCustomAnswers,
+                            )?.let(onAnswer)
+                        }
+                    },
+                    enabled = enabled,
+                    colors = ButtonDefaults.outlinedButtonColors(disabledContentColor = extra.disabledText),
+                    modifier = Modifier.testTag("approval-skip"),
+                ) { Text("Skip") }
+                Spacer(Modifier.width(8.dp))
+            }
+            Button(
+                onClick = {
+                    if (enabled) {
+                        buildChoiceAnswer(
+                            interaction = interaction,
+                            selectedOptionIds = selected,
+                            custom = custom,
+                            customEnabled = questionCustomAnswers,
+                            multiSelectEnabled = questionCustomAnswers,
+                        )?.let(onAnswer)
+                    }
+                },
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(
+                    disabledContainerColor = extra.disabledContainer,
+                    disabledContentColor = extra.disabledText,
+                ),
+                modifier = Modifier.testTag("approval-submit"),
+            ) { Text("Submit") }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceOptionRow(
+    option: InteractionOption,
+    selected: Boolean,
+    multiSelect: Boolean,
+    enabled: Boolean,
+    tag: String,
+    onSelect: () -> Unit,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    val rowModifier = if (multiSelect) {
+        Modifier.toggleable(
+            value = selected,
+            enabled = enabled,
+            role = Role.Checkbox,
+            onValueChange = { if (enabled) onSelect() },
+        )
+    } else {
+        Modifier.selectable(
+            selected = selected,
+            enabled = enabled,
+            role = Role.RadioButton,
+            onClick = { if (enabled) onSelect() },
+        )
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(rowModifier)
+            .testTag(tag)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (multiSelect) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { if (enabled) onSelect() },
+                enabled = enabled,
+                colors = CheckboxDefaults.colors(
+                    uncheckedColor = MaterialTheme.colorScheme.outline,
+                    disabledCheckedColor = extra.disabledText,
+                    disabledUncheckedColor = extra.disabledOutline,
+                ),
+            )
+        } else {
+            RadioButton(
+                selected = selected,
+                onClick = { if (enabled) onSelect() },
+                enabled = enabled,
+                colors = RadioButtonDefaults.colors(
+                    unselectedColor = MaterialTheme.colorScheme.outline,
+                    disabledSelectedColor = extra.disabledText,
+                    disabledUnselectedColor = extra.disabledOutline,
+                ),
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                option.label.ifBlank { option.id },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            option.description?.takeIf { it.isNotBlank() }?.let { description ->
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The DSH-web "Type your answer" row: an Edit icon for single-select or a
+ * checkbox reflecting a non-blank custom value for multi-select, plus the
+ * text field. The caller controls clearing options/custom per the selection
+ * rules.
+ */
+@Composable
+private fun CustomAnswerField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    multiSelect: Boolean,
+    enabled: Boolean,
+    tag: String,
+    checkboxTag: String,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (multiSelect) {
+            Checkbox(
+                checked = value.isNotBlank(),
+                onCheckedChange = { checked -> if (enabled && !checked) onValueChange("") },
+                enabled = enabled,
+                colors = CheckboxDefaults.colors(
+                    uncheckedColor = MaterialTheme.colorScheme.outline,
+                    disabledCheckedColor = extra.disabledText,
+                    disabledUncheckedColor = extra.disabledOutline,
+                ),
+                modifier = Modifier.testTag(checkboxTag),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .size(18.dp),
+            )
+        }
+        OutlinedTextField(
+            value = value,
+            onValueChange = { if (enabled) onValueChange(it) },
+            enabled = enabled,
+            colors = approvalFieldColors(),
+            label = { Text("Type your answer") },
+            minLines = 1,
+            maxLines = 4,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(tag),
+        )
     }
 }
 
@@ -405,11 +780,15 @@ private fun EditorAnswer(
 private fun QuestionsAnswer(
     interaction: Interaction,
     enabled: Boolean,
+    questionCustomAnswers: Boolean,
     onAnswer: (InteractionAnswer) -> Unit,
 ) {
     val extra = LocalAgentLanExtraColors.current
     val questions = interaction.questions.orEmpty()
     val selections = remember(interaction.id) { mutableStateMapOf<String, String>() }
+    val multiSelections = remember(interaction.id) { mutableStateMapOf<String, List<String>>() }
+    val customs = remember(interaction.id) { mutableStateMapOf<String, String>() }
+    val skipped = remember(interaction.id) { mutableStateMapOf<String, Boolean>() }
     val texts = remember(interaction.id) { mutableStateMapOf<String, String>() }
     LaunchedEffect(interaction.id) {
         questions.forEach { question ->
@@ -418,7 +797,16 @@ private fun QuestionsAnswer(
             }
         }
     }
-    val answers = buildQuestionAnswers(questions, selections, texts)
+    val answers = buildQuestionAnswers(
+        questions = questions,
+        selections = selections,
+        texts = texts,
+        customAnswers = customs,
+        multiSelections = multiSelections,
+        skippedQuestions = skipped.filterValues { it }.keys,
+        customAnswersAllowed = questionCustomAnswers,
+        multiSelectAllowed = questionCustomAnswers,
+    )
     val canSubmit = enabled && answers != null
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (questions.isEmpty()) {
@@ -442,6 +830,10 @@ private fun QuestionsAnswer(
                     )
                     if (question.kind == "confirm" || question.kind == "choice") {
                         val options = questionOptions(question)
+                        val isChoice = question.kind == "choice"
+                        val allowCustom = questionCustomAnswers && isChoice && question.allowCustom == true
+                        val multiSelect = questionCustomAnswers && isChoice && question.multiSelect == true
+                        val allowEmpty = isChoice && question.allowEmpty == true
                         if (options.isEmpty()) {
                             Text(
                                 "No options were provided.",
@@ -450,40 +842,73 @@ private fun QuestionsAnswer(
                             )
                         }
                         options.forEach { option ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = enabled) {
-                                        if (enabled) selections[question.id] = option.id
+                            ChoiceOptionRow(
+                                option = option,
+                                selected = if (multiSelect) {
+                                    multiSelections[question.id].orEmpty().contains(option.id)
+                                } else {
+                                    selections[question.id] == option.id
+                                },
+                                multiSelect = multiSelect,
+                                enabled = enabled,
+                                tag = "question-${question.id}-option-${option.id}",
+                                onSelect = {
+                                    skipped.remove(question.id)
+                                    if (multiSelect) {
+                                        val current = multiSelections[question.id].orEmpty()
+                                        multiSelections[question.id] = if (option.id in current) {
+                                            current.filterNot { it == option.id }
+                                        } else {
+                                            current + option.id
+                                        }
+                                    } else {
+                                        selections[question.id] = option.id
+                                        customs.remove(question.id)
                                     }
-                                    .testTag("question-${question.id}-option-${option.id}")
-                                    .padding(vertical = 2.dp),
+                                },
+                            )
+                        }
+                        if (allowCustom) {
+                            CustomAnswerField(
+                                value = customs[question.id].orEmpty(),
+                                onValueChange = { value ->
+                                    customs[question.id] = value
+                                    skipped.remove(question.id)
+                                    if (!multiSelect) selections.remove(question.id)
+                                },
+                                multiSelect = multiSelect,
+                                enabled = enabled,
+                                tag = "question-${question.id}-custom",
+                                checkboxTag = "question-${question.id}-custom-checkbox",
+                            )
+                        }
+                        if (allowEmpty) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                RadioButton(
-                                    selected = selections[question.id] == option.id,
-                                    onClick = { if (enabled) selections[question.id] = option.id },
-                                    enabled = enabled,
-                                    colors = RadioButtonDefaults.colors(
-                                        unselectedColor = MaterialTheme.colorScheme.outline,
-                                        disabledSelectedColor = extra.disabledText,
-                                        disabledUnselectedColor = extra.disabledOutline,
-                                    ),
-                                )
-                                Column {
+                                if (skipped[question.id] == true) {
                                     Text(
-                                        option.label.ifBlank { option.id },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        "Skipped",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("question-${question.id}-skipped"),
                                     )
-                                    option.description?.takeIf { it.isNotBlank() }?.let {
-                                        Text(
-                                            it,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    Spacer(Modifier.width(8.dp))
                                 }
+                                TextButton(
+                                    onClick = {
+                                        if (enabled) {
+                                            selections.remove(question.id)
+                                            multiSelections.remove(question.id)
+                                            customs.remove(question.id)
+                                            skipped[question.id] = true
+                                        }
+                                    },
+                                    enabled = enabled,
+                                    modifier = Modifier.testTag("question-${question.id}-skip"),
+                                ) { Text("Skip") }
                             }
                         }
                     } else {
@@ -517,7 +942,7 @@ private fun QuestionsAnswer(
             horizontalArrangement = Arrangement.End,
         ) {
             Button(
-                onClick = { if (canSubmit) answers?.let { onAnswer(InteractionAnswer(answers = it)) } },
+                onClick = { if (canSubmit) onAnswer(InteractionAnswer(answers = answers)) },
                 enabled = canSubmit,
                 colors = ButtonDefaults.buttonColors(
                     disabledContainerColor = extra.disabledContainer,

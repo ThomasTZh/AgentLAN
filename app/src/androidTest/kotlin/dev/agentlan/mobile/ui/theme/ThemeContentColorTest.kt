@@ -14,10 +14,12 @@ import org.junit.runner.RunWith
 /**
  * Regression tests for the theme values that production chat code reads from
  * the active theme: inherited text/icons (LocalContentColor), the white light
- * page and pure black dark page, the neutral user bubble with Body text,
+ * page and pure black dark page, the green user bubble with Body text,
  * Body-coloured assistant Markdown prose (v1.2) while Success stays reserved
- * for success markers, Accent/Error and the fenced-code background and
- * punctuation roles.
+ * for success markers, Accent/Error, the always-visible delivery tick roles
+ * (Accent blue on, Subtle gray off, Error failed), the background-less
+ * user-message navigation glyph roles (black light / white dark, dimmed
+ * disabledText when off) and the fenced-code background and punctuation roles.
  */
 @RunWith(AndroidJUnit4::class)
 class ThemeContentColorTest {
@@ -35,6 +37,11 @@ class ThemeContentColorTest {
     private var error: Color? = null
     private var codeBackground: Color? = null
     private var codePunctuation: Color? = null
+    private var tickOn: Color? = null
+    private var tickOff: Color? = null
+    private var tickFailed: Color? = null
+    private var navEnabled: Color? = null
+    private var navDisabled: Color? = null
 
     private fun composeInTheme(mode: ThemeMode) {
         rule.setContent {
@@ -51,6 +58,13 @@ class ThemeContentColorTest {
                 success = extra.success
                 codeBackground = extra.codeBackground
                 codePunctuation = extra.codePunctuation
+                val tickColors = agentLanDeliveryTickColors()
+                tickOn = tickColors.on
+                tickOff = tickColors.off
+                tickFailed = tickColors.failed
+                val navColors = agentLanUserNavColors()
+                navEnabled = navColors.enabled
+                navDisabled = navColors.disabled
             }
         }
         rule.waitForIdle()
@@ -62,8 +76,8 @@ class ThemeContentColorTest {
         rule.runOnIdle {
             assertEquals(Color(0xFF000000), pageBackground)
             assertEquals(Color(0xFFE8EAED), inheritedContentColor)
-            // User bubble: neutral primaryContainer with Body text.
-            assertEquals(Color(0xFF2A2B2E), userBubble)
+            // User bubble: restful deep green with the existing Body text.
+            assertEquals(Color(0xFF1E3A2B), userBubble)
             assertEquals(Color(0xFFE8EAED), userBubbleText)
             assertEquals(inheritedContentColor, userBubbleText)
             // v1.2 assistant Markdown prose is Body (#E8EAED), not Success.
@@ -75,6 +89,15 @@ class ThemeContentColorTest {
             assertEquals(Color(0xFFF28B82), error)
             assertEquals(Color(0xFF1A1A1D), codeBackground)
             assertEquals(Color(0xFFE8EAED), codePunctuation)
+            // Delivery indicators: brighter accent blue on, Subtle gray off, Error failed.
+            assertEquals(Color(0xFF8AB4F8), tickOn)
+            assertEquals(accent, tickOn)
+            assertEquals(Color(0xFFBDC1C6), tickOff)
+            assertEquals(Color(0xFFF28B82), tickFailed)
+            assertEquals(error, tickFailed)
+            // Nav arrows: pure white glyph when enabled, dimmed disabledText when off.
+            assertEquals(Color(0xFFFFFFFF), navEnabled)
+            assertEquals(Color(0xFF9AA0A6), navDisabled)
         }
     }
 
@@ -84,8 +107,8 @@ class ThemeContentColorTest {
         rule.runOnIdle {
             assertEquals(Color(0xFFFFFFFF), pageBackground)
             assertEquals(Color(0xFF202124), inheritedContentColor)
-            // User bubble: neutral primaryContainer with Body text.
-            assertEquals(Color(0xFFE8EAED), userBubble)
+            // User bubble: restful pale green with the existing Body text.
+            assertEquals(Color(0xFFDCF2E0), userBubble)
             assertEquals(Color(0xFF202124), userBubbleText)
             assertEquals(inheritedContentColor, userBubbleText)
             // v1.2 assistant Markdown prose is Body (#202124), not Success.
@@ -97,6 +120,15 @@ class ThemeContentColorTest {
             assertEquals(Color(0xFFC5221F), error)
             assertEquals(Color(0xFFFFFFFF), codeBackground)
             assertEquals(Color(0xFF202124), codePunctuation)
+            // Delivery indicators: deeper accent blue on, Subtle gray off, Error failed.
+            assertEquals(Color(0xFF1967D2), tickOn)
+            assertEquals(accent, tickOn)
+            assertEquals(Color(0xFF3C4043), tickOff)
+            assertEquals(Color(0xFFC5221F), tickFailed)
+            assertEquals(error, tickFailed)
+            // Nav arrows: pure black glyph when enabled, dimmed disabledText when off.
+            assertEquals(Color(0xFF000000), navEnabled)
+            assertEquals(Color(0xFF5F6368), navDisabled)
         }
     }
 }

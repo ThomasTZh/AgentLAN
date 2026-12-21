@@ -37,6 +37,7 @@ test('protocol constants are frozen v1 values', () => {
     login: '/agentlan/v1/login',
     logout: '/agentlan/v1/logout',
     upload: '/agentlan/v1/upload',
+    download: '/agentlan/v1/download',
     ws: '/agentlan/v1/ws',
   });
   assert.equal(SESSION_COOKIE, 'agentlan_session');
@@ -93,12 +94,15 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.deliveryTicks, true);
   assert.equal(caps.archive, false);
   assert.equal(caps.rename, false);
-  // The v1.3 additive sandbox-policy and agent-update flags are part of the set.
+  // The v1.3 additive sandbox-policy/agent-update flags, the v1.5 download
+  // flag and the v1.5 custom-question-answer flag are part of the set.
   assert.equal(caps.sandboxPolicy, false);
   assert.equal(caps.agentUpdates, false);
+  assert.equal(caps.fileDownload, false);
+  assert.equal(caps.questionCustomAnswers, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
-  assert.equal(CAPABILITY_KEYS.length, 20);
+  assert.equal(CAPABILITY_KEYS.length, 22);
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -116,6 +120,8 @@ test('HostError enforces the frozen error code list and serializes', () => {
   assert.match(unsupported.message, /^Not supported yet: archiving chats\.$/);
   assert.equal(notSupportedError('sandboxPolicy').message, 'Not supported yet: sandbox policy.');
   assert.equal(notSupportedError('agentUpdates').message, 'Not supported yet: agent updates.');
+  assert.equal(notSupportedError('fileDownload').message, 'Not supported yet: downloading host files.');
+  assert.equal(notSupportedError('questionCustomAnswers').message, 'Not supported yet: custom question answers.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {

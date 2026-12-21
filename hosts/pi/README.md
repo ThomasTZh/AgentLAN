@@ -106,7 +106,9 @@ URIs; `host.out.log`/`host.err.log` are mode `0600` and never contain the PIN
 `host.json`). `host.json` is removed by `stop.sh` and by the host on graceful
 shutdown. The launcher starts the host **without loading a model**: the Pi
 catalog probe only runs control commands (`get_state`, model/thinking
-catalogues), and a Pi child is spawned only when a chat is prompted. A
+catalogues, and `set_model`/`get_state`/`get_available_thinking_levels` per
+model to read Pi's own new-chat thinking defaults), and a Pi child is spawned
+only when a chat is prompted. A
 standalone Pi terminal session is not live-followed by the desktop page either:
 only sessions owned/open under the AgentLAN Pi host appear live.
 
@@ -148,7 +150,26 @@ HTML that contains no PIN. The page is served through the adapter's
   existing session and `pi --mode rpc --session-id <id>` creates a new one.
   `--session-dir` is passed only when explicitly configured (otherwise Pi's
   default project layout/env is used). `--provider/--model/--thinking` come from
-  the session's selection.
+  the session's selection. Creating a chat is local and fast: no Pi child or
+  model starts until a prompt, a rejected create returns the protocol error on
+  the same WebSocket, and no Pi settings or session files are written.
+- **New-chat default thinking (v1.5).** A new chat uses the same default level
+  Pi's own TUI uses, never a level from another chat. At host start the catalog
+  probe reads Pi's state and, for each available model, asks Pi (control
+  commands only: `set_model` after restoring the original model/level, then
+  `get_state` and `get_available_thinking_levels`) which level Pi selects for
+  that model; this captures Pi's per-model settings, its saved default and its
+  clamp behavior for each model's own levels. The observed level is advertised
+  as that model's `defaultThinking` and used by `sessions.create` when
+  `thinking` is omitted; the default model's value is the top-level
+  `hello.defaultThinking`. `sessions.create` still uses the host default model
+  unless `model` is supplied, and never reads a previous session's level. A
+  model with no reasoning has `thinking: []` and no default. When probing a
+  model fails (or with explicit option catalogs and no probe), the host default
+  is clamped to each model's levels with Pi's `clampThinkingLevel` rules: keep
+  the level when supported, otherwise the nearest supported level at or above
+  it, then below it, then the first level; custom level ids with no Pi ordering
+  resolve to the first level.
 - **Cold history:** `sessions.open` reads the session file for a non-live
   session and reconstructs the active branch (leaf → parent chain) as
   normalized transcript items. Abandoned branches are excluded. A live session
@@ -266,8 +287,15 @@ the protocol.
 
 Pi advertises: `rename`, `delete`, `search`, `create`, `browse`, `modelPicker`,
 `thinkingPicker`, `images`, `files`, `stop`, `interactions`, `alerts`,
-`deliveryTicks`, `liveFollow` = `true`; `pin`, `archive`, `editMessage`,
-`retryMessage`, `sandboxPolicy`, `agentUpdates` = `false`. Pi has no
+`deliveryTicks`, `liveFollow`, `fileDownload` = `true`; `pin`, `archive`,
+`editMessage`, `retryMessage`, `sandboxPolicy`, `agentUpdates`,
+`questionCustomAnswers` = `false`.
+`fileDownload` enables authenticated `GET /agentlan/v1/download` for any
+regular file readable by the host account (section 5.5 of the protocol).
+`questionCustomAnswers` is `false`: Pi has confirm/select/input/editor
+extension dialogs but no ask-questions batch with DSH web-style "Other"/custom
+option answers or multi-select options, so Pi emits no `allowCustom` or
+`multiSelect` rich choice fields and clients hide those affordances. Pi has no
 sandbox/permission policy layer, so it sends no `sandbox` object on `hello`,
 `catalog` or session summaries; clients show the feature as unsupported for a
 Pi connection. Pi has no subagent or agent-team runtime, so it sends no
@@ -280,12 +308,16 @@ level; `xhigh`/`max` exist only when mapped), and an explicit per-model
 `thinking` list in host options is preserved verbatim (arbitrary ids, labels
 and order). A model with thinking support and no own list falls back to the
 catalog-wide list (`get_available_thinking_levels` from the probe, or the
-`thinking` option), with the host `defaultThinking` only when valid for that
-model; models without reasoning advertise `thinking: []`. Top-level `thinking`
-is the deduplicated union in model order for old clients. `session.setThinking`
+`thinking` option); the probe also reports each model's own levels and
+new-chat default directly. The host `defaultThinking` is clamped to each
+model's levels as described under "New-chat default thinking" instead of being
+dropped when the model cannot use the exact saved level; models without
+reasoning advertise `thinking: []`. Top-level `thinking` is the deduplicated
+union in model order for old clients. `session.setThinking`
 validates against the current model's list, and `session.setModel`/
 `sessions.create` normalize invalid levels in the documented order (live
-children receive the normalized level). Disabled commands fail before
+children receive the normalized level); `sessions.create` uses the model's
+advertised default when `thinking` is omitted. Disabled commands fail before
 validation with the documented `Not supported yet: ...` messages (`pinning
 chats`, `archiving chats`, `editing messages`, `retrying messages`, `model
 selection`, `thinking selection`).
@@ -344,12 +376,15 @@ starts with a stub Pi and never sends a prompt).
   lease is enforced. A standalone Pi terminal session is not live-followed: it
   appears in the list once persisted, and the host starts its own child when it
   is prompted/resumed.
-- The model/thinking catalog is read at host start; restart the Pi host to pick
-  up changes in Pi's model catalogue (the Pi host does not publish live
-  `catalog` events or re-probe on every `hello`). Per-model `thinkingLevelMap`
-  differences are honoured when Pi reports them; a reasoning model without its
-  own map falls back to the probed catalog-wide list, and Pi itself clamps any
-  level it does not support for that model.
+- The model/thinking catalog and per-model new-chat defaults are read at host
+  start; restart the Pi host to pick up changes in Pi's model catalogue or
+  thinking settings (the Pi host does not publish live `catalog` events or
+  re-probe on every `hello`). Per-model `thinkingLevelMap` differences are
+  honoured when Pi reports them; a reasoning model without its own map falls
+  back to the probed catalog-wide list, and Pi itself clamps any level it does
+  not support for that model. The per-model probe is bounded (64 models and
+  4 seconds) so a huge catalog cannot stall startup; unprobed models keep the
+  clamped fallback.
 - **Work details timing (v1.2):** live runs attach
   `turn: { startedAt, endedAt?, status }` to the user item from the host run
   boundaries (`run started`/terminal `run` events carry the same times).

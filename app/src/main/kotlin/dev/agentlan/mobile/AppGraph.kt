@@ -154,6 +154,25 @@ class AppGraph(context: Context) {
     }
 
     /**
+     * A chat became visible (opened from the chat list, a deep link, a new chat
+     * or a notification while the app is in the foreground). Its posted alert
+     * notifications are dismissed automatically, its pending interactions are
+     * remembered as seen so alert resyncs cannot bring stale notifications back,
+     * and notifications of every other chat stay untouched.
+     */
+    fun chatViewed(connectionId: String, sessionId: String) {
+        AlertNotifications.chatViewed(appContext, connectionId, sessionId)
+    }
+
+    /**
+     * The viewed chat left the screen (Back, another screen or the app went to
+     * the background). Later new alerts for it notify normally again.
+     */
+    fun chatLeft(connectionId: String, sessionId: String) {
+        AlertNotifications.chatLeft(appContext, connectionId, sessionId)
+    }
+
+    /**
      * Explicit Stop AgentLAN from the settings screen. The alert service runs
      * the complete stop (the same sequence as the Recents swipe); if that
      * command cannot be delivered the app stops the same work directly.

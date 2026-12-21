@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,12 +35,16 @@ import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.net.HostResult
+import dev.agentlan.mobile.net.MediaStoreDownloadSinkFactory
+import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Protocol
+import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.session.ConnectionPhase
 import dev.agentlan.mobile.session.HostConnection
 import dev.agentlan.mobile.ui.KeepKeyboardClosedOnResume
 import dev.agentlan.mobile.ui.chats.connectionUi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +73,8 @@ fun ChatScreen(
     focusInteractionId: String? = null,
     workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    onSessionHistory: suspend (sessionId: String, summary: SessionSummary?, activeRun: ActiveRun?) -> Unit =
+        { _, _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -82,6 +89,18 @@ fun ChatScreen(
             }
         }
     }
+    val appContext = context.applicationContext
+    val downloader = remember(runtime, appContext) {
+        ChatDownloader { link, progress ->
+            runtime.download(
+                hostPath = link.hostPath,
+                suggestedName = link.displayName,
+                sinkFactory = MediaStoreDownloadSinkFactory(appContext),
+                onProgress = progress,
+            )
+        }
+    }
+    val currentOnSessionHistory by rememberUpdatedState(onSessionHistory)
     // The controller owns one chat's live state. A notification link can change only
     // focusInteractionId for an already-open chat; keep the controller then and move
     // its focus in an effect below instead of recreating an uninitialized one.
@@ -94,6 +113,10 @@ fun ChatScreen(
             uploader = uploader,
             cache = cache,
             focusInteractionId = focusInteractionId,
+            onSessionHistory = { id, summary, activeRun ->
+                currentOnSessionHistory(id, summary, activeRun)
+            },
+            downloader = downloader,
         )
     }
     val state by controller.state.collectAsStateWithLifecycle()
@@ -106,6 +129,7 @@ fun ChatScreen(
     var modelPickerOpen by remember { mutableStateOf(false) }
     var thinkingPickerOpen by remember { mutableStateOf(false) }
     var approvalOpen by remember { mutableStateOf(true) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
 
     val activeInteraction = state.activeInteraction
     val showApproval = state.online && activeInteraction != null && approvalOpen
@@ -263,6 +287,22 @@ fun ChatScreen(
         onDismissNotice = { controller.dismissNotice() },
         onDismissRunError = { controller.dismissRunError() },
         onOpenApproval = { approvalOpen = true },
+        onLinkClick = { url -> controller.onLinkClick(url) },
+        onDownloadConfirm = {
+            if (downloadJob?.isActive != true) {
+                downloadJob = scope.launch { controller.confirmDownload() }
+            }
+        },
+        onDownloadCancel = {
+            downloadJob?.cancel()
+            downloadJob = null
+            controller.dismissDownload()
+        },
+        onDownloadDismiss = {
+            downloadJob?.cancel()
+            downloadJob = null
+            controller.dismissDownload()
+        },
     )
 
     BackHandler(enabled = showCamera) { showCamera = false }
@@ -321,6 +361,7 @@ fun ChatScreen(
                         scope.launch { controller.answerInteraction(activeInteraction, answer) }
                     },
                     onDismissError = { controller.clearInteractionError() },
+                    questionCustomAnswers = state.capabilities.questionCustomAnswers,
                 )
             }
         }

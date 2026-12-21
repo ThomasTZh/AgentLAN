@@ -49,6 +49,8 @@ import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.ui.chats.ChatListScreen
 import dev.agentlan.mobile.ui.connect.ConnectionEditSheet
 import dev.agentlan.mobile.ui.connect.ConnectScreen
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermission
+import dev.agentlan.mobile.ui.connect.LocalNetworkPermissionRules
 import dev.agentlan.mobile.ui.connect.ManualConnectSheet
 import dev.agentlan.mobile.ui.scanner.QrScannerScreen
 import dev.agentlan.mobile.ui.settings.SettingsScreen
@@ -134,7 +136,12 @@ fun AppRoot(graph: AppGraph) {
         graph.connectionStore.ensureLoaded()
         graph.settingsStore.ensureLoaded()
         val loaded = graph.connectionStore.state.value
-        route = initialRoute(loaded).name
+        // Android 17+ fresh installs have no local-network grant yet; land on
+        // Connect so its rationale/banner can request it before any saved host
+        // is contacted. Older Android versions keep the existing route choice.
+        val localNetworkMissing = LocalNetworkPermission.runtimePermissionApplicable() &&
+            !LocalNetworkPermission.isGranted(appContext)
+        route = if (localNetworkMissing) AppRoute.Connect.name else initialRoute(loaded).name
         booted = true
     }
 
@@ -202,6 +209,18 @@ fun AppRoot(graph: AppGraph) {
 
     fun runAdd(host: String, port: Int, pin: String, preferredName: String?, fromSheet: Boolean) {
         if (busyLabel != null) return
+        // Never wait out a socket timeout when Android 17+ is blocking local
+        // network traffic; explain the permission requirement instead.
+        if (LocalNetworkPermission.runtimePermissionApplicable() && !LocalNetworkPermission.isGranted(appContext)) {
+            val message = LocalNetworkPermissionRules.CONNECT_BLOCKED_MESSAGE
+            if (fromSheet) {
+                addError = message
+            } else {
+                connectMessage = message
+                route = AppRoute.Connect.name
+            }
+            return
+        }
         addError = null
         connectMessage = null
         busyLabel = "Connecting to $host…"
@@ -311,6 +330,14 @@ fun AppRoot(graph: AppGraph) {
                     onMarkNearbyRequested = {
                         scope.launch { graph.settingsStore.setNearbyPermissionRequested(true) }
                     },
+                    localNetworkPromptSeen = settings.localNetworkPermissionPromptSeen,
+                    localNetworkRequested = settings.localNetworkPermissionRequested,
+                    onMarkLocalNetworkPromptSeen = {
+                        scope.launch { graph.settingsStore.setLocalNetworkPermissionPromptSeen(true) }
+                    },
+                    onMarkLocalNetworkRequested = {
+                        scope.launch { graph.settingsStore.setLocalNetworkPermissionRequested(true) }
+                    },
                     modalOpen = showManual || editId != null || busyLabel != null,
                 )
 
@@ -345,6 +372,12 @@ fun AppRoot(graph: AppGraph) {
                                 onOpenSettings = { openSettings() },
                                 deepLink = chatTarget,
                                 onDeepLinkConsumed = { chatTarget = null },
+                                onChatViewed = { connectionId, sessionId ->
+                                    graph.chatViewed(connectionId, sessionId)
+                                },
+                                onChatLeft = { connectionId, sessionId ->
+                                    graph.chatLeft(connectionId, sessionId)
+                                },
                             )
                         }
                     } else {

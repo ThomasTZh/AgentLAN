@@ -22,10 +22,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <!-- Android 17 gates local-network sockets behind this runtime permission.
-         The app targets 36 (legacy implicit grant) for now, so it declares the
-         permission without requesting it yet. When the app targets 37 the same
-         nearby-devices rationale and first-run flow must request it too. -->
+    <!-- Android 17 (API 37+) gates local-network sockets (HTTP, WebSocket and
+         mDNS) behind this runtime permission. The app targets 37, so the
+         Connect screen's first-run rationale requests it before nearby-devices
+         discovery and any connection attempt; denial and revocation have
+         inline banner and Settings recovery. -->
     <uses-permission
         android:name="android.permission.ACCESS_LOCAL_NETWORK"
         tools:targetApi="37" />

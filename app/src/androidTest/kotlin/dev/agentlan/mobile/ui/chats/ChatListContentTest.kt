@@ -363,6 +363,27 @@ class ChatListContentTest {
     }
 
     @Test
+    fun workingIndicatorDisappearsWhenTheRowSettles() {
+        val running = UiFixtures.session("run1", "Running chat", updatedAt = 60, running = true)
+        val holder = mutableStateOf(state(sessions = listOf(running)))
+        rule.setContent {
+            ChatListContent(
+                state = holder.value,
+                connectionName = "Desk Host",
+                connectionSummary = "dsh · 192.168.1.20:3083",
+                actions = ChatListActions(),
+            )
+        }
+        scrollToTag("chat-row-run1")
+        rule.onNodeWithText("Working", substring = true).assertExists()
+
+        // A settled row (running=false) never shows Working.
+        holder.value = state(sessions = listOf(running.copy(running = false)))
+        rule.waitForIdle()
+        rule.onNodeWithText("Working", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun cachedFooterDistinguishesOnlineAndOffline() {
         val holder = mutableStateOf(state(connection = ChatConnectionUi.Online))
         rule.setContent {

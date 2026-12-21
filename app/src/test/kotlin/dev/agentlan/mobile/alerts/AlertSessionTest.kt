@@ -44,6 +44,9 @@ class AlertSessionTest {
     private fun interactionKey(interactionId: String, sessionId: String = "s1") =
         AlertKeys.notificationId(AlertKeys.interaction("conn-1", sessionId, interactionId))
 
+    private fun notificationKey(interactionId: String, sessionId: String = "s1") =
+        AlertKeys.interaction("conn-1", sessionId, interactionId)
+
     @Test
     fun snapshotPostsEveryPendingInteractionAndTracksActiveRuns() {
         val session = AlertSession(connection)
@@ -201,5 +204,187 @@ class AlertSessionTest {
         all += session.onError(ErrorEvent("busy", "Host overloaded.", "alerts"))
         assertTrue(all.all { it is AlertOp.Post || it is AlertOp.Cancel })
         assertTrue(all.isNotEmpty())
+    }
+
+    @Test
+    fun viewingAChatCancelsOnlyThatChatsPendingNotifications() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        session.onSnapshot(
+            snapshot(
+                pending("i1", sessionId = "s1"),
+                pending("i2", sessionId = "s2", title = "Other chat", prompt = "Second?"),
+            ),
+        )
+
+        views.enterChat("conn-1", "s1")
+        val ops = session.onChatViewed("s1")
+
+        assertEquals(listOf(interactionKey("i1", "s1")), cancels(ops))
+        assertTrue(posts(ops).isEmpty())
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")))
+        assertTrue(views.isDismissed(notificationKey("i2", "s2")).not())
+        assertEquals(2, session.pendingCount)
+    }
+
+    @Test
+    fun aPendingInteractionDismissedByViewingIsNotRepostedByLaterSnapshots() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        val initial = session.onSnapshot(
+            snapshot(
+                pending("i1", sessionId = "s1"),
+                pending("i2", sessionId = "s2", title = "Other chat", prompt = "Second?"),
+            ),
+        )
+        assertEquals(
+            listOf(interactionKey("i1", "s1"), interactionKey("i2", "s2")),
+            posts(initial).map { it.notificationId },
+        )
+
+        views.enterChat("conn-1", "s1")
+        session.onChatViewed("s1")
+        views.leaveChat("conn-1", "s1")
+
+        // Reconnect resync still lists both pending interactions; only the chat
+        // that was viewed stays silent (its stale notification is withdrawn).
+        val resync = session.onSnapshot(
+            snapshot(
+                pending("i1", sessionId = "s1"),
+                pending("i2", sessionId = "s2", title = "Other chat", prompt = "Second?"),
+            ),
+        )
+        assertEquals(listOf(interactionKey("i1", "s1")), cancels(resync))
+        assertEquals(listOf(interactionKey("i2", "s2")), posts(resync).map { it.notificationId })
+    }
+
+    @Test
+    fun viewingAChatWhileItsInteractionIsPendingDismissesItWithoutAnyPost() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        views.enterChat("conn-1", "s1")
+
+        // A snapshot while the chat is on screen marks its pending interactions
+        // seen without posting them, and other chats still post.
+        val ops = session.onSnapshot(
+            snapshot(
+                pending("i1", sessionId = "s1"),
+                pending("i2", sessionId = "s2", title = "Other chat", prompt = "Second?"),
+            ),
+        )
+        assertEquals(listOf(interactionKey("i1", "s1")), cancels(ops))
+        assertEquals(listOf(interactionKey("i2", "s2")), posts(ops).map { it.notificationId })
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")))
+
+        // Leaving the chat does not bring the already-viewed interaction back;
+        // the other chat's now-absent pending interaction is withdrawn as usual.
+        views.leaveChat("conn-1", "s1")
+        val resync = session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        assertTrue(posts(resync).isEmpty())
+        assertTrue(cancels(resync).contains(interactionKey("i1", "s1")))
+        assertTrue(cancels(resync).contains(interactionKey("i2", "s2")))
+    }
+
+    @Test
+    fun liveEventsForAViewedChatAreSuppressedAndNewInteractionsAfterLeavingNotify() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        views.enterChat("conn-1", "s1")
+
+        val whileViewed = session.onInteractionRequested(
+            InteractionEvent("s1", "requested", interaction("i5", kind = "text", prompt = "Which branch?"), session(title = "Deploy")),
+        )
+        assertTrue(posts(whileViewed).isEmpty())
+        assertEquals(listOf(interactionKey("i5", "s1")), cancels(whileViewed))
+        assertTrue(views.isDismissed(notificationKey("i5", "s1")))
+
+        // Terminal run events and chat errors of the viewed chat stay silent;
+        // host-level errors still notify.
+        assertTrue(session.onRunEvent(RunEvent("s1", "r1", "finished", session = session())).isEmpty())
+        assertTrue(
+            session.onError(ErrorEvent("upload-failed", "Disk full.", "alerts", "s1", session = session())).isEmpty(),
+        )
+        val hostError = session.onError(ErrorEvent("busy", "Host overloaded.", "alerts"))
+        assertEquals("Host error", posts(hostError).single().eventKind)
+
+        // Another chat is not affected by the viewed chat.
+        val otherChat = session.onInteractionRequested(
+            InteractionEvent("s2", "requested", interaction("i6", kind = "text", prompt = "Other?"), session("s2", "Other chat")),
+        )
+        assertEquals(
+            listOf(AlertKeys.interaction("conn-1", "s2", "i6")),
+            posts(otherChat).map { it.key },
+        )
+
+        views.leaveChat("conn-1", "s1")
+        val afterLeaving = session.onInteractionRequested(
+            InteractionEvent("s1", "requested", interaction("i7", kind = "text", prompt = "Next?"), session(title = "Deploy")),
+        )
+        assertEquals(listOf(notificationKey("i7", "s1")), posts(afterLeaving).map { it.key })
+        // The interaction seen while viewing stays dismissed.
+        assertTrue(views.isDismissed(notificationKey("i5", "s1")))
+        assertTrue(views.isDismissed(notificationKey("i7", "s1")).not())
+    }
+
+    @Test
+    fun resolvingADismissedInteractionForgetsItsDismissalSoALaterInteractionNotifies() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        views.enterChat("conn-1", "s1")
+        session.onChatViewed("s1")
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")))
+
+        val resolved = session.onInteractionResolved(
+            InteractionEvent("s1", "resolved", interaction("i1"), session()),
+        )
+        assertEquals(listOf(interactionKey("i1", "s1")), cancels(resolved))
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")).not())
+        assertEquals(0, session.pendingCount)
+
+        // If the host later reports the same interaction id again, it is a new
+        // pending interaction and notifies normally once the chat is left.
+        views.leaveChat("conn-1", "s1")
+        val again = session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        assertEquals(listOf(interactionKey("i1", "s1")), posts(again).map { it.notificationId })
+    }
+
+    @Test
+    fun aResyncWithoutADismissedPendingInteractionForgetsTheDismissal() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        views.enterChat("conn-1", "s1")
+        session.onChatViewed("s1")
+        views.leaveChat("conn-1", "s1")
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")))
+
+        val cleared = session.onSnapshot(snapshot())
+        assertTrue(posts(cleared).isEmpty())
+        assertTrue(cancels(cleared).contains(interactionKey("i1", "s1")))
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")).not())
+
+        // The same interaction pending again later is no longer a stale copy.
+        val later = session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        assertEquals(listOf(interactionKey("i1", "s1")), posts(later).map { it.notificationId })
+    }
+
+    @Test
+    fun aNonAuthoritativeSnapshotDoesNotDropDismissedInteractions() {
+        val views = AlertChatViewState()
+        val session = AlertSession(connection, views)
+        session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        views.enterChat("conn-1", "s1")
+        session.onChatViewed("s1")
+        views.leaveChat("conn-1", "s1")
+
+        // watching=false is not an authoritative pending list; the dismissal
+        // must survive so a later real snapshot still suppresses the stale alert.
+        session.onSnapshot(AlertsSnapshot(watching = false))
+        assertTrue(views.isDismissed(notificationKey("i1", "s1")))
+
+        val resync = session.onSnapshot(snapshot(pending("i1", sessionId = "s1")))
+        assertTrue(posts(resync).isEmpty())
+        assertTrue(cancels(resync).contains(interactionKey("i1", "s1")))
     }
 }

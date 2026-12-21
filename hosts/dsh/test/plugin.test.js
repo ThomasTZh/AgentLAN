@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
-import { apply, inject, name, startDshPlugin } from '../src/plugin.js';
+import { apply, inject, name, PAIRING_BANNER_PRINTED, startDshPlugin } from '../src/plugin.js';
 import { createFakeDshCordis } from '../test-support/cordis-fixture.js';
 import { connectWs, httpRequest, login, uploadFiles } from '../../shared/test-support/harness.js';
 
@@ -201,4 +201,49 @@ test('helper configuration errors are reported and never escape plugin activatio
     messages.some((line) => line.includes('agentlan-dsh: host failed to start:') && line.includes('port')),
     `expected a reported start failure, got: ${messages.join(' | ')}`,
   );
+});
+
+test('a plugin reload re-applies the host but prints the brief pairing banner only once per process', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const previousBanner = globalThis[PAIRING_BANNER_PRINTED];
+  delete globalThis[PAIRING_BANNER_PRINTED];
+  const writes = [];
+  const originalWrite = process.stdout.write;
+  process.stdout.write = (chunk) => {
+    writes.push(String(chunk));
+    return true;
+  };
+  t.after(() => {
+    process.stdout.write = originalWrite;
+    if (previousBanner === undefined) delete globalThis[PAIRING_BANNER_PRINTED];
+    else globalThis[PAIRING_BANNER_PRINTED] = previousBanner;
+  });
+
+  const config = {
+    ...pluginConfig(fixture),
+    printPairing: true,
+    mdns: { enabled: false, addresses: ['192.168.0.15'] },
+  };
+  const first = await startDshPlugin(fixture.ctx, config);
+  const firstPort = first.host.port;
+  await first.stop();
+  // DSH profile reloads dispose and re-apply the plugin row in the same
+  // process; the host restarts, but the launch banner must not repeat.
+  const second = await startDshPlugin(fixture.ctx, config);
+  await second.stop();
+  assert.notEqual(second.host.port, 0);
+
+  const printed = writes.join('');
+  // Exactly two lines, once across a reload: one LAN address line and the PIN.
+  assert.match(
+    printed,
+    new RegExp(`^  Address: 192\\.168\\.0\\.15:${firstPort}\\n  PIN: \\d{6}\\n$`),
+    'banner must print exactly the address and PIN lines once across a reload',
+  );
+  assert.equal(printed.split('Address: ').length - 1, 1, 'banner must print once across a reload');
+  assert.equal(printed.trim().split('\n').length, 2, 'the printed banner is address and PIN only');
+  for (const verbose of ['AgentLAN DSH host', 'mDNS:', 'Pairing URI', 'QR fields', 'Pairing page', '/pair']) {
+    assert.ok(!printed.includes(verbose), `banner must not print ${verbose}`);
+  }
 });
