@@ -52,7 +52,7 @@ The helper runs inside `dsh web`; there is no separate daemon. Installing writes
 bash hosts/dsh/scripts/install-into-profile.sh
 ```
 
-`DSH_HOME` (default `~/.dsh`) and `DSH_PROFILE` (default `web`) override the target. The script links both `hosts/dsh` and `hosts/shared` into the profile (`@agentlan/dsh-host` and `@agentlan/host-shared`), refreshes the marker comment in `cordis.patch.yml`, and re-running repairs an inactive helper without touching sessions. It validates the profile with `dsh --profile web --dump-config` before the edit, writes `cordis.patch.yml` atomically with a `cordis.patch.yml.bak-agentlan-<timestamp>` backup, validates candidate YAML when a parser exists, and restores the previous patch if the post-edit check fails. Manual steps (also in [docs/install.md](../../docs/install.md)): link `hosts/dsh` into `$DSH_HOME/local-plugins/agentlan-dsh-host`, `pnpm add -w` both `link:` packages in the profile, and append the `agentlan-dsh-host` insert block to `cordis.patch.yml`. Linking only `hosts/dsh` lets a live reload re-import the helper against a stale cached `hosts/shared`, leaving port 3083 inactive; the installer links both, so rerun it once on an older install. The profile uses `patchReload: live`.
+`DSH_HOME` (default `~/.dsh`) and `DSH_PROFILE` (default `web`) override the target. The script links both `hosts/dsh` and `hosts/shared` into the profile (`@agentlan/dsh-host` and `@agentlan/host-shared`), selects `@agentlan/dsh-host` in `dsh.profile.bundles`, removes any legacy manual `agentlan-dsh-host` insert row, refreshes the marker comment in `cordis.patch.yml`, and re-running repairs an inactive helper without touching sessions. The plugin's own bundle patch supplies the host row (default port 3083), so the **DSH plugin switch now controls whether port 3083 is active**. It validates the profile with `dsh --profile web --dump-config` before the edit, writes `package.json` and `cordis.patch.yml` atomically with `package.json.bak-agentlan-<timestamp>` and `cordis.patch.yml.bak-agentlan-<timestamp>` backups, validates candidate YAML when a parser exists, and restores both files if the post-edit check fails. Manual steps (also in [docs/install.md](../../docs/install.md)): link `hosts/dsh` into `$DSH_HOME/local-plugins/agentlan-dsh-host`, `pnpm add -w` both `link:` packages in the profile, and select `@agentlan/dsh-host` in `dsh.profile.bundles`; do not add a manual insert. Linking only `hosts/dsh` lets a live reload re-import the helper against a stale cached `hosts/shared`, leaving port 3083 inactive; the installer links both, so rerun it once on an older install. The profile uses `patchReload: live`.
 
 **Start / activate:** start `dsh web` normally (`dsh --profile web`), or let the live patch reload load the row. Verify from the computer (the PIN is read from its file, not echoed):
 
@@ -65,9 +65,9 @@ curl -s -X POST http://127.0.0.1:3083/agentlan/v1/login \
 
 Open `http://127.0.0.1:3083/pair` (loopback only). The DSH console banner prints only the LAN address and PIN, once per DSH process; the page shows the pairing URI and QR fields.
 
-**Stop:** stop `dsh web` (the listener stops with it), or remove the plugin row for patch reload to unload it.
+**Stop:** switch `@agentlan/dsh-host` off in DSH's Plugins page (or remove it from `dsh.profile.bundles`) and let the live reload unload it; the listener stops. A legacy manual `agentlan-dsh-host` insert bypasses this switch; re-run the installer to migrate it. Stopping `dsh web` also stops the listener with it.
 
-**Uninstall:** with `DSH_HOME="${DSH_HOME:-$HOME/.dsh}"` and `PROFILE_DIR="$DSH_HOME/profiles/web"`, remove the `agentlan-dsh-host` insert block and the `# AgentLAN DSH host links:` marker from `$PROFILE_DIR/cordis.patch.yml`, then `(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host @agentlan/host-shared)`, `rm -f "$DSH_HOME/local-plugins/agentlan-dsh-host"` and `rm -f "$PROFILE_DIR/node_modules/@agentlan/host-shared"`; optionally `rm -rf "$HOME/.config/agentlan/dsh"` for the PIN and staged uploads. The helper does not change DSH settings, sessions or the web UI; removing it leaves DSH sessions intact.
+**Uninstall:** with `DSH_HOME="${DSH_HOME:-$HOME/.dsh}"` and `PROFILE_DIR="$DSH_HOME/profiles/web"`, remove `@agentlan/dsh-host` from `dsh.profile.bundles`, remove the `# AgentLAN DSH host links:` marker from `$PROFILE_DIR/cordis.patch.yml`, then `(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host @agentlan/host-shared)`, `rm -f "$DSH_HOME/local-plugins/agentlan-dsh-host"` and `rm -f "$PROFILE_DIR/node_modules/@agentlan/host-shared"`; optionally `rm -rf "$HOME/.config/agentlan/dsh"` for the PIN and staged uploads. The helper does not change DSH settings, sessions or the web UI; removing it leaves DSH sessions intact.
 
 **Reloading helper code without restarting DSH:** make a real content change to `~/.dsh/profiles/web/cordis.patch.yml` (e.g. a comment in the `agentlan-dsh-host` row); DSH HMR reconciles linked modules and restarts only the AgentLAN plugin entry. Limits: HMR watches the linked `hosts/dsh` package only; `hosts/shared` changes need a DSH restart. Plugin unload waits up to 3 s for the shared server to stop, then force-closes its transport. If DSH reports old code still running or HMR is disabled, restart `dsh --profile web` at a safe time, never during a run you care about.
 
@@ -85,7 +85,7 @@ node hosts/dsh/scripts/dsh-launch-diag.mjs
 node hosts/dsh/scripts/dsh-launch-diag.mjs --router-state ../runtime/swift-server.json
 ```
 
-`dsh-launch-diag.mjs` reports the profile, the helper row and package links, whether DSH parses the profile, and the newest launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`); on failure it names the signature and prints recovery steps. `--json` emits the report for scripts; it never prints the DSH auth token. Exit 0: no blocker; 1: blocker; 2: usage error.
+`dsh-launch-diag.mjs` reports the profile, the helper bundle selection (and flags a legacy manual row or double activation), package links, whether DSH parses the profile, and the newest launcher log (`~/.local/state/dsh-web/launcher/logs/launcher-*.log`); on failure it names the signature and prints recovery steps. `--json` emits the report for scripts; it never prints the DSH auth token. Exit 0: no blocker; 1: blocker; 2: usage error.
 
 ### Known external failure: port 8080 occupied before DSH starts
 
@@ -110,7 +110,8 @@ fuser -k 8080/tcp          # stop the orphaned local llama.cpp router
 
 ## Configuration
 
-Plugin row config in the DSH profile (`cordis.patch.yml`):
+The plugin bundle patch supplies the defaults; the installer selects the bundle
+and does not add a manual `- insert:` row. The supported keys and defaults are:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -208,8 +209,9 @@ Expected failures are translated in `mapDshError` (`session/not-found` -> `not-f
 | `src/sandbox.js` | Mode/approval/preset labels, durable permission-event fold, preset catalog and matching, `SandboxPolicy` builder |
 | `src/pairing.js` | Pairing info, loopback pairing page HTML/handler, console pairing block |
 | `src/host.js`, `src/plugin.js`, `src/index.js` | Host composition (adapter + shared server + pairing page), Cordis plugin entry, package exports |
-| `cordis.patch.yml` | Patch fragment inserting the plugin row |
-| `scripts/install-into-profile.sh` | Links both packages into a profile and adds the row without restarting DSH; validates before and after and rolls back a failed edit |
+| `cordis.patch.yml` | Plugin bundle patch inserting the host row (default port 3083) |
+| `scripts/install-into-profile.sh` | Links both packages, selects the helper as a DSH bundle and removes legacy manual inserts without restarting DSH; validates before and after and rolls back a failed edit |
+| `scripts/configure-dsh-profile.mjs` | Profile bundle migration: adds `@agentlan/dsh-host` to `dsh.profile.bundles`, removes the legacy insert, refreshes the marker and validates/rolls back the profile files |
 | `scripts/dsh-launch-diag.mjs` | Read-only launch diagnostic: profile patch and helper links, boot-free DSH parse, launcher-log signatures (including the port 8080 conflict) and recovery steps |
 
 ## Tests

@@ -53,7 +53,7 @@ protocol listener; it is not a separate daemon.
 
 ### What it exposes
 
-- AgentLAN protocol on port **3083** by default (change with the plugin row or
+- AgentLAN protocol on port **3083** by default (change with the plugin config or
   `AGENTLAN_DSH_PORT`). The same port serves the HTTP API and the WebSocket
   endpoint, and the loopback-only pairing page at
   `http://127.0.0.1:3083/pair`.
@@ -112,22 +112,25 @@ bash hosts/dsh/scripts/install-into-profile.sh
 target. The script symlinks `hosts/dsh` into
 `$DSH_HOME/local-plugins/agentlan-dsh-host`, links both `@agentlan/dsh-host`
 and its `@agentlan/host-shared` toolkit into the profile with
-`pnpm add -w link:...`, and appends the `- insert:` row for `@agentlan/dsh-host`
-(port 3083) to `$DSH_HOME/profiles/web/cordis.patch.yml` if it is absent. It
-also refreshes a marker comment in that patch (and the shared files' mtimes) so
-a running DSH's live profile reload reconciles both module trees. It does not
-restart DSH.
+`pnpm add -w link:...`, and selects `@agentlan/dsh-host` in
+`$DSH_HOME/profiles/web/package.json`'s `dsh.profile.bundles` list. It removes
+any legacy manual `- insert:` row for the helper from `cordis.patch.yml` and
+refreshes a marker comment there (and the shared files' mtimes) so a running
+DSH's live profile reload reconciles both module trees. The plugin's own bundle
+patch supplies the host row on default port 3083, so the DSH Plugins switch for
+`@agentlan/dsh-host` controls whether the host is active. It does not restart
+DSH.
 
 Installing must never stop DSH from launching. Before changing anything, the
 script asks DSH to parse the existing profile with the boot-free
 `dsh --profile web --dump-config` and refuses to edit a profile DSH already
-cannot parse. It writes `cordis.patch.yml` atomically with a timestamped
-`cordis.patch.yml.bak-agentlan-*` backup, validates the candidate YAML when the
+cannot parse. It writes `package.json` and `cordis.patch.yml` atomically with
+timestamped `*.bak-agentlan-*` backups, validates the candidate YAML when the
 profile provides a parser, and runs the same DSH parse check after the edit; if
-that fails it restores the previous patch. `AGENTLAN_DSH_BIN` selects the DSH
-command and `AGENTLAN_SKIP_DSH_VALIDATE=1` skips the DSH CLI check (the YAML
-and structural checks still run). `--dump-config` never starts DSH, the helper
-or a model; it does rewrite the profile's generated `cordis.yml`.
+that fails it restores both files. `AGENTLAN_DSH_BIN` selects the DSH command
+and `AGENTLAN_SKIP_DSH_VALIDATE=1` skips the DSH CLI check (the YAML and
+structural checks still run). `--dump-config` never starts DSH, the helper or a
+model; it does rewrite the profile's generated `cordis.yml`.
 
 The helper imports the shared toolkit from `hosts/shared`, and DSH's live
 profile reload watches the real directories behind linked packages in the
@@ -153,23 +156,21 @@ ln -sfn "$PWD/hosts/dsh" "$DSH_HOME/local-plugins/agentlan-dsh-host"
 (cd "$PROFILE_DIR" && pnpm add -w "link:$DSH_HOME/local-plugins/agentlan-dsh-host")
 (cd "$PROFILE_DIR" && pnpm add -w "link:$PWD/hosts/shared")
 
-# 3. Add the plugin row to the profile patch: copy the insert block from
-#    hosts/dsh/cordis.patch.yml into $PROFILE_DIR/cordis.patch.yml if it is
-#    not already present:
-#      - insert:
-#          - id: agentlan-dsh-host
-#            name: '@agentlan/dsh-host'
-#            config:
-#              port: 3083
+# 3. Select the plugin as a DSH bundle in $PROFILE_DIR/package.json:
+#    add "@agentlan/dsh-host" to dsh.profile.bundles. Do not add a manual
+#    insert row; the plugin's own bundle patch supplies the host row.
+#    (The installer removes a legacy helper insert automatically.)
 ```
 
-Installing writes under `~/.dsh` and activates with the profile's live patch
-reload (`patchReload: live`) or at the next `dsh --profile web` start. A running
-`dsh web` may pick the row up immediately; if it does not, the helper becomes
-active the next time DSH starts. A DSH restart ends active DSH sessions and
-runs, so do not restart a running `dsh web` just to install the helper when a
-session you care about is active. The helper uses DSH host services in-process
-and needs no DSH API token or separate network service.
+Installing writes under `~/.dsh` and activates with the profile's live reload
+(`patchReload: live`) or at the next `dsh --profile web` start. A running
+`dsh web` may pick the bundle up immediately; if it does not, the helper becomes
+active the next time DSH starts. Turn the DSH Plugins switch for
+`@agentlan/dsh-host` off to stop port 3083 without removing the package. A DSH
+restart ends active DSH sessions and runs, so do not restart a running `dsh web`
+just to install the helper when a session you care about is active. The helper
+uses DSH host services in-process and needs no DSH API token or separate network
+service.
 
 Verify from the computer (the PIN is read from its file, not echoed by the
 check):
@@ -188,7 +189,9 @@ shows the host name, harness, LAN address/port rows, PIN, the
 the same pairing information is printed to the DSH console when the helper
 starts.
 
-Configuration lives in the plugin row in `$PROFILE_DIR/cordis.patch.yml`:
+The plugin bundle patch supplies the defaults; do not add a manual `- insert:`
+row for `@agentlan/dsh-host`, which would bypass the DSH Plugins switch. The
+supported keys and defaults are:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -276,18 +279,21 @@ cannot repair the external wrapper. Full details and evidence are in
 ### Run, stop, uninstall
 
 - **Run:** started automatically by `dsh web` (`dsh --profile web`) when the
-  profile containing the plugin row is loaded. There is no separate daemon.
-- **Stop:** stop the DSH web process, or remove the helper row and let the
-  profile's patch reload unload it. Stopping sends the mDNS goodbye and closes
-  WebSockets with code `1001`. A restart loses the host's in-memory session
-  cookies and any live runs; the helper never restarts DSH itself.
-- **Uninstall:** remove the helper row from `$PROFILE_DIR/cordis.patch.yml`,
-  then run:
+  profile has the `@agentlan/dsh-host` bundle enabled. There is no separate
+  daemon.
+- **Stop:** turn `@agentlan/dsh-host` off in DSH's Plugins page (or remove it
+  from `dsh.profile.bundles`) and let the live reload unload it, or stop the DSH
+  web process. Stopping sends the mDNS goodbye and closes WebSockets with code
+  `1001`. A restart loses the host's in-memory session cookies and any live
+  runs; the helper never restarts DSH itself.
+- **Uninstall:** remove `@agentlan/dsh-host` from `dsh.profile.bundles` and the
+  `AgentLAN DSH host links` marker from `$PROFILE_DIR/cordis.patch.yml`, then
+  run:
 
 ```sh
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
 PROFILE_DIR="$DSH_HOME/profiles/web"
-(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host)
+(cd "$PROFILE_DIR" && pnpm remove -w @agentlan/dsh-host @agentlan/host-shared)
 rm -f "$DSH_HOME/local-plugins/agentlan-dsh-host"
 # Optional: remove the helper's PIN and staged uploads.
 rm -rf "$HOME/.config/agentlan/dsh"
@@ -932,7 +938,7 @@ the connection's Edit sheet to update the PIN.
 | Part | How to remove | What stays |
 | --- | --- | --- |
 | Shared host toolkit | Delete the checkout. | Nothing installed. |
-| DSH helper | Remove the helper row, the `AgentLAN DSH host links` marker line and both linked packages (`@agentlan/dsh-host`, `@agentlan/host-shared`) and local plugin link from the DSH profile, restart/reload DSH; optionally delete `~/.config/agentlan/dsh/`. | DSH itself, its sessions and its web UI. |
+| DSH helper | Switch off or remove the `@agentlan/dsh-host` bundle, remove the `AgentLAN DSH host links` marker line and both linked packages (`@agentlan/dsh-host`, `@agentlan/host-shared`) and local plugin link from the DSH profile, reload DSH; optionally delete `~/.config/agentlan/dsh/`. | DSH itself, its sessions and its web UI. |
 | Pi host | Stop the host, run the launcher uninstall step, delete the `hosts/pi` directory; optionally delete `~/.config/agentlan/pi/`. | Pi itself, its configuration and its session files. |
 | Android app | `adb uninstall dev.agentlan.mobile`. | Nothing on the phone; host-side sessions end at the host restart or TTL. |
 

@@ -36,7 +36,7 @@ const AGENTLAN_BLOCK =
 
 const BASE_PATCH = '# fixture profile patch\n- id: fixture-row\n  disabled: true\n';
 
-function makeFixture(t, { patch = BASE_PATCH + AGENTLAN_BLOCK, links = true, linkDshHost = links, linkShared = links, launcherLog = null } = {}) {
+function makeFixture(t, { patch = BASE_PATCH + AGENTLAN_BLOCK, links = true, linkDshHost = links, linkShared = links, launcherLog = null, bundles = [] } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'agentlan-launch-diag-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -44,6 +44,19 @@ function makeFixture(t, { patch = BASE_PATCH + AGENTLAN_BLOCK, links = true, lin
   const profileDir = join(dshHome, 'profiles', 'web');
   mkdirSync(profileDir, { recursive: true });
   writeFileSync(join(profileDir, 'cordis.patch.yml'), patch);
+  writeFileSync(
+    join(profileDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'dsh-profile-web',
+        private: true,
+        dependencies: {},
+        dsh: { profile: { bundles, patchReload: 'live' } },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
   if (linkDshHost) mkdirSync(join(profileDir, 'node_modules', '@agentlan', 'dsh-host'), { recursive: true });
   if (linkShared) mkdirSync(join(profileDir, 'node_modules', '@agentlan', 'host-shared'), { recursive: true });
   const logDir = join(tmp, 'launcher-logs');
@@ -94,6 +107,7 @@ test('diagnostic reports a healthy profile and a successful launcher run without
 
   assert.equal(result.status, 0, `diagnostic failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   assert.match(result.stdout, /\[ok\] AgentLAN helper row present once/);
+  assert.match(result.stdout, /\[warn\] AgentLAN helper is enabled by a manual profile-patch row/);
   assert.match(result.stdout, /\[ok\] AgentLAN helper package links present/);
   assert.match(result.stdout, /\[ok\] DSH parsed the profile without booting it/);
   assert.match(result.stdout, /\[ok\] The last DSH launch reached the DSH web server/);
@@ -163,13 +177,40 @@ test('diagnostic reports a broken DSH profile parse as a blocker even when the l
   assert.match(result.stdout, /Result: BLOCKED/);
 });
 
+test('diagnostic accepts the helper as a normal DSH bundle', (t) => {
+  const fixture = makeFixture(t, {
+    patch: BASE_PATCH,
+    bundles: ['@agentlan/dsh-host'],
+    launcherLog: SUCCESS_LOG,
+  });
+  const result = fixture.run();
+
+  assert.equal(result.status, 0, `diagnostic failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /\[ok\] AgentLAN helper enabled as a DSH bundle/);
+  assert.match(result.stdout, /\[ok\] AgentLAN helper package links present/);
+  assert.match(result.stdout, /Result: OK/);
+});
+
+test('diagnostic blocks a manual helper row alongside a selected bundle', (t) => {
+  const fixture = makeFixture(t, {
+    patch: BASE_PATCH + AGENTLAN_BLOCK,
+    bundles: ['@agentlan/dsh-host'],
+    launcherLog: SUCCESS_LOG,
+  });
+  const result = fixture.run();
+
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /\[blocker\] AgentLAN helper is both a selected DSH bundle and a manual profile-patch row/);
+  assert.match(result.stdout, /manual row bypasses the DSH plugin switch/);
+});
+
 test('diagnostic reports duplicate AgentLAN helper rows as a blocker', (t) => {
   const fixture = makeFixture(t, { patch: BASE_PATCH + AGENTLAN_BLOCK + AGENTLAN_BLOCK, launcherLog: SUCCESS_LOG });
   const result = fixture.run();
 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /\[blocker\] AgentLAN helper row appears more than once in the profile patch/);
-  assert.match(result.stdout, /Keep exactly one insert block/);
+  assert.match(result.stdout, /Keep at most one insert block/);
 });
 
 test('diagnostic blocks when the helper row exists but its package link is missing', (t) => {
@@ -195,7 +236,7 @@ test('diagnostic does not blame DSH launch for an uninstalled helper and skips a
   const result = fixture.run();
 
   assert.equal(result.status, 0, `diagnostic failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-  assert.match(result.stdout, /\[info\] AgentLAN helper row is not present/);
+  assert.match(result.stdout, /\[info\] AgentLAN helper is not enabled \(no bundle selection or manual insert\)/);
   assert.match(result.stdout, /\[skipped\] DSH launcher log not found/);
   assert.match(result.stdout, /Result: OK/);
   assert.equal(existsSync(fixture.dshArgsLog), true, 'the profile parse check still ran');

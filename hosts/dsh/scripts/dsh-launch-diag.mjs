@@ -243,22 +243,59 @@ async function main(argv) {
       const idRows = (patchText.match(/^\s+- id: agentlan-dsh-host\s*$/gm) ?? []).length;
       const nameRows = (patchText.match(/^\s+name:\s*['"]?@agentlan\/dsh-host['"]?\s*$/gm) ?? []).length;
       const markerRows = (patchText.match(/^# AgentLAN DSH host links:.*$/gm) ?? []).length;
+
+      const manifestFile = path.join(profileDir, 'package.json');
+      let bundleSelected = false;
+      if (existsSync(manifestFile)) {
+        try {
+          const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+          const bundles = manifest?.dsh?.profile?.bundles;
+          bundleSelected = Array.isArray(bundles) && bundles.includes('@agentlan/dsh-host');
+        } catch (error) {
+          add('warn', 'profile-manifest', 'DSH profile manifest is not readable', `${manifestFile}: ${error?.message ?? String(error)}`);
+        }
+      }
+
+      let helperConfigured = false;
       if (idRows > 1 || nameRows > 1) {
         add(
           'blocker',
           'helper-row-duplicate',
           'AgentLAN helper row appears more than once in the profile patch',
-          `${patchFile}: ${idRows} agentlan-dsh-host row(s), ${nameRows} plugin name(s). Keep exactly one insert block.`,
+          `${patchFile}: ${idRows} agentlan-dsh-host row(s), ${nameRows} plugin name(s). Keep at most one insert block, or migrate to the DSH bundle selection.`,
           [
             `Remove the duplicate AgentLAN insert block(s) from ${patchFile}, or restore a backup (ls -t ${patchFile}.bak*).`,
             `Confirm with: dsh --profile ${profile} --dump-config`,
           ],
         );
+        helperConfigured = true;
       } else if (idRows === 1) {
         add('ok', 'helper-row', 'AgentLAN helper row present once');
+        add(
+          'warn',
+          'helper-manual-row',
+          'AgentLAN helper is enabled by a manual profile-patch row',
+          'The DSH plugin switch cannot control a manual insert. Re-run the installer to migrate it to a DSH bundle.',
+          ['bash hosts/dsh/scripts/install-into-profile.sh'],
+        );
+        helperConfigured = true;
+      } else if (bundleSelected) {
+        add('ok', 'helper-bundle', 'AgentLAN helper enabled as a DSH bundle');
+        helperConfigured = true;
       } else {
-        add('info', 'helper-row', 'AgentLAN helper row is not present (the helper is not installed)');
+        add('info', 'helper-row', 'AgentLAN helper is not enabled (no bundle selection or manual insert)');
       }
+
+      if (idRows === 1 && bundleSelected) {
+        add(
+          'blocker',
+          'helper-double-active',
+          'AgentLAN helper is both a selected DSH bundle and a manual profile-patch row',
+          'The manual row bypasses the DSH plugin switch and can outlive it. Remove the manual insert and keep the bundle selection.',
+          ['bash hosts/dsh/scripts/install-into-profile.sh'],
+        );
+      }
+
       if (markerRows > 1) {
         add('warn', 'helper-marker-duplicate', 'AgentLAN links marker appears more than once', `${markerRows} marker lines in ${patchFile}`);
       }
@@ -267,16 +304,16 @@ async function main(argv) {
       const sharedLink = path.join(profileDir, 'node_modules', '@agentlan', 'host-shared');
       const dshLinkMissing = !existsSync(dshLink);
       const sharedLinkMissing = !existsSync(sharedLink);
-      if (idRows === 1 && dshLinkMissing) {
+      if (helperConfigured && dshLinkMissing) {
         add(
           'blocker',
           'helper-links',
           'DSH profile references @agentlan/dsh-host but its package link is missing',
-          `Missing: ${dshLink}. The profile patch loads the helper at DSH startup; restore the link or remove the row.` +
+          `Missing: ${dshLink}. The DSH profile loads the helper at startup; restore the link or remove the bundle/manual row.` +
             (sharedLinkMissing ? ` Also missing: ${sharedLink}.` : ''),
           ['Re-run: bash hosts/dsh/scripts/install-into-profile.sh (it links both packages)'],
         );
-      } else if (idRows === 1 && sharedLinkMissing) {
+      } else if (helperConfigured && sharedLinkMissing) {
         add(
           'warn',
           'helper-shared-link',
@@ -284,7 +321,7 @@ async function main(argv) {
           `Missing: ${sharedLink}. The helper imports the shared toolkit by relative path, so it can still start; a live reload will not watch the shared package.`,
           ['Re-run: bash hosts/dsh/scripts/install-into-profile.sh'],
         );
-      } else if (idRows === 1) {
+      } else if (helperConfigured) {
         add('ok', 'helper-links', 'AgentLAN helper package links present', `${dshLink}, ${sharedLink}`);
       }
     }

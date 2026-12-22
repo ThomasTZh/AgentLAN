@@ -203,11 +203,11 @@ Expected output: the shared suite reports all tests passing; the DSH helper list
 
 | | DSH helper | Pi host |
 | --- | --- | --- |
-| Start | `dsh web` (or `dsh --profile web`); the helper row is added by `install-into-profile.sh` | `node hosts/pi/src/cli.js`; or the desktop launcher (`bash hosts/pi/launcher/install.sh`) |
+| Start | `dsh web` (or `dsh --profile web`); `install-into-profile.sh` selects the helper as a DSH bundle, controlled by the DSH Plugins switch | `node hosts/pi/src/cli.js`; or the desktop launcher (`bash hosts/pi/launcher/install.sh`) |
 | Default port | 3083 | 7691 |
 | Pairing page | `http://127.0.0.1:3083/pair` (loopback only); shows PIN, `agentlan://pair?...` URI and QR fields, no QR bitmap | `http://127.0.0.1:7691/` (loopback only; also `/pairing`, `/index.html`); renders an inline SVG QR |
 | PIN | `~/.config/agentlan/dsh/pin` (mode `0600`) | `~/.config/agentlan/pi/pin` (mode `0600`) |
-| Config | Plugin row in `~/.dsh/profiles/web/cordis.patch.yml` (`port`, `bind`, `name`, `pinFile`, `dataDir`, `roots`, `pairingPage`, `printPairing`, `mdns`, `logLevel`, `httpRateLimit`, `upload`, `allowLoopback`); `AGENTLAN_DSH_*` environment overrides | Flags `--port`, `--host`, `--name`, `--pin-file`, `--session-dir`, `--root`, `--pi-bin`, `--runtime-dir`, `--idle-ms`, `--no-mdns`, `--no-banner`, `--log-level`; `AGENTLAN_PI_*` environment equivalents; sessions in `~/.pi/agent/sessions`; allowed roots default to home |
+| Config | Plugin bundle defaults (`port`, `bind`, `name`, `pinFile`, `dataDir`, `roots`, `pairingPage`, `printPairing`, `mdns`, `logLevel`, `httpRateLimit`, `upload`, `allowLoopback`); `AGENTLAN_DSH_*` environment overrides | Flags `--port`, `--host`, `--name`, `--pin-file`, `--session-dir`, `--root`, `--pi-bin`, `--runtime-dir`, `--idle-ms`, `--no-mdns`, `--no-banner`, `--log-level`; `AGENTLAN_PI_*` environment equivalents; sessions in `~/.pi/agent/sessions`; allowed roots default to home |
 | Launch diagnostic | `node hosts/dsh/scripts/dsh-launch-diag.mjs` (separates profile/helper faults from external launch failures such as port 8080; see [If DSH does not start](docs/install.md#if-dsh-does-not-start) and [DSH launch preflight and recovery](hosts/dsh/README.md#dsh-launch-preflight-and-recovery)) | `node hosts/shared/scripts/mdns-diag.mjs --probe` for discovery |
 | After updating host code | `bash hosts/dsh/scripts/install-into-profile.sh` (validates the profile and links both packages; it never restarts DSH); restart `dsh web` once only if the helper does not return (a restart ends active sessions) | `hosts/pi/scripts/stop.sh` then `hosts/pi/scripts/serve.sh` (or relaunch the launcher) |
 
