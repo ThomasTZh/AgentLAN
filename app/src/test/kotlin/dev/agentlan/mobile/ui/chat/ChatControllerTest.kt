@@ -259,13 +259,18 @@ class ChatControllerTest {
         val result = controller.autocomplete("co")
         assertNull(result.error)
         assertEquals("session.autocomplete", transport.last().command)
-        assertEquals(jsonObjectOf("""{"sessionId":"s1","query":"co"}"""), transport.lastParams())
+        // TestCapabilities.full advertises hostCommands, so the request asks for
+        // the host-command catalog alongside the v1.5.1 sources.
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","query":"co","include":["commands"]}"""),
+            transport.lastParams(),
+        )
         assertEquals(listOf("code-review", "skill:pdf"), result.candidates.map { it.name })
         assertEquals("/code-review ", result.candidates.first().insertText)
 
         // An empty query asks for the full catalog and omits the optional query key.
         controller.autocomplete("")
-        assertEquals(jsonObjectOf("""{"sessionId":"s1"}"""), transport.lastParams())
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","include":["commands"]}"""), transport.lastParams())
 
         // Host errors pass through without disturbing the draft or posting a notice.
         respondWith(
@@ -301,6 +306,39 @@ class ChatControllerTest {
         assertTrue(unavailable.error != null)
         assertTrue(unavailable.candidates.isEmpty())
         assertTrue("offline chats must not call autocomplete", transport.calls.isEmpty())
+    }
+
+    @Test
+    fun autocompleteRequestsHostCommandsOnlyWhenTheHostAdvertisesThem() = runBlocking {
+        respondWith(
+            "session.autocomplete" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","trigger":"/","candidates":[{"kind":"command","name":"plan","label":"Plan","description":"Enter or leave plan mode","insertText":"/plan "}]}""",
+                    ),
+                )
+            },
+        )
+
+        // Older hosts (hostCommands absent/false) keep the exact v1.5.1 request.
+        val legacy = controller()
+        online(legacy, TestCapabilities.full.copy(hostCommands = false))
+        val legacyResult = legacy.autocomplete("pl")
+        assertNull(legacyResult.error)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","query":"pl"}"""), transport.lastParams())
+
+        // A host advertising hostCommands gets include: ["commands"].
+        val modern = controller()
+        online(modern, TestCapabilities.full.copy(hostCommands = true))
+        val modernResult = modern.autocomplete("pl")
+        assertNull(modernResult.error)
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","query":"pl","include":["commands"]}"""),
+            transport.lastParams(),
+        )
+        assertEquals("Plan", modernResult.candidates.single().label)
+        assertEquals("Enter or leave plan mode", modernResult.candidates.single().description)
+        assertEquals("/plan ", modernResult.candidates.single().insertText)
     }
 
     @Test
@@ -910,6 +948,181 @@ class ChatControllerTest {
         assertEquals("keep me", second.state.value.composer.text)
         assertFalse(second.state.value.composer.sending)
         assertNull(second.state.value.activeRun)
+    }
+
+    @Test
+    fun slashSendRunsHostCommandsAndSuccessClearsTheComposerAndShowsTheNotice() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","matched":true,"command":{"name":"plan","kind":"success","text":"Plan mode enabled."}}""",
+                    ),
+                )
+            },
+            "session.prompt" to { promptOk("r-should-not-run") },
+        )
+        assertNull(controller.addAttachment("file", "note.txt", "text/plain", "abc".toByteArray()))
+        controller.updateComposerText("  /plan  ")
+        controller.saveDraft("  /plan  ")
+
+        assertNull(controller.send())
+        assertEquals("session.command", transport.last().command)
+        // The trimmed complete line and the ready uploads are sent.
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","line":"/plan","attachments":[{"uploadId":"up_1"}]}"""),
+            transport.lastParams(),
+        )
+        assertTrue("a matched command must not be sent as a prompt", transport.calls.none { it.command == "session.prompt" })
+        val state = controller.state.value
+        assertEquals("", state.composer.text)
+        assertTrue(state.composer.attachments.isEmpty())
+        assertFalse(state.composer.sending)
+        assertNull(state.activeRun)
+        assertEquals(0, state.promptSubmitCount)
+        assertEquals("Plan mode enabled.", state.notice)
+        assertNull(cache.loadDraft("c1", "s1"))
+        controller.dismissNotice()
+        assertNull(controller.state.value.notice)
+
+        // A successful command with no text leaves no notice.
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","matched":true,"command":{"name":"plan","kind":"success"}}"""))
+            },
+        )
+        controller.updateComposerText("/plan")
+        assertNull(controller.send())
+        assertNull(controller.state.value.notice)
+        assertEquals("", controller.state.value.composer.text)
+    }
+
+    @Test
+    fun slashCommandErrorKeepsTheDraftAndAttachmentsAndSurfacesTheText() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","matched":true,"command":{"name":"compact","kind":"error","text":"Nothing to compact."}}""",
+                    ),
+                )
+            },
+            "session.prompt" to { promptOk("r-should-not-run") },
+        )
+        assertNull(controller.addAttachment("file", "note.txt", "text/plain", "abc".toByteArray()))
+        controller.updateComposerText("  /compact  ")
+
+        assertEquals("Nothing to compact.", controller.send())
+        val state = controller.state.value
+        assertEquals("  /compact  ", state.composer.text)
+        assertEquals(1, state.composer.attachments.size)
+        assertFalse(state.composer.sending)
+        assertNull(state.activeRun)
+        assertEquals(0, state.promptSubmitCount)
+        assertNull(state.notice)
+        assertTrue("a command error must not fall back to a prompt", transport.calls.none { it.command == "session.prompt" })
+
+        // An error result without text falls back to "/<name> failed".
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","matched":true,"command":{"name":"plan","kind":"error"}}"""))
+            },
+        )
+        assertEquals("/plan failed", controller.send())
+        assertEquals("  /compact  ", controller.state.value.composer.text)
+
+        // A matched reply without a command object is a protocol error.
+        respondWith("session.command" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","matched":true}""")) })
+        assertEquals("The host sent an unexpected reply to session.command.", controller.send())
+        assertEquals("  /compact  ", controller.state.value.composer.text)
+        assertFalse(controller.state.value.composer.sending)
+        assertTrue(transport.calls.none { it.command == "session.prompt" })
+    }
+
+    @Test
+    fun slashSendFallsBackToPromptWhenUnmatchedOrWithoutHostCommands() = runBlocking {
+        // matched: false falls through with the original text and attachments.
+        val unmatched = controller()
+        online(unmatched)
+        respondWith(
+            "session.command" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","matched":false}""")) },
+            "session.prompt" to { promptOk("r7") },
+        )
+        assertNull(unmatched.addAttachment("file", "note.txt", "text/plain", "abc".toByteArray()))
+        unmatched.updateComposerText("  /my-skill  ")
+        assertNull(unmatched.send())
+        assertEquals(
+            listOf("session.command", "session.prompt"),
+            transport.calls.filter { it.command == "session.command" || it.command == "session.prompt" }.map { it.command },
+        )
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"  /my-skill  ","attachments":[{"uploadId":"up_1"}]}"""),
+            transport.lastParams(),
+        )
+        assertEquals("r7", unmatched.state.value.activeRun!!.runId)
+        assertEquals(1, unmatched.state.value.promptSubmitCount)
+
+        // Older hosts (hostCommands false) never receive session.command.
+        transport.reset()
+        val legacy = controller()
+        online(legacy, TestCapabilities.full.copy(hostCommands = false))
+        respondWith("session.prompt" to { promptOk("r8") })
+        legacy.updateComposerText("/plan")
+        assertNull(legacy.send())
+        assertTrue("older hosts must not receive session.command", transport.calls.none { it.command == "session.command" })
+        assertEquals("session.prompt", transport.last().command)
+
+        // A non-slash line never calls session.command even with the capability.
+        transport.reset()
+        val plain = controller()
+        online(plain)
+        respondWith("session.prompt" to { promptOk("r9") })
+        plain.updateComposerText("hello")
+        assertNull(plain.send())
+        assertTrue(transport.calls.none { it.command == "session.command" })
+
+        // Editing a slash-leading message stays on session.prompt with editOf.
+        transport.reset()
+        val editing = controller()
+        online(editing)
+        respondWith("session.prompt" to { promptOk("r10") })
+        assertNull(editing.startEdit(userItem(text="/plan")))
+        assertNull(editing.send())
+        assertTrue(transport.calls.none { it.command == "session.command" })
+        assertEquals("session.prompt", transport.last().command)
+        assertEquals(jsonObjectOf("""{"sessionId":"s1","text":"/plan","editOf":"u1"}"""), transport.lastParams())
+    }
+
+    @Test
+    fun slashCommandProtocolErrorsKeepTheDraftWithoutFallingBackToPrompt() = runBlocking {
+        for ((code, message) in listOf(
+            "busy" to "The chat is already working.",
+            "not-supported" to "Not supported yet: host commands.",
+            "bad-request" to "The DSH host could not run that command.",
+            "not-found" to "Chat not found.",
+            "timeout" to "The host did not answer in 120s.",
+        )) {
+            transport.reset()
+            val controller = controller()
+            online(controller)
+            respondWith(
+                "session.command" to { HostResult.Err(code, message) },
+                "session.prompt" to { promptOk("r-should-not-run") },
+            )
+            controller.updateComposerText("/plan")
+            assertEquals(code, message, controller.send())
+            val state = controller.state.value
+            assertEquals(code, "/plan", state.composer.text)
+            assertFalse(code, state.composer.sending)
+            assertNull(code, state.activeRun)
+            assertEquals(code, 0, state.promptSubmitCount)
+            assertTrue(code, transport.calls.none { it.command == "session.prompt" })
+            assertEquals(code, 1, transport.calls.count { it.command == "session.command" })
+        }
     }
 
     @Test

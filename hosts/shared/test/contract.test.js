@@ -252,7 +252,7 @@ test('protocol document and shared schema cover the additive read-only sandbox p
   }
   assert.ok(protocolDoc.includes('### 8.8 SandboxPolicy'), 'protocol doc has the SandboxPolicy section');
   assert.ok(protocolDoc.includes('Always `false` in v1.3'), 'protocol doc states the policy is read-only');
-  assert.ok(protocolDoc.includes('twenty-two capability keys'), 'protocol doc records the additive capability count');
+  assert.ok(protocolDoc.includes('twenty-four capability keys'), 'protocol doc records the additive capability count');
   assert.ok(/never in `\/info`|Never in `\/info`/.test(protocolDoc), 'protocol doc keeps sandbox paths out of /info');
 });
 
@@ -353,6 +353,28 @@ test('protocol document and shared schema cover composer autocomplete', async ()
   assert.ok(protocolDoc.includes('`@` file/session references'), 'protocol doc records the reference limitation');
   assert.ok(protocolDoc.includes('`autocomplete: true`'), 'protocol doc gates the command on the capability');
   assert.ok(protocolDoc.includes('Unknown command: session.autocomplete'), 'protocol doc explains old-host compatibility');
+});
+
+test('protocol document and shared schema cover host commands and plan markdown data', async () => {
+  const { protocolDoc, readme } = await loadDocs();
+  for (const token of ['hostCommands', 'session.command', 'include', 'label', 'detailFormat']) {
+    includesToken(protocolDoc, token);
+    assert.ok(readme.includes(token), `shared README must document ${token}`);
+  }
+  assert.ok(protocolDoc.includes('### 9.18 `session.command`'), 'protocol doc has the session.command section');
+  assert.ok(protocolDoc.includes('sessionCommand('), 'protocol doc shows the sessionCommand adapter method');
+  assert.ok(protocolDoc.includes('`session.command` | `hostCommands`'), 'capability table maps session.command to hostCommands');
+  assert.ok(protocolDoc.includes('Session log ZIP download is not available in AgentLAN'), 'protocol doc records the DSH export refusal');
+  assert.ok(protocolDoc.includes('Attachments cannot accompany /compact.'), 'protocol doc records the Pi compact attachment refusal');
+  assert.ok(protocolDoc.includes('`^#\\s+(\\S[^\\r\\n]*)`'), 'protocol doc records the whole-plan heading rule');
+  assert.ok(protocolDoc.includes('`tool.input`'), 'protocol doc records the complete tool.input rule');
+  assert.ok(protocolDoc.includes('`exit_plan_mode`'), 'protocol doc names the DSH plan-mode tool');
+  assert.ok(protocolDoc.includes('`matched: false`'), 'protocol doc explains the session.command fall-through');
+  assert.ok(protocolDoc.includes('`Goal`'), 'protocol doc records DSH host command labels');
+  assert.ok(protocolDoc.includes('`compact`'), 'protocol doc records the Pi compact built-in');
+  assert.ok(protocolDoc.includes('v1.5.2'), 'protocol doc marks the additive v1.5.2 fields');
+  assert.ok(protocolDoc.includes('twenty-four capability keys'), 'protocol doc records the capability count');
+  assert.ok(protocolDoc.includes('eighteen commands'), 'protocol doc records the command count');
 });
 
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {

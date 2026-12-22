@@ -63,6 +63,7 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
     interactions: true,
     sandbox: true,
     autocomplete: true,
+    hostCommands: true,
   });
 
   fixture.archivedSessions.push('dsh_s1');
@@ -669,6 +670,194 @@ test('listSkills maps DSH sessionSkillCatalog rows for the autocomplete source',
   assert.equal(noCatalog.available.autocomplete, false);
   await assert.rejects(
     () => noCatalog.listSkills('dsh_s1'),
+    (error) => error instanceof HostError && error.code === 'not-supported',
+  );
+});
+
+test('listCommands reads the effective catalog live and through a cold preset scope lease', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.equal(services.available.hostCommands, true);
+
+  // A live Agent sees its preset's commands merged with the global catalog.
+  const live = await services.listCommands('dsh_s1');
+  assert.deepEqual(live.map((row) => row.name), ['compact', 'export', 'feedback', 'goal', 'permission', 'plan']);
+  assert.equal(live.find((row) => row.name === 'plan').definitionId, '@deepseek-ai/dsh-plan-mode');
+  assert.equal(fixture.calls.listCommands.at(-1), 'preset:general');
+  assert.equal(fixture.calls.acquireScopes.length, 0);
+
+  // A cold session is read from projections + a preset scope lease, never activating.
+  fixture.detachAgent('dsh_s2');
+  const cold = await services.listCommands('dsh_s2');
+  assert.deepEqual(cold.map((row) => row.name), ['compact', 'export', 'feedback', 'goal', 'permission', 'plan']);
+  assert.deepEqual(fixture.calls.observeSessions.at(-1), 'dsh_s2');
+  assert.deepEqual(fixture.calls.observationDisposals.at(-1), 'dsh_s2');
+  assert.deepEqual(fixture.calls.acquireScopes.at(-1), 'general');
+  assert.deepEqual(fixture.calls.disposeScopes.at(-1), 'general');
+  assert.equal(fixture.ctx.get('agents').get('dsh_s2'), undefined, 'cold listing must not activate the agent');
+
+  // A session in another preset only sees the commands mounted in that preset.
+  fixture.detachAgent('dsh_s2');
+  fixture.setAgentPreset('dsh_s2', 'minimal');
+  const minimal = await services.listCommands('dsh_s2');
+  assert.deepEqual(minimal.map((row) => row.name), ['export', 'feedback', 'goal', 'permission']);
+  assert.deepEqual(fixture.calls.acquireScopes.at(-1), 'minimal');
+
+  // No preset registry: fall back to the global catalog.
+  const globalOnly = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'agentPresets' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-global') },
+  );
+  const globalRows = await globalOnly.listCommands('dsh_s2');
+  assert.deepEqual(globalRows.map((row) => row.name), ['export', 'feedback', 'goal', 'permission']);
+  assert.equal(fixture.calls.listCommands.at(-1), null, 'global catalog read without a scope');
+
+  // Unknown session and missing registry map to protocol errors.
+  await assert.rejects(
+    () => services.listCommands('dsh_missing'),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+  const noCommands = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'commands' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-nocmd') },
+  );
+  assert.equal(noCommands.available.hostCommands, false);
+  await assert.rejects(
+    () => noCommands.listCommands('dsh_s1'),
+    (error) => error instanceof HostError && error.code === 'not-supported',
+  );
+});
+
+test('listCommands uses the explicit global catalog when the cold observation has no preset', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  fixture.detachAgent('dsh_s2');
+  const baseQuery = fixture.ctx.get('sessionQuery');
+  const withQuery = (observeSession) =>
+    createCordisServices(
+      {
+        ...fixture.ctx,
+        get: (name) => (name === 'sessionQuery' ? { ...baseQuery, observeSession } : fixture.ctx.get(name)),
+      },
+      { uploadsDir: path.join(fixture.home, 'uploads-observe') },
+    );
+  const globalNames = ['export', 'feedback', 'goal', 'permission'];
+
+  // A generic observation failure falls back to the global catalog and never
+  // passes undefined to acquireScope (which would open DSH's default preset).
+  const failing = withQuery(async () => {
+    throw new Error('index unavailable');
+  });
+  const failed = await failing.listCommands('dsh_s2');
+  assert.deepEqual(failed.map((row) => row.name), globalNames);
+  assert.equal(fixture.calls.acquireScopes.length, 0, 'a failed observation must not open the default preset scope');
+  assert.equal(fixture.calls.listCommands.at(-1), null, 'the global catalog is read without a preset scope');
+  assert.equal(
+    failed.some((row) => row.name === 'plan' || row.name === 'compact'),
+    false,
+    'default-preset-only commands must not leak into the catalog',
+  );
+
+  // An observation with no agentPreset projection is equally global-only.
+  const projectionless = withQuery(async (sessionId) => ({
+    header: { id: sessionId },
+    projections: { values: {} },
+    [Symbol.dispose]: () => {},
+  }));
+  const missing = await projectionless.listCommands('dsh_s2');
+  assert.deepEqual(missing.map((row) => row.name), globalNames);
+  assert.equal(fixture.calls.acquireScopes.length, 0);
+  assert.equal(fixture.calls.listCommands.at(-1), null);
+
+  // An observation without a projections block at all is global-only too.
+  const noProjection = withQuery(async (sessionId) => ({
+    header: { id: sessionId },
+    [Symbol.dispose]: () => {},
+  }));
+  assert.deepEqual((await noProjection.listCommands('dsh_s2')).map((row) => row.name), globalNames);
+  assert.equal(fixture.calls.acquireScopes.length, 0);
+  assert.equal(fixture.calls.listCommands.at(-1), null);
+
+  // Without the sessionQuery service there is no preset either: explicit global read.
+  const noQuery = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'sessionQuery' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-noquery') },
+  );
+  assert.deepEqual((await noQuery.listCommands('dsh_s2')).map((row) => row.name), globalNames);
+  assert.equal(fixture.calls.acquireScopes.length, 0);
+  assert.equal(fixture.calls.listCommands.at(-1), null);
+
+  // The real unknown-session error still maps to not-found, not the global fallback.
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads-real') });
+  await assert.rejects(
+    () => services.listCommands('dsh_missing'),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+});
+
+test('executeCommand resolves the live or cold agent and maps DSH command results', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+
+  // Live agent: DSH's execute returns { commandId, result }.
+  fixture.commandCatalog.results.set('plan', { kind: 'success', text: 'Plan mode enabled.' });
+  const live = await services.executeCommand({ sessionId: 'dsh_s1', line: '/plan' });
+  assert.deepEqual(live, { kind: 'success', text: 'Plan mode enabled.' });
+  assert.deepEqual(fixture.calls.executeCommands.at(-1), {
+    sessionId: 'dsh_s1',
+    line: '/plan',
+    attachments: [],
+    hasSignal: true,
+  });
+
+  // Cold session: resolveAgent activates the agent (like a prompt) and executes.
+  fixture.detachAgent('dsh_s1');
+  const cold = await services.executeCommand({ sessionId: 'dsh_s1', line: '/goal', attachments: [] });
+  assert.deepEqual(cold, { kind: 'success' });
+  assert.ok(fixture.ctx.get('agents').get('dsh_s1'), 'cold execution resolves the agent');
+
+  // Handler errors pass through as earlier results; unknown lines are undefined.
+  fixture.commandCatalog.results.set('goal', { kind: 'error', text: 'Goal is empty.' });
+  const failed = await services.executeCommand({ sessionId: 'dsh_s1', line: '/goal' });
+  assert.deepEqual(failed, { kind: 'error', text: 'Goal is empty.' });
+  assert.equal(await services.executeCommand({ sessionId: 'dsh_s1', line: '/unknown' }), undefined);
+  assert.equal(await services.executeCommand({ sessionId: 'dsh_s1', line: 'hello' }), undefined);
+  fixture.commandCatalog.results.set('plan', () => undefined);
+  assert.equal(await services.executeCommand({ sessionId: 'dsh_s1', line: '/plan' }), undefined);
+
+  // Thrown handler errors become bad-request; DSH RemoteErrors map by code.
+  fixture.commandCatalog.results.set('plan', () => {
+    throw new Error('handler exploded');
+  });
+  await assert.rejects(
+    () => services.executeCommand({ sessionId: 'dsh_s1', line: '/plan' }),
+    (error) => error instanceof HostError && error.code === 'bad-request' && error.message === 'handler exploded',
+  );
+  fixture.commandCatalog.results.set('plan', () => {
+    const error = new Error('session is busy');
+    error.name = 'RemoteError';
+    error.code = 'session/agent-busy';
+    throw error;
+  });
+  await assert.rejects(
+    () => services.executeCommand({ sessionId: 'dsh_s1', line: '/plan' }),
+    (error) => error instanceof HostError && error.code === 'busy',
+  );
+
+  // Unknown session maps to not-found.
+  await assert.rejects(
+    () => services.executeCommand({ sessionId: 'dsh_missing', line: '/plan' }),
+    (error) => error instanceof HostError && error.code === 'not-found',
+  );
+
+  const noCommands = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'commands' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-nocmd') },
+  );
+  await assert.rejects(
+    () => noCommands.executeCommand({ sessionId: 'dsh_s1', line: '/plan' }),
     (error) => error instanceof HostError && error.code === 'not-supported',
   );
 });

@@ -31,6 +31,7 @@ export const DEFAULT_TEST_CAPABILITIES = Object.freeze({
   liveFollow: true,
   fileDownload: true,
   autocomplete: true,
+  hostCommands: true,
 });
 
 /**
@@ -164,6 +165,22 @@ export function createFakeAdapter(overrides = {}) {
           ? []
           : candidates.filter((candidate) => candidate.name.includes(query));
       return { sessionId: session.id, trigger: '/', candidates: matched };
+    },
+    sessionCommand(params) {
+      record('sessionCommand', params);
+      const session = sessions.get(params.sessionId);
+      if (!session) throw new HostError('not-found', 'Chat not found.');
+      const trimmed = params.line.trim();
+      if (trimmed === '/compact') {
+        return { sessionId: session.id, matched: true, command: { name: 'compact', kind: 'success', text: 'Compacted.' } };
+      }
+      if (trimmed === '/plan') {
+        return { sessionId: session.id, matched: true, command: { name: 'plan', kind: 'success' } };
+      }
+      if (trimmed === '/explode') {
+        return { sessionId: session.id, matched: true, command: { name: 'explode', kind: 'error', text: 'Boom.' } };
+      }
+      return { sessionId: session.id, matched: false };
     },
     workspaceList() {
       record('workspaceList', {});

@@ -28,16 +28,20 @@ class ProtocolTest {
             setOf("unauthorized", "not-supported", "not-found", "busy", "bad-request", "interaction-closed", "workspace-invalid", "upload-failed"),
             Protocol.ERROR_CODES,
         )
-        assertEquals(17, Protocol.COMMANDS.size)
-        assertEquals(17, Protocol.COMMANDS.toSet().size)
-        assertEquals(23, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(23, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(18, Protocol.COMMANDS.size)
+        assertEquals(18, Protocol.COMMANDS.toSet().size)
+        assertEquals(24, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(24, Protocol.CAPABILITY_KEYS.toSet().size)
         assertTrue(Protocol.COMMANDS.contains("session.autocomplete"))
+        assertTrue(Protocol.COMMANDS.contains("session.command"))
+        assertEquals("session.command", Protocol.COMMANDS.last())
         assertTrue(Protocol.CAPABILITY_KEYS.contains("sandboxPolicy"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("agentUpdates"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("fileDownload"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("questionCustomAnswers"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("autocomplete"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("hostCommands"))
+        assertEquals("hostCommands", Protocol.CAPABILITY_KEYS.last())
         assertEquals("/agentlan/v1/download", Protocol.DOWNLOAD_PATH)
     }
 
@@ -74,6 +78,7 @@ class ProtocolTest {
         assertFalse(caps.fileDownload)
         assertFalse(caps.questionCustomAnswers)
         assertFalse(caps.autocomplete)
+        assertFalse(caps.hostCommands)
     }
 
     @Test
@@ -103,6 +108,7 @@ class ProtocolTest {
         assertTrue(caps.fileDownload)
         assertTrue(caps.questionCustomAnswers)
         assertTrue(caps.autocomplete)
+        assertTrue(caps.hostCommands)
     }
 
     @Test
@@ -663,6 +669,56 @@ class ProtocolTest {
         assertFalse(interaction.questions!![1].required)
         assertEquals("start", interaction.questions!![1].defaultValue)
         assertTrue(interaction.questions!![1].allowEmpty!!)
+    }
+
+    @Test
+    fun parsesPlanReviewDetailFormatAndAutocompleteLabels() {
+        // The additive v1.5.2 detailFormat and candidate label fields decode and
+        // default to null so older hosts keep plain detail and name-only rows.
+        val planReview = ProtocolJson.decodeFromString(
+            Interaction.serializer(),
+            """
+            {"id":"i-plan","kind":"questions","title":"Plan review",
+             "prompt":"Approve this plan and leave plan mode?",
+             "detail":"# Ship it\n\n1. Build","detailFormat":"markdown",
+             "questions":[{"id":"plan-review","prompt":"Approve?","kind":"choice",
+               "options":[{"id":"Approve","label":"Approve"},{"id":"Keep planning","label":"Keep planning"}]}]}
+            """.trimIndent(),
+        )
+        assertEquals("markdown", planReview.detailFormat)
+        assertEquals("# Ship it\n\n1. Build", planReview.detail)
+        val plain = ProtocolJson.decodeFromString(
+            Interaction.serializer(),
+            """{"id":"i-plain","kind":"text","prompt":"Question","detail":"Some detail"}""",
+        )
+        assertNull(plain.detailFormat)
+
+        val result = ProtocolJson.decodeFromString(
+            AutocompleteResult.serializer(),
+            """{"sessionId":"s1","trigger":"/","candidates":[
+                 {"kind":"command","name":"plan","label":"Plan","description":"Enter or leave plan mode","insertText":"/plan "},
+                 {"kind":"skill","name":"code-review","insertText":"/code-review "}
+               ]}""",
+        )
+        assertEquals("Plan", result.candidates[0].label)
+        assertEquals("plan", result.candidates[0].name)
+        assertEquals("/plan ", result.candidates[0].insertText)
+        assertNull(result.candidates[1].label)
+
+        val reply = ProtocolJson.decodeFromString(
+            CommandReply.serializer(),
+            """{"sessionId":"s1","matched":true,"command":{"name":"compact","kind":"success","text":"Compacted the session context."}}""",
+        )
+        assertTrue(reply.matched)
+        assertEquals("compact", reply.command!!.name)
+        assertEquals("success", reply.command!!.kind)
+        assertEquals("Compacted the session context.", reply.command!!.text)
+        val unmatched = ProtocolJson.decodeFromString(
+            CommandReply.serializer(),
+            """{"sessionId":"s1","matched":false}""",
+        )
+        assertFalse(unmatched.matched)
+        assertNull(unmatched.command)
     }
 
     @Test

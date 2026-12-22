@@ -27,7 +27,7 @@ import {
   validateInteractionAnswer,
 } from '../../shared/src/index.js';
 import { computeDshCapabilities, resolveDshConfig } from './config.js';
-import { dshAutocompleteResult } from './autocomplete.js';
+import { DSH_EXPORT_DEFINITION_ID, dshAutocompleteResult } from './autocomplete.js';
 import {
   approvalAnswerFromOutcome,
   approvalOutcomeFromAnswer,
@@ -371,6 +371,7 @@ export class DshAdapter {
       sessionSetModel: (params, ctx) => this.sessionSetModel(params, ctx),
       sessionSetThinking: (params, ctx) => this.sessionSetThinking(params, ctx),
       sessionAutocomplete: (params, ctx) => this.sessionAutocomplete(params, ctx),
+      sessionCommand: (params, ctx) => this.sessionCommand(params, ctx),
       workspaceList: (params, ctx) => this.workspaceList(params, ctx),
       workspaceBrowse: (params, ctx) => this.workspaceBrowse(params, ctx),
       interactionsAnswer: (params, ctx) => this.interactionsAnswer(params, ctx),
@@ -395,6 +396,9 @@ export class DshAdapter {
     const available = { ...(this.services.available ?? {}) };
     if (typeof this.services.subscribeInteractions !== 'function') available.interactions = false;
     if (typeof this.services.listSkills !== 'function') available.autocomplete = false;
+    if (typeof this.services.listCommands !== 'function' || typeof this.services.executeCommand !== 'function') {
+      available.hostCommands = false;
+    }
     this.available = available;
     this.capabilities = computeDshCapabilities({
       available,
@@ -1722,17 +1726,35 @@ export class DshAdapter {
   }
 
   /**
-   * Composer autocomplete for the `/` trigger: DSH's user-invocable skills.
+   * Composer autocomplete for the `/` trigger.
    *
-   * DSH host commands are not candidates: they run through DSH's own
-   * command-execution RPC, while AgentLAN sends prompt text, so listing them
-   * would insert text DSH would treat as a plain message. A catalog that
-   * cannot be read yields the same empty group DSH web shows for a failed
-   * skill fetch; an unknown session is still `not-found`.
+   * Without `include: ["commands"]` this is the v1.5.1 skill-only catalog.
+   * With it, and when the host advertises `hostCommands`, DSH's host command
+   * catalog comes first in DSH web's usage order, then the skills. A catalog
+   * that cannot be read yields the same empty group DSH web shows for a failed
+   * fetch; an unknown session is still `not-found`.
    */
   async sessionAutocomplete(params) {
     if (this.capabilities?.autocomplete !== true || typeof this.services.listSkills !== 'function') {
       throw notSupportedError('autocomplete');
+    }
+    const includeCommands =
+      this.capabilities?.hostCommands === true &&
+      typeof this.services.listCommands === 'function' &&
+      Array.isArray(params.include) &&
+      params.include.includes('commands');
+    let commands = [];
+    if (includeCommands) {
+      try {
+        commands = await this.services.listCommands(params.sessionId);
+      } catch (error) {
+        if (error instanceof HostError && (error.code === 'not-found' || error.code === 'not-supported')) throw error;
+        this.logger.warn('DSH command catalog unavailable for autocomplete', {
+          sessionId: params.sessionId,
+          message: error?.message ?? String(error),
+        });
+        commands = [];
+      }
     }
     let skills;
     try {
@@ -1745,7 +1767,111 @@ export class DshAdapter {
       });
       skills = [];
     }
-    return dshAutocompleteResult(params.sessionId, skills, params.query);
+    return dshAutocompleteResult(params.sessionId, skills, params.query, commands);
+  }
+
+  /**
+   * `session.command`: run one complete slash-command line through DSH's own
+   * command registry.
+   *
+   * The line is trimmed and parsed first; a line that is not a slash command,
+   * or names no command in the session's effective catalog, returns
+   * `matched: false` without activating a cold session or touching uploads so
+   * the client can send the same text through `session.prompt`. DSH's built-in
+   * session log export is matched but refused with a command error instead of
+   * running its web-download handler. A matched command executes against the
+   * live (or resolved) agent; uploads are consumed only on command success.
+   */
+  async sessionCommand(params) {
+    if (
+      this.capabilities?.hostCommands !== true ||
+      typeof this.services.listCommands !== 'function' ||
+      typeof this.services.executeCommand !== 'function'
+    ) {
+      throw notSupportedError('hostCommands');
+    }
+    const sessionId = params.sessionId;
+    const trimmed = params.line.trim();
+    const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(trimmed);
+    if (!match) return { sessionId, matched: false };
+    const name = match[1];
+
+    let commands;
+    try {
+      commands = await this.services.listCommands(sessionId);
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      this.logger.warn('DSH command catalog unavailable for session.command', {
+        sessionId,
+        message: error?.message ?? String(error),
+      });
+      return { sessionId, matched: false };
+    }
+    const descriptor = (Array.isArray(commands) ? commands : []).find((entry) => entry?.name === name);
+    if (!descriptor) return { sessionId, matched: false };
+
+    if (descriptor.definitionId === DSH_EXPORT_DEFINITION_ID) {
+      return {
+        sessionId,
+        matched: true,
+        command: {
+          name,
+          kind: 'error',
+          text: 'Session log ZIP download is not available in AgentLAN; use DSH web to export this session.',
+        },
+      };
+    }
+
+    const uploadMap = this.uploads.get(sessionId) ?? new Map();
+    const uploadIds = [];
+    const refs = [];
+    for (const attachment of params.attachments ?? []) {
+      const record = uploadMap.get(attachment.uploadId);
+      if (!record) throw new HostError('bad-request', `Unknown attachment: ${attachment.uploadId}`);
+      if (uploadIds.includes(attachment.uploadId)) continue;
+      uploadIds.push(attachment.uploadId);
+      refs.push(record.ref);
+    }
+    let attachments = [];
+    if (refs.length > 0) {
+      try {
+        attachments = await this.services.buildPromptContent({ sessionId, text: '', refs });
+      } catch (error) {
+        if (error instanceof HostError) throw error;
+        throw new HostError(
+          'bad-request',
+          typeof error?.message === 'string' && error.message.length > 0
+            ? error.message
+            : 'An attachment is no longer available; attach it again.',
+        );
+      }
+      if (!Array.isArray(attachments)) attachments = [];
+    }
+
+    let result;
+    try {
+      result = await this.services.executeCommand({ sessionId, line: trimmed, attachments });
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      throw new HostError(
+        'bad-request',
+        typeof error?.message === 'string' && error.message.length > 0
+          ? error.message
+          : 'The DSH host could not run that command.',
+      );
+    }
+    if (result === undefined || result === null) return { sessionId, matched: false };
+    const kind = result.kind === 'success' || result.kind === 'error' ? result.kind : undefined;
+    if (kind === undefined) throw new Error('DSH command execution returned an invalid result');
+    if (kind === 'success' && uploadIds.length > 0) {
+      for (const uploadId of uploadIds) uploadMap.delete(uploadId);
+      if (uploadMap.size === 0) this.uploads.delete(sessionId);
+    }
+    return {
+      sessionId,
+      matched: true,
+      command: { name, kind, ...(typeof result.text === 'string' ? { text: result.text } : {}) },
+    };
   }
 
   async workspaceList() {

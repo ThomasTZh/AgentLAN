@@ -83,6 +83,8 @@ test('single questions map to choice, editor or text with matching answers', () 
   assert.equal(choice.interaction.title, 'Target');
   assert.equal(choice.interaction.prompt, 'Where should this deploy?');
   assert.equal(choice.interaction.detail, 'Deploying build 42');
+  // Only the plan review marks its detail as Markdown.
+  assert.equal(choice.interaction.detailFormat, undefined);
   assert.equal(choice.interaction.allowCustom, true);
   assert.equal(choice.interaction.allowEmpty, true);
   assert.deepEqual(choice.interaction.options, [
@@ -222,6 +224,8 @@ test('plan review is a generic question batch with the plan as detail', () => {
   assert.equal(interaction.title, 'Plan review');
   assert.equal(interaction.prompt, 'Approve this plan and leave plan mode?');
   assert.equal(interaction.detail, plan);
+  // v1.5.2: the plan review marks its detail as Markdown for clients that know it.
+  assert.equal(interaction.detailFormat, 'markdown');
   assert.deepEqual(interaction.questions, [
     {
       id: 'plan-review',

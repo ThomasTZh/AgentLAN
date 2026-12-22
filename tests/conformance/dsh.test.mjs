@@ -79,6 +79,7 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.fileDownload, true);
   assert.equal(info.body.capabilities.questionCustomAnswers, true);
   assert.equal(info.body.capabilities.autocomplete, true);
+  assert.equal(info.body.capabilities.hostCommands, true);
   assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
@@ -1635,4 +1636,169 @@ test('DSH: session.autocomplete lists user-invocable skills and is capability-ga
     /Not supported yet: skill and tool autocomplete\./,
   );
   assertErrorReply(await gatedClient.client.sendCommand('session.autocomplete', {}), 'not-supported');
+});
+
+test('DSH: autocomplete include lists host commands in web order and session.command runs them', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  env.fixture.setSkills([
+    { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
+  ]);
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.hostCommands, true);
+
+  // Omitted include stays the v1.5.1 skill-only catalog.
+  const skillsOnly = await client.request('session.autocomplete', { sessionId: 's1' });
+  assert.deepEqual(skillsOnly.candidates.map((item) => item.name), ['code-review']);
+  assert.equal(env.fixture.calls.listCommands, 0);
+
+  const withCommands = await client.request('session.autocomplete', { sessionId: 's1', include: ['commands'] });
+  assert.deepEqual(withCommands.candidates, [
+    {
+      kind: 'command',
+      name: 'goal',
+      label: 'Goal',
+      description: 'Set or view the goal for a long-running task',
+      insertText: '/goal ',
+    },
+    { kind: 'command', name: 'plan', label: 'Plan', description: 'Enter or leave plan mode', insertText: '/plan ' },
+    {
+      kind: 'command',
+      name: 'feedback',
+      label: 'Feedback',
+      description: 'Record feedback about this session',
+      insertText: '/feedback ',
+    },
+    {
+      kind: 'command',
+      name: 'compact',
+      label: 'Compact',
+      description: 'Compact older conversation history',
+      insertText: '/compact ',
+    },
+    {
+      kind: 'command',
+      name: 'permission',
+      label: 'Permission',
+      description: 'Switch the permission preset (sandbox mode + approval policy)',
+      insertText: '/permission ',
+    },
+    {
+      kind: 'skill',
+      name: 'code-review',
+      description: 'Review the changes since a fixed point.',
+      insertText: '/code-review ',
+    },
+  ]);
+
+  const filtered = await client.request('session.autocomplete', {
+    sessionId: 's1',
+    query: 'pl',
+    include: ['commands'],
+  });
+  assert.deepEqual(filtered.candidates.map((item) => item.name), ['plan']);
+  // Unknown include values are ignored; the request still lists the v1.5.1 catalog.
+  const unknown = await client.request('session.autocomplete', { sessionId: 's1', include: ['future'] });
+  assert.deepEqual(unknown.candidates.map((item) => item.name), ['code-review']);
+  assertErrorReply(
+    await client.sendCommand('session.autocomplete', { sessionId: 'missing', include: ['commands'] }),
+    'not-found',
+  );
+  assertErrorReply(
+    await client.sendCommand('session.autocomplete', { sessionId: 's1', include: 'commands' }),
+    'bad-request',
+  );
+
+  const planned = await client.request('session.command', { sessionId: 's1', line: '  /plan  ' });
+  assert.deepEqual(planned, {
+    sessionId: 's1',
+    matched: true,
+    command: { name: 'plan', kind: 'success', text: 'Plan mode updated.' },
+  });
+  const compacted = await client.request('session.command', { sessionId: 's1', line: '/compact' });
+  assert.deepEqual(compacted.command, { name: 'compact', kind: 'success', text: 'Compacted the conversation.' });
+  const skillLine = await client.request('session.command', { sessionId: 's1', line: '/code-review' });
+  assert.deepEqual(skillLine, { sessionId: 's1', matched: false });
+  const exported = await client.request('session.command', { sessionId: 's1', line: '/export' });
+  assert.deepEqual(exported, {
+    sessionId: 's1',
+    matched: true,
+    command: {
+      name: 'export',
+      kind: 'error',
+      text: 'Session log ZIP download is not available in AgentLAN; use DSH web to export this session.',
+    },
+  });
+  assertErrorReply(await client.sendCommand('session.command', { sessionId: 'missing', line: '/plan' }), 'not-found');
+  assertErrorReply(await client.sendCommand('session.command', { sessionId: 's1', line: '' }), 'bad-request');
+
+  // A scripted command error is a matched result, not a protocol error.
+  env.fixture.setCommands([
+    { name: 'compact', description: 'Compact older conversation history', definitionId: '@deepseek-ai/dsh-command-compact', result: { kind: 'error', text: 'Nothing to compact.' } },
+  ]);
+  const failed = await client.request('session.command', { sessionId: 's1', line: '/compact' });
+  assert.deepEqual(failed, {
+    sessionId: 's1',
+    matched: true,
+    command: { name: 'compact', kind: 'error', text: 'Nothing to compact.' },
+  });
+});
+
+test('DSH: plan review carries detailFormat markdown and hostCommands is capability-gated', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  await openSession(client, 's1');
+
+  const plan = '# Ship the plan\n\n1. Build\n2. Test';
+  const reviewPromise = env.fixture.requestQuestion({
+    sessionId: 's1',
+    callId: 'call_plan',
+    questions: [
+      {
+        id: 'plan-review',
+        header: 'Plan review',
+        question: 'Approve this plan and leave plan mode?',
+        detail: plan,
+        options: [
+          { label: 'Approve', description: 'Leave plan mode; the plan is carried out from the next step.' },
+          { label: 'Keep planning', description: 'Stay in plan mode; feedback goes back to the model.' },
+        ],
+        intent: { kind: 'plan-review', approve: 'Approve', callId: 'call_plan' },
+      },
+    ],
+  });
+  const requested = await waitForEvent(client, (message) => message.type === 'interaction' && message.action === 'requested');
+  const review = requested.interaction;
+  assert.equal(review.kind, 'questions');
+  assert.equal(review.title, 'Plan review');
+  assert.equal(review.detail, plan);
+  assert.equal(review.detailFormat, 'markdown');
+  const answered = await client.request('interactions.answer', {
+    sessionId: 's1',
+    interactionId: review.id,
+    answer: { answers: [{ questionId: 'plan-review', optionId: 'Approve' }] },
+  });
+  assert.equal(answered.interactionId, review.id);
+  const outcome = await reviewPromise;
+  assert.deepEqual(outcome, { answers: [{ id: 'plan-review', selected: ['Approve'] }] });
+
+  // Explicit disable: no host command capability, include yields skills only.
+  const gated = await startDsh({ config: { capabilities: { hostCommands: false } } });
+  t.after(() => gated.stop());
+  const gatedClient = await openClient(gated);
+  t.after(() => gatedClient.client.close());
+  assert.equal(gatedClient.client.hello.capabilities.hostCommands, false);
+  const gatedAutocomplete = await gatedClient.client.request('session.autocomplete', {
+    sessionId: 's1',
+    include: ['commands'],
+  });
+  assert.deepEqual(gatedAutocomplete.candidates.map((item) => item.name), ['code-review', 'brainstorm']);
+  assertErrorReply(
+    await gatedClient.client.sendCommand('session.command', { sessionId: 's1', line: '/plan' }),
+    'not-supported',
+    /^Not supported yet: host commands\.$/,
+  );
 });

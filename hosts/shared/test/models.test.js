@@ -286,6 +286,37 @@ test('interactions normalize with confirm defaults and validate answers', () => 
   assert.throws(() => validateInteractionAnswer(questions, { optionId: 'yes' }), HostError);
 });
 
+test('interaction detailFormat passes through additively', () => {
+  const withFormat = normalizeInteraction({
+    id: 'i-df1',
+    kind: 'questions',
+    prompt: 'Approve this plan and leave plan mode?',
+    detail: '# Plan',
+    detailFormat: 'markdown',
+    questions: [{ id: 'plan-review', prompt: 'Approve?', kind: 'confirm' }],
+    createdAt: 1,
+  });
+  assert.equal(withFormat.detailFormat, 'markdown');
+  assert.equal(withFormat.detail, '# Plan');
+
+  // Absent or unknown formats stay omitted/passed through; clients treat them as plain.
+  const plain = normalizeInteraction({ id: 'i-df2', kind: 'text', prompt: 'p', detail: 'text', createdAt: 1 });
+  assert.equal(plain.detailFormat, undefined);
+  const unknown = normalizeInteraction({
+    id: 'i-df3',
+    kind: 'text',
+    prompt: 'p',
+    detail: 'text',
+    detailFormat: 'future-format',
+    createdAt: 1,
+  });
+  assert.equal(unknown.detailFormat, 'future-format');
+  assert.throws(
+    () => normalizeInteraction({ id: 'i-df4', kind: 'text', prompt: 'p', detailFormat: 5, createdAt: 1 }),
+    TypeError,
+  );
+});
+
 test('choice custom answers and multiSelect validate like DSH web', () => {
   const single = normalizeInteraction({
     id: 'i6',

@@ -79,14 +79,17 @@ test('every command has a handler method and capability mapping', () => {
     'workspace.browse',
     'interactions.answer',
     'alerts.watch',
+    'session.command',
   ]);
   for (const command of COMMAND_NAMES) {
     assert.equal(typeof COMMAND_METHODS[command], 'string', `method for ${command}`);
     assert.ok(command in COMMAND_CAPABILITIES, `capability mapping for ${command}`);
   }
-  assert.equal(COMMAND_NAMES.length, 17);
-  assert.equal(Object.keys(COMMAND_METHODS).length, 17);
-  assert.equal(Object.keys(COMMAND_CAPABILITIES).length, 17);
+  assert.equal(COMMAND_METHODS['session.command'], 'sessionCommand');
+  assert.equal(COMMAND_CAPABILITIES['session.command'], 'hostCommands');
+  assert.equal(COMMAND_NAMES.length, 18);
+  assert.equal(Object.keys(COMMAND_METHODS).length, 18);
+  assert.equal(Object.keys(COMMAND_CAPABILITIES).length, 18);
 });
 
 test('capabilities normalize to the complete known set', () => {
@@ -96,16 +99,18 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.archive, false);
   assert.equal(caps.rename, false);
   // The v1.3 additive sandbox-policy/agent-update flags, the v1.5 download
-  // flag and custom-question-answer flag and the v1.5.1 autocomplete flag are
-  // part of the set.
+  // flag and custom-question-answer flag, the v1.5.1 autocomplete flag and the
+  // v1.5.2 host-command flag are part of the set.
   assert.equal(caps.sandboxPolicy, false);
   assert.equal(caps.agentUpdates, false);
   assert.equal(caps.fileDownload, false);
   assert.equal(caps.questionCustomAnswers, false);
   assert.equal(caps.autocomplete, false);
+  assert.equal(caps.hostCommands, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
-  assert.equal(CAPABILITY_KEYS.length, 23);
+  assert.equal(CAPABILITY_KEYS.length, 24);
+  assert.equal(CAPABILITY_KEYS.at(-1), 'hostCommands');
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -126,6 +131,7 @@ test('HostError enforces the frozen error code list and serializes', () => {
   assert.equal(notSupportedError('fileDownload').message, 'Not supported yet: downloading host files.');
   assert.equal(notSupportedError('questionCustomAnswers').message, 'Not supported yet: custom question answers.');
   assert.equal(notSupportedError('autocomplete').message, 'Not supported yet: skill and tool autocomplete.');
+  assert.equal(notSupportedError('hostCommands').message, 'Not supported yet: host commands.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {
@@ -141,6 +147,7 @@ test('capability gates reject disabled commands before parameter validation', ()
     ['session.setModel', { sessionId: 's1', model: 'm' }],
     ['session.setThinking', { sessionId: 's1', thinking: 'high' }],
     ['session.autocomplete', { sessionId: 's1' }],
+    ['session.command', { sessionId: 's1', line: '/plan' }],
     ['workspace.browse', {}],
     ['interactions.answer', { sessionId: 's1', interactionId: 'i1', answer: { optionId: 'yes' } }],
     ['alerts.watch', {}],
@@ -251,6 +258,72 @@ test('session.autocomplete validates the session and optional non-whitespace-tri
   expectError(() => validateCommandParams('session.autocomplete', { sessionId: 's1', query: 5 }, ALL_CAPS), 'bad-request');
   expectError(
     () => validateCommandParams('session.autocomplete', { sessionId: 's1', query: 'q'.repeat(257) }, ALL_CAPS),
+    'bad-request',
+  );
+});
+
+test('session.autocomplete accepts an optional include catalog list', () => {
+  assert.deepEqual(validateCommandParams('session.autocomplete', { sessionId: 's1', include: [] }, ALL_CAPS), {
+    sessionId: 's1',
+    include: [],
+  });
+  assert.deepEqual(
+    validateCommandParams('session.autocomplete', { sessionId: 's1', query: 'pl', include: ['commands'] }, ALL_CAPS),
+    { sessionId: 's1', query: 'pl', include: ['commands'] },
+  );
+  // Unknown values are accepted and passed through for hosts to ignore.
+  assert.deepEqual(
+    validateCommandParams('session.autocomplete', { sessionId: 's1', include: ['commands', 'future'] }, ALL_CAPS),
+    { sessionId: 's1', include: ['commands', 'future'] },
+  );
+  expectError(
+    () => validateCommandParams('session.autocomplete', { sessionId: 's1', include: 'commands' }, ALL_CAPS),
+    'bad-request',
+  );
+  expectError(
+    () => validateCommandParams('session.autocomplete', { sessionId: 's1', include: [5] }, ALL_CAPS),
+    'bad-request',
+  );
+  expectError(
+    () => validateCommandParams('session.autocomplete', { sessionId: 's1', include: ['x'.repeat(65)] }, ALL_CAPS),
+    'bad-request',
+  );
+  expectError(
+    () => validateCommandParams('session.autocomplete', { sessionId: 's1', include: new Array(9).fill('commands') }, ALL_CAPS),
+    'bad-request',
+  );
+});
+
+test('session.command validates the session, line and attachments', () => {
+  assert.deepEqual(validateCommandParams('session.command', { sessionId: 's1', line: '/plan' }, ALL_CAPS), {
+    sessionId: 's1',
+    line: '/plan',
+    attachments: [],
+  });
+  assert.deepEqual(
+    validateCommandParams(
+      'session.command',
+      { sessionId: 's1', line: '/permission workspace-write', attachments: [{ uploadId: 'up_1' }], extra: 1 },
+      ALL_CAPS,
+    ),
+    { sessionId: 's1', line: '/permission workspace-write', attachments: [{ uploadId: 'up_1' }] },
+  );
+  // The line is the complete user line: hosts trim and parse it themselves.
+  assert.deepEqual(validateCommandParams('session.command', { sessionId: 's1', line: '  /compact  ' }, ALL_CAPS), {
+    sessionId: 's1',
+    line: '  /compact  ',
+    attachments: [],
+  });
+  expectError(() => validateCommandParams('session.command', { sessionId: 's1' }, ALL_CAPS), 'bad-request');
+  expectError(() => validateCommandParams('session.command', { sessionId: 's1', line: '' }, ALL_CAPS), 'bad-request');
+  expectError(() => validateCommandParams('session.command', { sessionId: 's1', line: 5 }, ALL_CAPS), 'bad-request');
+  expectError(() => validateCommandParams('session.command', {}, ALL_CAPS), 'bad-request');
+  expectError(
+    () => validateCommandParams('session.command', { sessionId: 's1', line: '/x', attachments: [{ nope: 1 }] }, ALL_CAPS),
+    'bad-request',
+  );
+  expectError(
+    () => validateCommandParams('session.command', { sessionId: 's1', line: '/x', attachments: new Array(9).fill({ uploadId: 'u' }) }, ALL_CAPS),
     'bad-request',
   );
 });

@@ -1,11 +1,13 @@
 package dev.agentlan.mobile.ui.chat
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -42,6 +44,7 @@ class ApprovalSheetContentTest {
         online: Boolean = true,
         onAnswer: (InteractionAnswer) -> Unit = {},
         onDismissError: () -> Unit = {},
+        onCopyCode: (String) -> Unit = {},
     ) {
         rule.setContent {
             ApprovalSheetContent(
@@ -52,6 +55,7 @@ class ApprovalSheetContentTest {
                 online = online,
                 onAnswer = onAnswer,
                 onDismissError = onDismissError,
+                onCopyCode = onCopyCode,
             )
         }
     }
@@ -288,6 +292,78 @@ class ApprovalSheetContentTest {
         pending.value = 1
         rule.waitForIdle()
         rule.onNodeWithText("2 more waiting").assertDoesNotExist()
+    }
+
+    @Test
+    fun markdownDetailFormatRendersThePlanReviewAsMarkdown() {
+        val plan = "# Ship the plan\n\n1. Build\n2. Test\n\n```kotlin\nfun main() {}\n```"
+        var copied: String? = null
+        val interaction = ChatFixtures.interaction(
+            id = "plan_review",
+            kind = "questions",
+            title = "Plan review",
+            prompt = "Approve this plan and leave plan mode?",
+            detail = plan,
+            detailFormat = "markdown",
+            questions = listOf(
+                InteractionQuestion(
+                    id = "plan-review",
+                    prompt = "Approve this plan and leave plan mode?",
+                    kind = "choice",
+                    options = listOf(
+                        InteractionOption("Approve", "Approve"),
+                        InteractionOption("Keep planning", "Keep planning"),
+                    ),
+                ),
+            ),
+        )
+        setContent(interaction, onCopyCode = { copied = it })
+
+        rule.onNodeWithTag("approval-detail-markdown").assertExists()
+        // Markdown headings, list items and code render as Markdown, not as raw text.
+        rule.onNodeWithText("Ship the plan").assertExists()
+        rule.onNodeWithText("Build").assertExists()
+        rule.onNodeWithText("Test").assertExists()
+        rule.onNodeWithText("fun main() {}").assertExists()
+        rule.onNodeWithTag("code-copy").performClick()
+        assertEquals("fun main() {}", copied)
+        // The raw "# " marker and ``` fences are not shown as literal text.
+        rule.onAllNodesWithText("# Ship the plan").assertCountEquals(0)
+        rule.onAllNodesWithText("```kotlin", substring = true).assertCountEquals(0)
+        // The review choices still follow the plan in the same sheet.
+        rule.onNodeWithTag("question-plan-review-option-Approve").assertExists()
+        rule.onNodeWithTag("question-plan-review-option-Keep planning").assertExists()
+    }
+
+    @Test
+    fun plainOrUnknownDetailFormatKeepsTheExistingPlainTextRendering() {
+        val detail = "# Not rendered as a heading"
+        val holder = mutableStateOf(ChatFixtures.interaction(id = "plain", kind = "text", prompt = "Question", detail = detail))
+        rule.setContent {
+            ApprovalSheetContent(
+                interaction = holder.value,
+                pendingCount = 1,
+                submitting = false,
+                error = null,
+                online = true,
+                onAnswer = {},
+            )
+        }
+        rule.onNodeWithTag("approval-detail-markdown").assertDoesNotExist()
+        rule.onNodeWithText(detail).assertExists()
+        rule.onNodeWithText("Not rendered as a heading").assertDoesNotExist()
+
+        // An unknown format is treated like an absent one: plain small text.
+        holder.value = ChatFixtures.interaction(
+            id = "future",
+            kind = "text",
+            prompt = "Question",
+            detail = detail,
+            detailFormat = "future-format",
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("approval-detail-markdown").assertDoesNotExist()
+        rule.onNodeWithText(detail).assertExists()
     }
 
     @Test

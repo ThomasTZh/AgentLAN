@@ -610,6 +610,9 @@ export function normalizeInteraction(raw) {
     title: optionalStringValue(raw.title, 'interaction.title'),
     prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
     detail: optionalStringValue(raw.detail, 'interaction.detail'),
+    // Additive v1.5.2: format of `detail`; only "markdown" is defined, absent or
+    // unknown means plain text so old clients keep rendering it unchanged.
+    detailFormat: optionalStringValue(raw.detailFormat, 'interaction.detailFormat'),
     options,
     questions,
     defaultValue: optionalStringValue(raw.defaultValue, 'interaction.defaultValue'),

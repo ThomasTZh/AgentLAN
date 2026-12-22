@@ -613,6 +613,76 @@ test('command round-trips cover sessions, workspaces, prompt, stop and interacti
   assert.equal(client.pending(), 0);
 });
 
+test('session.command routes a complete line and validates the handler result', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  const success = await client.request('session.command', {
+    sessionId: 's1',
+    line: '/compact',
+    attachments: [{ uploadId: 'up_1' }],
+  });
+  assert.deepEqual(success, {
+    sessionId: 's1',
+    matched: true,
+    command: { name: 'compact', kind: 'success', text: 'Compacted.' },
+  });
+  const successCall = server.adapter.calls.find((call) => call.name === 'sessionCommand');
+  assert.deepEqual(successCall.params, { sessionId: 's1', line: '/compact', attachments: [{ uploadId: 'up_1' }] });
+
+  const failed = await client.request('session.command', { sessionId: 's1', line: '/explode' });
+  assert.deepEqual(failed, {
+    sessionId: 's1',
+    matched: true,
+    command: { name: 'explode', kind: 'error', text: 'Boom.' },
+  });
+
+  const unmatched = await client.request('session.command', { sessionId: 's1', line: '/code-review' });
+  assert.deepEqual(unmatched, { sessionId: 's1', matched: false });
+
+  await assert.rejects(
+    async () => client.request('session.command', { sessionId: 'missing', line: '/compact' }),
+    (error) => error.code === 'not-found',
+  );
+  await assert.rejects(
+    async () => client.request('session.command', { sessionId: 's1', line: '' }),
+    (error) => error.code === 'bad-request',
+  );
+
+  // `include` passes through unchanged so hosts can gate the extra catalog.
+  const withInclude = await client.request('session.autocomplete', {
+    sessionId: 's1',
+    query: 'co',
+    include: ['commands', 'future'],
+  });
+  assert.equal(withInclude.trigger, '/');
+  const includeCall = server.adapter.calls.filter((call) => call.name === 'sessionAutocomplete').at(-1);
+  assert.deepEqual(includeCall.params, { sessionId: 's1', query: 'co', include: ['commands', 'future'] });
+});
+
+test('session.command result validators reject malformed host replies', async (t) => {
+  for (const [label, reply] of [
+    ['missing matched', { sessionId: 's1' }],
+    ['matched false with command', { sessionId: 's1', matched: false, command: { name: 'x', kind: 'success' } }],
+    ['matched true without command', { sessionId: 's1', matched: true }],
+    ['unknown kind', { sessionId: 's1', matched: true, command: { name: 'x', kind: 'pending' } }],
+    ['non-string text', { sessionId: 's1', matched: true, command: { name: 'x', kind: 'error', text: 5 } }],
+    ['missing name', { sessionId: 's1', matched: true, command: { kind: 'success' } }],
+  ]) {
+    const adapter = createFakeAdapter({
+      sessionCommand: () => reply,
+    });
+    const server = await startTestServer({ adapter });
+    t.after(() => server.close());
+    const { client } = await openClient(server, t);
+    const problem = await client.sendCommand('session.command', { sessionId: 's1', line: '/x' });
+    assert.equal(problem.type, 'error', label);
+    assert.equal(problem.code, 'bad-request', label);
+    client.close();
+  }
+});
+
 test('capability gates and missing handlers return not-supported', async (t) => {
   const server = await startTestServer({
     capabilities: {
@@ -629,6 +699,7 @@ test('capability gates and missing handlers return not-supported', async (t) => 
       editMessage: false,
       retryMessage: false,
       autocomplete: false,
+      hostCommands: false,
     },
   });
   t.after(() => server.close());
@@ -643,6 +714,7 @@ test('capability gates and missing handlers return not-supported', async (t) => 
     ['session.setModel', { sessionId: 's1', model: 'm' }, 'Not supported yet: model selection.'],
     ['session.setThinking', { sessionId: 's1', thinking: 'high' }, 'Not supported yet: thinking selection.'],
     ['session.autocomplete', { sessionId: 's1' }, 'Not supported yet: skill and tool autocomplete.'],
+    ['session.command', { sessionId: 's1', line: '/plan' }, 'Not supported yet: host commands.'],
     ['workspace.browse', {}, 'Not supported yet: browsing computer folders.'],
     ['interactions.answer', { sessionId: 's1', interactionId: 'i1', answer: { optionId: 'yes' } }, 'Not supported yet: approvals and questions.'],
     ['alerts.watch', {}, 'Not supported yet: alert subscriptions.'],

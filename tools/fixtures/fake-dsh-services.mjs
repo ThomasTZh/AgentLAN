@@ -116,12 +116,25 @@ export async function createFakeDshServices({ keep = false } = {}) {
     buildPromptContent: [],
     browseDirectories: [],
     listSkills: 0,
+    listCommands: 0,
+    executeCommand: [],
   };
   // A small user-invocable catalog so a fixture host shows composer
   // autocomplete candidates without extra setup; tests can replace it.
   let skills = [
     { name: 'code-review', description: 'Review the changes since a fixed point.', modelInvocable: true },
     { name: 'brainstorm', description: 'Expand and refine ideas.', modelInvocable: true },
+  ];
+  // DSH's host command catalog (global built-ins; `/plan` and `/compact` are
+  // mounted in the general agent preset in the real web profile). Tests can
+  // replace rows or their scripted results.
+  let commands = [
+    { name: 'compact', description: 'Compact older conversation history', definitionId: '@deepseek-ai/dsh-command-compact', result: { kind: 'success', text: 'Compacted the conversation.' } },
+    { name: 'export', description: 'Download this Session log as a ZIP archive', definitionId: '@deepseek-ai/dsh-session-log-export' },
+    { name: 'feedback', description: 'Record feedback about this session', definitionId: '@deepseek-ai/dsh-command-feedback', result: { kind: 'success', text: 'Feedback recorded.' } },
+    { name: 'goal', description: 'Set or view the goal for a long-running task', definitionId: '@deepseek-ai/dsh-command-goal', result: { kind: 'success' } },
+    { name: 'permission', description: 'Switch the permission preset (sandbox mode + approval policy)', definitionId: '@deepseek-ai/dsh-permission-presets', result: { kind: 'success', text: 'Permission preset applied.' } },
+    { name: 'plan', description: 'Enter or leave plan mode', definitionId: '@deepseek-ai/dsh-plan-mode', result: { kind: 'success', text: 'Plan mode updated.' } },
   ];
   let sessionSeq = 0;
   let workspaceSeq = 0;
@@ -440,6 +453,7 @@ export async function createFakeDshServices({ keep = false } = {}) {
       interactions: true,
       sandbox: true,
       autocomplete: true,
+      hostCommands: true,
     },
 
     async listSkills(sessionId) {
@@ -447,6 +461,30 @@ export async function createFakeDshServices({ keep = false } = {}) {
       if (!row) throw new HostError('not-found', 'Chat not found.');
       calls.listSkills += 1;
       return skills.map((skill) => ({ ...skill }));
+    },
+
+    async listCommands(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new HostError('not-found', 'Chat not found.');
+      calls.listCommands += 1;
+      return commands.map((command) => ({
+        name: command.name,
+        description: command.description ?? '',
+        ...(typeof command.definitionId === 'string' ? { definitionId: command.definitionId } : {}),
+      }));
+    },
+
+    async executeCommand({ sessionId, line, attachments = [] } = {}) {
+      calls.executeCommand.push({ sessionId, line, attachments: structuredClone(attachments) });
+      rowOf(sessionId);
+      const trimmed = String(line ?? '').trim();
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(trimmed);
+      if (!match) return undefined;
+      const command = commands.find((candidate) => candidate.name === match[1]);
+      if (!command) return undefined;
+      if (command.failure) throw new HostError(command.failure.code ?? 'bad-request', command.failure.message ?? 'The DSH command failed.');
+      const result = command.result ?? { kind: 'success' };
+      return { kind: result.kind, ...(typeof result.text === 'string' ? { text: result.text } : {}) };
     },
 
     async listSessions() {
@@ -843,6 +881,14 @@ export async function createFakeDshServices({ keep = false } = {}) {
               description: typeof skill.description === 'string' ? skill.description : '',
               modelInvocable: skill.modelInvocable !== false,
             }))
+        : [];
+    },
+    /** Replace the DSH host command catalog `listCommands`/`executeCommand` use. */
+    setCommands(next) {
+      commands = Array.isArray(next)
+        ? next
+            .filter((command) => command && typeof command === 'object' && typeof command.name === 'string' && command.name.length > 0)
+            .map((command) => ({ ...command }))
         : [];
     },
     setModelCatalog(next) {

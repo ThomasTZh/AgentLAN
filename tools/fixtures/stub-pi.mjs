@@ -55,6 +55,14 @@ const PREFILL_MS = Number.isInteger(Number(process.env.STUB_PI_PREFILL_MS)) && p
 const HOLD_MS = Number.isInteger(Number(process.env.STUB_PI_HOLD_MS)) && process.env.STUB_PI_HOLD_MS !== undefined
   ? Number(process.env.STUB_PI_HOLD_MS)
   : 30_000;
+/** Pi `compact` RPC outcome: a CompactionResult JSON value or an error message. */
+const COMPACT_ERROR = typeof process.env.STUB_PI_COMPACT_ERROR === 'string' ? process.env.STUB_PI_COMPACT_ERROR : '';
+const COMPACT_RESULT = readJsonEnv('STUB_PI_COMPACT_RESULT', {
+  summary: 'Compacted the session context.',
+  firstKeptEntryId: 'entry_compacted',
+  tokensBefore: 1200,
+  estimatedTokensAfter: 300,
+});
 const COMMANDS = readJsonEnv('STUB_PI_COMMANDS', [
   {
     name: 'fix-tests',
@@ -433,6 +441,13 @@ async function handleCommand(command) {
       return;
     case 'get_commands':
       respond(command.id, 'get_commands', { commands: COMMANDS });
+      return;
+    case 'compact':
+      if (COMPACT_ERROR) {
+        respondError(command.id, 'compact', COMPACT_ERROR);
+        return;
+      }
+      respond(command.id, 'compact', COMPACT_RESULT);
       return;
     case 'prompt':
       void handlePrompt(command);

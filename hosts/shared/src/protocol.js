@@ -128,6 +128,7 @@ export const CAPABILITY_KEYS = Object.freeze([
   'fileDownload',
   'questionCustomAnswers',
   'autocomplete',
+  'hostCommands',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -155,6 +156,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   fileDownload: 'downloading host files',
   questionCustomAnswers: 'custom question answers',
   autocomplete: 'skill and tool autocomplete',
+  hostCommands: 'host commands',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */
@@ -176,6 +178,7 @@ export const COMMAND_NAMES = Object.freeze([
   'workspace.browse',
   'interactions.answer',
   'alerts.watch',
+  'session.command',
 ]);
 
 /** Adapter method name for each command. `alerts.watch` is handled by the shared server. */
@@ -197,6 +200,7 @@ export const COMMAND_METHODS = Object.freeze({
   'workspace.browse': 'workspaceBrowse',
   'interactions.answer': 'interactionsAnswer',
   'alerts.watch': 'alertsWatch',
+  'session.command': 'sessionCommand',
 });
 
 /** Capability required by each command; null means the command is always available. */
@@ -218,6 +222,7 @@ export const COMMAND_CAPABILITIES = Object.freeze({
   'workspace.browse': 'browse',
   'interactions.answer': 'interactions',
   'alerts.watch': 'alerts',
+  'session.command': 'hostCommands',
 });
 
 /** Error raised by hosts and the shared server; always carries a protocol error code. */
@@ -464,7 +469,34 @@ export function validateSessionAutocompleteParams(raw) {
   const p = asParams(raw, 'session.autocomplete');
   const sessionId = normalizeString(p.sessionId, 'params.sessionId', { maxLength: 512 });
   const query = optionalString(p.query, 'params.query', { minLength: 0, maxLength: 256 });
-  return compact({ sessionId, query });
+  // Additive v1.5.2: catalogs to include in addition to the v1.5.1 prompt-capable
+  // list. `"commands"` is the only recognized value; unknown values are accepted
+  // and ignored so future values stay backward compatible.
+  const include =
+    p.include === undefined || p.include === null
+      ? undefined
+      : normalizeStringList(p.include, 'params.include', { maxItems: 8, maxLength: 64 });
+  return compact({ sessionId, query, include });
+}
+
+/**
+ * Validate and normalize `session.command` params.
+ * `line` is the complete slash-command line the user typed; hosts trim it and
+ * decide whether it names an executable host command. `attachments` uses the
+ * same upload reference shape as `session.prompt`.
+ */
+export function validateSessionCommandParams(raw) {
+  const p = asParams(raw, 'session.command');
+  const sessionId = normalizeString(p.sessionId, 'params.sessionId', { maxLength: 512 });
+  const line = normalizeString(p.line, 'params.line', { maxLength: 200000 });
+  const attachmentsRaw = p.attachments === undefined || p.attachments === null ? [] : p.attachments;
+  if (!Array.isArray(attachmentsRaw)) bad('params.attachments must be an array');
+  if (attachmentsRaw.length > 8) bad('params.attachments must contain at most 8 entries');
+  const attachments = attachmentsRaw.map((entry, index) => {
+    if (!isPlainObject(entry)) bad(`params.attachments[${index}] must be an object`);
+    return { uploadId: normalizeString(entry.uploadId, `params.attachments[${index}].uploadId`, { maxLength: 256 }) };
+  });
+  return { sessionId, line, attachments };
 }
 
 /** Validate and normalize `workspace.list` params. */
@@ -598,6 +630,8 @@ export function validateCommandParams(command, rawParams, capabilities) {
       return validateInteractionsAnswerParams(rawParams);
     case 'alerts.watch':
       return validateAlertsWatchParams(rawParams);
+    case 'session.command':
+      return validateSessionCommandParams(rawParams);
     default:
       throw new HostError('bad-request', `Unknown command: ${command}`);
   }

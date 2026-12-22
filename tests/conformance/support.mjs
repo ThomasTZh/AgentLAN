@@ -57,7 +57,7 @@ export const STUB_PI_COMMANDS = [
 export const CAPABILITY_KEYS = Object.freeze([
   'rename', 'delete', 'pin', 'archive', 'search', 'create', 'browse', 'modelPicker', 'thinkingPicker',
   'images', 'files', 'editMessage', 'retryMessage', 'stop', 'interactions', 'alerts', 'deliveryTicks', 'liveFollow',
-  'sandboxPolicy', 'agentUpdates', 'fileDownload', 'questionCustomAnswers', 'autocomplete',
+  'sandboxPolicy', 'agentUpdates', 'fileDownload', 'questionCustomAnswers', 'autocomplete', 'hostCommands',
 ]);
 
 function captureLogger(logs) {

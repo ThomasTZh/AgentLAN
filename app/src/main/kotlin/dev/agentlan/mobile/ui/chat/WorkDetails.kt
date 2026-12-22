@@ -54,7 +54,13 @@ data class WorkDetailsLayout(
  * keeps its relative order. A turn with no work items has no group.
  */
 object WorkDetailsBuilder {
-    fun isWorkItem(item: TranscriptItem): Boolean = item.kind == "thinking" || item.kind == "tool"
+    /**
+     * A complete plan presented by a plan-mode tool is its own transcript row,
+     * not folded work: it stays at its position and renders as Markdown.
+     * Partial/unrecognized plan-tool items keep the existing tool row.
+     */
+    fun isWorkItem(item: TranscriptItem): Boolean =
+        item.kind == "thinking" || (item.kind == "tool" && PlanMarkdown.planOf(item) == null)
 
     fun build(items: List<TranscriptItem>): WorkDetailsLayout {
         var turn = 0

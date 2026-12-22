@@ -35,6 +35,12 @@ data class Capabilities(
     val questionCustomAnswers: Boolean = false,
     /** Additive v1.5.1: host serves `session.autocomplete` for the `/` composer menu. */
     val autocomplete: Boolean = false,
+    /**
+     * Additive v1.5.2: host serves the non-skill composer commands
+     * (`session.autocomplete` with `include: ["commands"]` and
+     * `session.command`). Absent on older hosts.
+     */
+    val hostCommands: Boolean = false,
 )
 
 /**
@@ -42,11 +48,14 @@ data class Capabilities(
  * (docs/host-protocol.md 8.10). [kind] is a display hint only; unknown kinds
  * are rendered as generic candidates. [insertText] is the complete replacement
  * for the active `/query` token, including its leading `/` and trailing space.
+ * [label] is an optional visible row title (host command faces such as
+ * "Plan"); when absent or blank the row shows [name].
  */
 @Serializable
 data class AutocompleteCandidate(
     val kind: String = "",
     val name: String = "",
+    val label: String? = null,
     val description: String? = null,
     val insertText: String = "",
 )
@@ -412,6 +421,11 @@ data class Interaction(
     val title: String? = null,
     val prompt: String? = null,
     val detail: String? = null,
+    /**
+     * Additive v1.5.2: format of [detail]; only `"markdown"` is defined.
+     * Absent or unknown means plain text (older hosts keep that behavior).
+     */
+    val detailFormat: String? = null,
     val options: List<InteractionOption>? = null,
     val questions: List<InteractionQuestion>? = null,
     val defaultValue: String? = null,
@@ -463,6 +477,26 @@ data class PromptResult(
     val sessionId: String,
     val runId: String,
     val userItemId: String,
+)
+
+/** Outcome of one executed host command (`session.command` result `command`). */
+@Serializable
+data class CommandResult(
+    val name: String = "",
+    /** `"success"` or `"error"`; an error is a completed command the user should see. */
+    val kind: String = "success",
+    val text: String? = null,
+)
+
+/**
+ * Result of `session.command`. [matched] false means the line is not an
+ * executable host command (no side effects; the client sends it as a prompt).
+ */
+@Serializable
+data class CommandReply(
+    val sessionId: String = "",
+    val matched: Boolean = false,
+    val command: CommandResult? = null,
 )
 
 @Serializable

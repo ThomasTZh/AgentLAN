@@ -28,7 +28,7 @@ import {
   resolveModelThinking,
   writeUploadFile,
 } from '../../shared/src/index.js';
-import { buildPiAutocompleteCandidates, filterPiAutocompleteCandidates, probePiCommands } from './autocomplete.js';
+import { piAutocompleteResult, probePiCommands } from './autocomplete.js';
 import { SessionCatalog, defaultSessionDir } from './session-catalog.js';
 import {
   buildThinkingCatalog,
@@ -47,6 +47,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 60_000;
 const DEFAULT_ABORT_TIMEOUT_MS = 10_000;
+/** `/compact` runs a model summarization, so it gets a longer timeout than other commands. */
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const DEFAULT_CHILD_CLOSE_GRACE_MS = 1_500;
 const DEFAULT_CATALOG_TIMEOUT_MS = 8_000;
 const DEFAULT_AUTOCOMPLETE_TIMEOUT_MS = 8_000;
@@ -73,6 +75,16 @@ function compact(object) {
     if (value !== undefined) out[key] = value;
   }
   return out;
+}
+
+/** User-facing text for Pi's CompactionResult: token counts when Pi reports them. */
+function piCompactionText(result) {
+  const before = result && typeof result === 'object' ? result.tokensBefore : undefined;
+  const after = result && typeof result === 'object' ? result.estimatedTokensAfter : undefined;
+  if (typeof before === 'number' && Number.isFinite(before) && typeof after === 'number' && Number.isFinite(after)) {
+    return `Compacted the session context (~${Math.round(before)} → ~${Math.round(after)} tokens).`;
+  }
+  return 'Compacted the session context.';
 }
 
 export class PiHost {
@@ -121,6 +133,7 @@ export class PiHost {
     this.startupTimeoutMs = positiveIntOr(options.startupTimeoutMs, DEFAULT_STARTUP_TIMEOUT_MS);
     this.promptTimeoutMs = positiveIntOr(options.promptTimeoutMs, DEFAULT_PROMPT_TIMEOUT_MS);
     this.abortTimeoutMs = positiveIntOr(options.abortTimeoutMs, DEFAULT_ABORT_TIMEOUT_MS);
+    this.commandTimeoutMs = positiveIntOr(options.commandTimeoutMs, DEFAULT_COMMAND_TIMEOUT_MS);
     this.childCloseGraceMs = nonNegativeIntOr(options.childCloseGraceMs, DEFAULT_CHILD_CLOSE_GRACE_MS);
     this.catalogTimeoutMs = positiveIntOr(options.catalogTimeoutMs, DEFAULT_CATALOG_TIMEOUT_MS);
     this.autocompleteTimeoutMs = positiveIntOr(options.autocompleteTimeoutMs, DEFAULT_AUTOCOMPLETE_TIMEOUT_MS);
@@ -179,6 +192,10 @@ export class PiHost {
       // templates, extension commands and skills); built-in TUI commands are
       // not prompt text, so they stay out of the AgentLAN composer.
       autocomplete: true,
+      // v1.5.2: `/compact` is the one Pi built-in with a direct RPC mapping;
+      // `session.command` runs it and `session.autocomplete` offers it when
+      // `include: ["commands"]` is requested.
+      hostCommands: true,
     };
 
     this.runtimeDir = typeof options.runtimeDir === 'string' && options.runtimeDir.length > 0
@@ -214,6 +231,17 @@ export class PiHost {
   /** Actual bound port after start(). */
   get port() {
     return this.server ? this.server.port : null;
+  }
+
+  /**
+   * Live host capability flag. The shared server owns the current flags after
+   * a catalog update, so read them there first and fall back to the startup
+   * set when the host is used directly (tests, pre-start).
+   */
+  hostCapability(name) {
+    const live = this.server?.capabilities;
+    if (live && typeof live === 'object' && typeof live[name] === 'boolean') return live[name] === true;
+    return this.capabilities?.[name] === true;
   }
 
   nextRunId() {
@@ -510,6 +538,7 @@ export class PiHost {
       sessionSetModel: (params) => this.sessionSetModel(params),
       sessionSetThinking: (params) => this.sessionSetThinking(params),
       sessionAutocomplete: (params) => this.sessionAutocomplete(params),
+      sessionCommand: (params) => this.sessionCommand(params),
       workspaceList: (params) => this.workspaceList(params),
       workspaceBrowse: (params) => this.workspaceBrowse(params),
       interactionsAnswer: (params) => this.interactionsAnswer(params),
@@ -1312,21 +1341,90 @@ export class PiHost {
 
   /**
    * `session.autocomplete`: Pi's prompt templates, extension commands and
-   * skills for the `/` trigger. Pi's built-in TUI commands stay excluded, as
-   * they cannot run through a prompt (the same reason `get_commands` omits
-   * them). Filtering uses Pi's bare-name-first skill matching.
+   * skills for the `/` trigger, plus the `compact` built-in when
+   * `include: ["commands"]` is requested and `hostCommands` is advertised.
+   * Pi's other built-in TUI commands stay excluded. Filtering uses Pi's
+   * bare-name-first skill matching.
    */
   async sessionAutocomplete(params) {
     if (this.capabilities?.autocomplete !== true) throw notSupportedError('autocomplete');
     const runtime = await this.getRuntime(params.sessionId);
     if (!runtime) throw new HostError('not-found', 'Chat not found.');
     const commands = await this.readAutocompleteCommands(runtime);
-    const candidates = buildPiAutocompleteCandidates(commands);
-    return {
-      sessionId: runtime.id,
-      trigger: '/',
-      candidates: filterPiAutocompleteCandidates(candidates, params.query),
-    };
+    const includeCommands =
+      this.hostCapability('hostCommands') &&
+      Array.isArray(params.include) &&
+      params.include.includes('commands');
+    return piAutocompleteResult(runtime.id, commands, params.query, { includeCommands });
+  }
+
+  /**
+   * `session.command`: run one complete slash-command line.
+   *
+   * Only Pi's `compact` built-in is executable here (`/compact` or
+   * `/compact <instructions>`); any other line, including prompt templates,
+   * extension commands and skills, returns `matched: false` without spawning
+   * a Pi child so the client can send it through `session.prompt`. Attachments
+   * cannot accompany `/compact` and stay uploaded; a compaction Pi rejects
+   * ("Nothing to compact", "Already compacted", ...) is a matched command
+   * error, while transport/spawn failures are protocol errors.
+   */
+  async sessionCommand(params) {
+    if (!this.hostCapability('hostCommands')) throw notSupportedError('hostCommands');
+    const trimmed = String(params.line ?? '').trim();
+    if (!/^\/compact(?=$|[ \t\n\r])/u.test(trimmed)) {
+      return { sessionId: params.sessionId, matched: false };
+    }
+    const runtime = await this.getRuntime(params.sessionId);
+    if (!runtime) throw new HostError('not-found', 'Chat not found.');
+    const attachments = Array.isArray(params.attachments) ? params.attachments : [];
+    if (attachments.length > 0) {
+      return {
+        sessionId: runtime.id,
+        matched: true,
+        command: { name: 'compact', kind: 'error', text: 'Attachments cannot accompany /compact.' },
+      };
+    }
+    if (runtime.busy()) throw new HostError('busy', 'The chat is already working.');
+    const instructions = trimmed.slice('/compact'.length).trim();
+    runtime.promptReservation = true;
+    try {
+      const client = await this.ensureChild(runtime);
+      let result;
+      try {
+        result = await client.sendCommand(
+          'compact',
+          instructions.length > 0 ? { customInstructions: instructions } : {},
+          { timeoutMs: this.commandTimeoutMs },
+        );
+      } catch (error) {
+        if (error?.code === 'pi-not-running' || error?.code === 'pi-exited') {
+          throw new HostError('bad-request', 'The Pi process is not running.');
+        }
+        const message = typeof error?.message === 'string' && error.message.length > 0
+          ? error.message
+          : 'Pi rejected the compaction.';
+        if (/already processing|streaming|busy/i.test(message)) {
+          throw new HostError('busy', 'The chat is already working.');
+        }
+        if (/nothing to compact|already compacted|compaction (?:cancelled|failed)|compaction (?:cancel|fail)/i.test(message)) {
+          return { sessionId: runtime.id, matched: true, command: { name: 'compact', kind: 'error', text: message } };
+        }
+        throw new HostError('bad-request', message.startsWith('Pi ') ? message : `Pi rejected the compaction: ${message}`);
+      }
+      runtime.touch();
+      return {
+        sessionId: runtime.id,
+        matched: true,
+        command: { name: 'compact', kind: 'success', text: piCompactionText(result) },
+      };
+    } finally {
+      runtime.promptReservation = false;
+      // A matched command can spawn the session child (cold session); like
+      // sessionPrompt, release it through the idle policy once the reservation
+      // clears so `/compact` never leaves a Pi child running forever.
+      if (!runtime.busy() && runtime.hasLiveChild()) this.scheduleIdle(runtime);
+    }
   }
 
   async currentFilePath(runtime) {

@@ -40,9 +40,10 @@ desktop page ┘                                         │
 
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
-and you do not add commands or event types beyond the documented set: v1.5.1
-has 17 commands (the additive, capability-gated `session.autocomplete` joined
-the frozen base set), 8 error codes, 23 capability keys and 9 event types.
+and you do not add commands or event types beyond the documented set: v1.5.2
+has 18 commands (the additive, capability-gated `session.autocomplete` and
+`session.command` joined the frozen base set), 8 error codes, 24 capability
+keys and 9 event types.
 
 Adding a harness has two parts:
 
@@ -182,6 +183,7 @@ return the documented `data` objects and call `host.publish()`.
 | `workspace.browse` | `workspaceBrowse` | `browse` | `{ path, parent, entries, truncated? }` |
 | `interactions.answer` | `interactionsAnswer` | `interactions` | `{ sessionId, interactionId, status, answer }` |
 | `alerts.watch` | built in (`alertsSnapshot` hook) | `alerts` | `{ watching, pending, activeRuns }` |
+| `session.command` | `sessionCommand` | `hostCommands` | `{ sessionId, matched, command? }` |
 
 The server validates parameters before your handler runs. Handler parameters
 are already normalized, for example `params.filter` defaults to `active` and
@@ -190,13 +192,33 @@ are already normalized, for example `params.filter` defaults to `active` and
 `session.autocomplete` (v1.5.1) is optional: advertise
 `capabilities.autocomplete: true` only when your harness has prompt-capable `/`
 candidates and implement `sessionAutocomplete(params, ctx)` returning
-`{ sessionId, trigger: '/', candidates: [{ kind, name, description?, insertText }] }`
+`{ sessionId, trigger: '/', candidates: [{ kind, name, label?, description?, insertText }] }`
 for the session scope, with `insertText` the complete replacement text
-including the leading `/` and trailing space. List only candidates a sent prompt
-can expand or execute; the harness's own host commands belong only when they
-work through `session.prompt`. Adapters without candidates advertise
-`autocomplete: false` and omit the handler. Contract:
+including the leading `/` and trailing space and `label` the optional visible
+row title. Without `include`, list only candidates a sent prompt can expand or
+execute (DSH user-invocable skills; Pi prompt templates, extension commands and
+skills). Adapters without candidates advertise `autocomplete: false` and omit
+the handler. Contract:
 [`docs/host-protocol.md`](host-protocol.md) sections 8.10 and 9.13.
+
+`session.command` and host-command autocomplete (v1.5.2) are optional:
+advertise `capabilities.hostCommands: true` only when your harness can
+enumerate its non-skill composer commands and run one complete slash-command
+line itself, then implement `sessionCommand(params, ctx)` returning
+`{ sessionId, matched, command? }`. With `include: ["commands"]` the
+`sessionAutocomplete` handler prepends its host-command group (DSH web order
+and labels; Pi's `compact` built-in) before the v1.5.1 catalog and ranks the
+groups independently. `matched: false` must have no side effects and no
+consumed uploads so the client falls through to `session.prompt`; matched
+success/error results carry `{ name, kind, text? }`. Hosts without such
+commands advertise `hostCommands: false` (old hosts omit the key) and clients
+then never send `include` or `session.command`. `normalizeInteraction` passes
+the additive `detailFormat` field through; hosts that present a Markdown
+`detail` (DSH's plan review) set `detailFormat: "markdown"`, and the
+whole-plan client rule relies on the complete parsed `tool.input` rule
+(protocol sections 8.4 and 8.6). Contract:
+[`docs/host-protocol.md`](host-protocol.md) sections 8.4, 8.6, 8.10, 9.13 and
+9.18.
 
 After the handler returns, the server also checks the result shape. A handler
 that returns an object of the wrong shape, or throws a non-`HostError`, becomes
@@ -224,7 +246,7 @@ flags before validating parameters, so a disabled feature always fails with
 request is also malformed.
 
 Capabilities are normalised to the complete set below. Missing keys become
-`false`; unknown keys are ignored. `/info` and `hello` always contain all 20
+`false`; unknown keys are ignored. `/info` and `hello` always contain all 24
 keys.
 
 | Capability | Meaning | Implement when | v1 harnesses |
@@ -251,6 +273,7 @@ keys.
 | `agentUpdates` | Host emits normalized subagent and Agent Teams updates as collapsed `notice` transcript items with an `agentUpdate` payload (host-protocol section 8.9) | You can read your harness's durable main-session records for subagent settlements, agent/team messages or team creation cards and normalize them with `normalizeTranscriptItem` | DSH: `true`; Pi: `false` (no subagent/agent-team runtime) |
 | `fileDownload` | `GET /agentlan/v1/download` streams any regular readable host file to an authenticated LAN client | Built into `HostServer`; advertise `true` when the host should offer local-file downloads | DSH, Pi: `true` (shared server) |
 | `questionCustomAnswers` | Option-based question interactions may carry `allowCustom`/`multiSelect`/`allowEmpty` and accept `custom` typed answers plus `selected` option ids (host-protocol section 8.6) | Advertise `true` only if your harness accepts DSH web-style custom option answers, multi-select labels and skip; emit the additive fields on `choice` interactions/questions and map answers to your harness | DSH: `true`; Pi: `false` (no ask-questions batch/custom option row) |
+| `hostCommands` | The composer offers non-skill host commands (`session.autocomplete` with `include: ["commands"]` and `session.command`); v1.5.2 additive | You can enumerate the session's command catalog without activating a cold agent/session and execute one complete slash-command line; implement `sessionCommand` and prepend host candidates when `include` contains `"commands"` | DSH: `true` when its `commands` service and agent-resolution path are mounted (DSH web order, `/export` excluded); Pi: `true` (`/compact` built-in only) |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
 the actions a client offers are exactly those its host advertises through
@@ -313,6 +336,8 @@ shared capability table:
 | `agentUpdates` | `agent updates` |
 | `fileDownload` | `downloading host files` |
 | `questionCustomAnswers` | `custom question answers` |
+| `autocomplete` | `skill and tool autocomplete` |
+| `hostCommands` | `host commands` |
 
 Examples:
 
@@ -965,7 +990,7 @@ host = createHostServer({
   version: '0.1.0',
   port: Number(process.env.ACME_PORT ?? 3091),
   pinFile: defaultPinPath('acme'),
-  capabilities: { /* all 20 flags */ },
+  capabilities: { /* all 24 flags */ },
   models: [{ id: 'acme-small', label: 'Acme Small' }],
   thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
   defaultModel: 'acme-small',
@@ -1434,7 +1459,7 @@ calls in `adapter.calls` so you can assert which handler the server reached.
 | `host` | `'0.0.0.0'` | Bind address. Tests use `127.0.0.1`. |
 | `port` | `0` | TCP port. Hosts pass their default (DSH `3083`, Pi `7691`); tests use `0`. |
 | `pinFile` or `pin` | one required | PIN file mode `0600`; `pin` is a fixed six-digit string for tests/ephemeral hosts. |
-| `capabilities` | all false | Normalized to the full 18-key set. |
+| `capabilities` | all false | Normalized to the full 24-key set. |
 | `models`, `thinking`, `defaultModel`, `defaultThinking` | empty | Surfaced in `hello` (and capabilities in both `/info` and `hello`); set picker capabilities only with a working catalog. |
 | `adapter` | required | Command handlers and optional hooks. |
 | `mdns` | enabled | `false` disables; object accepts `name`, `hostLabel`, `addresses`. |

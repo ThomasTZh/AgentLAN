@@ -151,7 +151,8 @@ function skippedAnswer(id) {
  *
  * Mapping (with the additive `questionCustomAnswers` capability):
  *  - single question, plan-review intent -> generic `questions` batch with one
- *    nested choice (detail carries the plan; no custom row)
+ *    nested choice (detail carries the plan Markdown with `detailFormat:
+ *    "markdown"`; no custom row)
  *  - single single-select question with options -> `choice` with
  *    `allowCustom: true` and `allowEmpty: true`
  *  - single multi-select question with options -> `choice` with
@@ -190,7 +191,10 @@ export function normalizeQuestionRequest(request, { id, now = Date.now(), allowC
           kind: 'questions',
           title: header ?? 'Plan review',
           prompt,
-          ...(detail === undefined ? {} : { detail }),
+          // Additive v1.5.2: the plan-review detail is the full plan Markdown
+          // from exit_plan_mode; clients that know detailFormat render it as
+          // Markdown, old clients keep the plain-text rendering.
+          ...(detail === undefined ? {} : { detail, detailFormat: 'markdown' }),
           questions: [{ id: question.id, prompt, kind: 'choice', options, required: true }],
           createdAt: now,
         },

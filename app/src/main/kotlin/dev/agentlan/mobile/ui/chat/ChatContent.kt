@@ -1387,11 +1387,42 @@ private fun TranscriptItemRow(
         // advertise agentUpdates, keep the existing notice rendering.
         item.kind == "notice" || item.kind == "error" -> SystemRow(item = item, state = state, actions = actions)
         item.role == "user" -> UserRow(item = item, state = state, actions = actions)
-        else -> AssistantRow(
-            item = item,
-            state = state,
-            actions = actions,
-            showWorkDetailsSeparator = showWorkDetailsSeparator,
+        else -> {
+            // A plan-mode tool that presents the whole plan renders the plan
+            // Markdown at its transcript position instead of a raw tool row.
+            val plan = PlanMarkdown.planOf(item)
+            if (plan != null) {
+                PlanRow(item = item, plan = plan, actions = actions)
+            } else {
+                AssistantRow(
+                    item = item,
+                    state = state,
+                    actions = actions,
+                    showWorkDetailsSeparator = showWorkDetailsSeparator,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A complete plan presented by a plan-mode tool (`exit_plan_mode`, protocol
+ * 8.4/8.10): the plan Markdown rendered with the same MarkdownView as an
+ * assistant answer. Raw JSON arguments, the tool output string and the tool
+ * name are never shown.
+ */
+@Composable
+private fun PlanRow(item: TranscriptItem, plan: PlanDocument, actions: ChatActions) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("plan-${item.id}"),
+    ) {
+        MarkdownView(
+            text = plan.markdown,
+            onCopyCode = actions.onCopyCode,
+            onLinkClick = actions.onLinkClick,
+            modifier = Modifier.testTag("plan-markdown-${item.id}"),
         )
     }
 }
@@ -2490,7 +2521,11 @@ private fun AutocompleteCandidateRow(
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            text = candidate.name.ifBlank { candidate.insertText.ifBlank { "Suggestion" } },
+            // Host command faces carry a visible title (for example "Plan");
+            // otherwise the candidate name is the row title. Unknown kinds keep
+            // rendering generically.
+            text = candidate.label?.takeIf { it.isNotBlank() }
+                ?: candidate.name.ifBlank { candidate.insertText.ifBlank { "Suggestion" } },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else null,

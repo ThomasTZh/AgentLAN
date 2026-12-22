@@ -246,6 +246,16 @@ fun ApprovalSheetContent(
      * usable in tests.
      */
     questionCustomAnswers: Boolean = true,
+    /**
+     * Copy handler for Markdown detail code blocks. Defaults keep existing
+     * callers and tests compiling; ChatScreen wires it to the clipboard.
+     */
+    onCopyCode: (String) -> Unit = {},
+    /**
+     * Link interceptor for Markdown detail links; null opens links normally.
+     * Only used when [Interaction.detailFormat] is `"markdown"`.
+     */
+    onLinkClick: ((String) -> Boolean)? = null,
 ) {
     val enabled = online && !submitting
     val title = interaction.title?.takeIf { it.isNotBlank() } ?: defaultInteractionTitle(interaction.kind)
@@ -294,12 +304,26 @@ fun ApprovalSheetContent(
             )
         }
         interaction.detail?.takeIf { it.isNotBlank() }?.let { detail ->
-            Text(
-                detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            if (interaction.detailFormat == "markdown") {
+                // Additive v1.5.2: a host that marks the detail as Markdown (the
+                // DSH plan review plan) gets the full Markdown view; absent or
+                // unknown formats keep the plain small text below.
+                MarkdownView(
+                    text = detail,
+                    onCopyCode = onCopyCode,
+                    onLinkClick = onLinkClick,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .testTag("approval-detail-markdown"),
+                )
+            } else {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
         if (expiresAt != null) {
             val remaining = expiresAt - nowMs

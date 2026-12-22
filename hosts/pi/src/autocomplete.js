@@ -1,18 +1,20 @@
 /**
  * Pi `/` autocomplete candidates for the AgentLAN composer.
  *
- * Pi's RPC `get_commands` reports exactly the prompt-capable part of the Pi
- * TUI `/` menu: extension commands, prompt templates and skills (`skill:name`).
- * Built-in TUI commands (`/model`, `/hotkeys`, ...) are deliberately absent
- * from `get_commands` because they cannot run through a prompt, and AgentLAN
- * sends prompt text, so this module keeps that subset.
+ * Pi's RPC `get_commands` reports the prompt-capable part of the Pi TUI `/`
+ * menu: extension commands, prompt templates and skills (`skill:name`).
+ * Built-in TUI commands are absent from `get_commands` because they are handled
+ * by the TUI itself, not by prompt text. Since v1.5.2 AgentLAN also offers the
+ * one built-in with a safe RPC mapping, `/compact`, through `session.command`;
+ * the host command candidate is prepended when `include: ["commands"]` is
+ * requested and the host advertises `hostCommands`.
  *
  * Candidate ordering and the source-tag annotations mirror Pi's own command
- * menu: prompt templates, then extension commands, then skills; descriptions
- * carry the `[u]`/`[p]`/`[t]` (plus `npm:`/`git:` for package sources) prefix
- * Pi's autocomplete adds. Filtering is a case-insensitive ordered subsequence
- * match where skill names are tried by their bare name before their full
- * `skill:name`, as Pi's TUI does.
+ * menu: built-in host commands, then prompt templates, then extension
+ * commands, then skills; descriptions carry the `[u]`/`[p]`/`[t]` (plus
+ * `npm:`/`git:` for package sources) prefix Pi's autocomplete adds. Filtering
+ * is a case-insensitive ordered subsequence match where skill names are tried
+ * by their bare name before their full `skill:name`, as Pi's TUI does.
  */
 
 import os from 'node:os';
@@ -20,6 +22,23 @@ import { PiRpcClient } from './pi-rpc.js';
 
 /** Menu order for the prompt-capable command groups (Pi's TUI order). */
 const SOURCE_ORDER = Object.freeze({ prompt: 0, extension: 1, skill: 2 });
+
+/**
+ * Pi built-in TUI commands AgentLAN offers as composer candidates.
+ *
+ * `/compact` is the only built-in with a direct, safe RPC mapping (`compact`)
+ * and no phone duplicate. Pi's other built-ins are TUI/host-admin surfaces or
+ * duplicate the phone's Model/Thinking/Rename/session controls and stay out.
+ * Built-ins carry no autocomplete source tag in Pi's menu.
+ */
+export const PI_HOST_COMMANDS = Object.freeze([
+  Object.freeze({
+    kind: 'command',
+    name: 'compact',
+    description: 'Manually compact the session context',
+    insertText: '/compact ',
+  }),
+]);
 
 function normalizeSource(command) {
   if (command?.source === 'prompt' || command?.source === 'extension' || command?.source === 'skill') return command.source;
@@ -50,11 +69,19 @@ function annotatedDescription(description, sourceInfo) {
 /**
  * Build Pi candidates from `get_commands` rows. Rows keep their prompt-
  * template/extension/skill order and duplicate names keep the first row.
+ * With `includeCommands`, the Pi built-in host command candidates come first
+ * (Pi TUI order: built-ins before prompt templates, extensions and skills);
+ * a prompt-capable row with the same name as a built-in is dropped so one row
+ * remains and it routes to the built-in, as Pi TUI does for conflicting
+ * extension commands.
  *
  * @param {unknown} rawCommands
+ * @param {{ includeCommands?: boolean }} [options]
  * @returns {{ kind: string, name: string, description?: string, insertText: string }[]}
  */
-export function buildPiAutocompleteCandidates(rawCommands) {
+export function buildPiAutocompleteCandidates(rawCommands, { includeCommands = false } = {}) {
+  const candidates = includeCommands ? PI_HOST_COMMANDS.map((candidate) => ({ ...candidate })) : [];
+  const seen = new Set(candidates.map((candidate) => candidate.name));
   const rows = [];
   let index = 0;
   for (const command of Array.isArray(rawCommands) ? rawCommands : []) {
@@ -67,8 +94,6 @@ export function buildPiAutocompleteCandidates(rawCommands) {
   rows.sort((left, right) =>
     (SOURCE_ORDER[left.source] ?? 1) - (SOURCE_ORDER[right.source] ?? 1) || left.index - right.index,
   );
-  const candidates = [];
-  const seen = new Set();
   for (const row of rows) {
     if (seen.has(row.name)) continue;
     seen.add(row.name);
@@ -209,11 +234,12 @@ export async function probePiCommands({
  * @param {string} sessionId
  * @param {unknown} rawCommands
  * @param {string | undefined} query
+ * @param {{ includeCommands?: boolean }} [options]
  */
-export function piAutocompleteResult(sessionId, rawCommands, query) {
+export function piAutocompleteResult(sessionId, rawCommands, query, options = {}) {
   return {
     sessionId,
     trigger: '/',
-    candidates: filterPiAutocompleteCandidates(buildPiAutocompleteCandidates(rawCommands), query),
+    candidates: filterPiAutocompleteCandidates(buildPiAutocompleteCandidates(rawCommands, options), query),
   };
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.agentlan.mobile"
         minSdk = 29
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.5.1"
+        versionCode = 9
+        versionName = "1.5.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

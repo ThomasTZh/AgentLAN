@@ -154,6 +154,13 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     selectModel: [],
     sessionLocalSelections: [],
     listSkills: [],
+    listCommands: [],
+    executeCommands: [],
+    acquireScopes: [],
+    disposeScopes: [],
+    observeSessions: [],
+    observationDisposals: [],
+    resolveAgent: [],
     agentDefaultSaves: 0,
     create: [],
     archive: [],
@@ -291,7 +298,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     return derivePreset(permissionKnobs(row));
   }
 
-  function addSession({ id, title, cwd, createdAt = baseTime, updatedAt = baseTime, running = false, origin, parentSession, events = [], modelSelection, blank = false } = {}) {
+  function addSession({ id, title, cwd, createdAt = baseTime, updatedAt = baseTime, running = false, origin, parentSession, events = [], modelSelection, blank = false, agentPreset = 'general' } = {}) {
     sessionSeq += 1;
     const sessionId = id ?? `dsh_s_${sessionSeq}`;
     const resolvedCwd = path.resolve(cwd ?? projectA);
@@ -316,6 +323,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       events: Array.isArray(events) ? events.map((event) => ({ ...event })) : [],
       seq: -1,
       time: baseTime,
+      agentPreset,
       modelSelection: modelSelection ?? { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' } },
     };
     for (const event of row.events) {
@@ -331,6 +339,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       // services read the session's immutable header cwd.
       session: { id: sessionId, header: { id: sessionId, cwd: resolvedCwd } },
       status: running ? 'running' : 'idle',
+      agentPreset,
     });
     return row;
   }
@@ -550,6 +559,24 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       if (!agent) throw new RemoteError('session/not-found', `session "${request.sessionId}" not found (not attached)`, { sessionId: request.sessionId });
       return { accepted: true };
     },
+    // Resolve or resume one ordinary Session: the command path activates a
+    // cold session like a prompt does. Real DSH throws the session error.
+    async resolveAgent(sessionId) {
+      calls.resolveAgent.push(sessionId);
+      const row = sessions.get(sessionId);
+      if (!row) throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId });
+      let agent = agentsMap.get(sessionId);
+      if (!agent) {
+        agent = {
+          id: sessionId,
+          session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
+          status: row.running ? 'running' : 'idle',
+          agentPreset: row.agentPreset,
+        };
+        agentsMap.set(sessionId, agent);
+      }
+      return agent;
+    },
     async rename(request) {
       calls.rename.push({ sessionId: request.sessionId, title: request.title });
       const row = sessions.get(request.sessionId);
@@ -685,10 +712,114 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     },
   };
 
+  // DSH's `commands` registry in miniature: a global layer plus per-preset
+  // scope layers (the `general` preset mounts `/plan` and `/compact`), merged
+  // by the exact scope passed to `list`/`execute`. `list(undefined)` is the
+  // global catalog only; a live Agent or a preset scope lease key sees both.
+  const commandCatalog = {
+    global: [
+      { name: 'feedback', description: 'Record feedback about this session', definitionId: '@deepseek-ai/dsh-command-feedback' },
+      { name: 'goal', description: 'Set or view the goal for a long-running task', definitionId: '@deepseek-ai/dsh-command-goal' },
+      { name: 'permission', description: 'Switch the permission preset (sandbox mode + approval policy)', definitionId: '@deepseek-ai/dsh-permission-presets' },
+      { name: 'export', description: 'Download this Session log as a ZIP archive', definitionId: '@deepseek-ai/dsh-session-log-export' },
+    ],
+    presets: {
+      general: [
+        { name: 'compact', description: 'Compact older conversation history', definitionId: '@deepseek-ai/dsh-command-compact' },
+        { name: 'plan', description: 'Enter or leave plan mode', definitionId: '@deepseek-ai/dsh-plan-mode' },
+      ],
+    },
+    error: null,
+    executeError: null,
+    presetError: null,
+    results: new Map(),
+  };
+  const leasePresets = new Map();
+
+  function commandScopePreset(scope) {
+    if (scope === undefined) return undefined;
+    if (leasePresets.has(scope)) return leasePresets.get(scope);
+    if (scope && typeof scope === 'object' && typeof scope.id === 'string' && agentsMap.get(scope.id) === scope) {
+      return sessions.get(scope.id)?.agentPreset;
+    }
+    return undefined;
+  }
+
+  /** Effective name-sorted command descriptors for one scope, like DSH's `commands.list`. */
+  function commandRowsFor(scope) {
+    const presetId = commandScopePreset(scope);
+    const rows = [
+      ...clone(commandCatalog.global),
+      ...(presetId !== undefined ? clone(commandCatalog.presets[presetId] ?? []) : []),
+    ];
+    return rows.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  }
+
+  const commands = {
+    list(scope) {
+      calls.listCommands.push(scope === undefined ? null : `preset:${commandScopePreset(scope) ?? 'none'}`);
+      if (commandCatalog.error !== null) throw commandCatalog.error;
+      return commandRowsFor(scope);
+    },
+    find(agent, name) {
+      return commandRowsFor(agent).find((row) => row.name === name);
+    },
+    async execute(agent, line, attachments = [], signal) {
+      calls.executeCommands.push({ sessionId: agent?.id ?? null, line, attachments: clone(attachments), hasSignal: Boolean(signal) });
+      if (commandCatalog.executeError !== null) throw commandCatalog.executeError;
+      if (signal?.aborted) throw new Error('command aborted');
+      const trimmed = String(line ?? '').trim();
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(trimmed);
+      if (match === null) return undefined;
+      const row = commandRowsFor(agent).find((entry) => entry.name === match[1]);
+      if (row === undefined) return undefined;
+      const configured = commandCatalog.results.get(row.name);
+      if (typeof configured === 'function') return configured({ agent, line: trimmed, attachments });
+      return { commandId: `cmd-${row.name}`, result: clone(configured ?? { kind: 'success' }) };
+    },
+  };
+
+  const agentPresets = {
+    defaultId: 'general',
+    async acquireScope(id) {
+      const presetId = id ?? this.defaultId;
+      calls.acquireScopes.push(presetId);
+      if (commandCatalog.presetError) throw commandCatalog.presetError;
+      const key = { presetId };
+      leasePresets.set(key, presetId);
+      return {
+        key,
+        async [Symbol.asyncDispose]() {
+          calls.disposeScopes.push(presetId);
+          leasePresets.delete(key);
+        },
+      };
+    },
+  };
+
   const sessionQuery = {
     async listSessions(signal) {
       void signal;
       return [...sessions.values()].map((row) => ({ header: sessionHeaderOf(row), live: true, persisted: true }));
+    },
+    // Cold-read observation lease: the caller reads projections (incl. the
+    // session's agent preset) and releases it with Symbol.dispose.
+    async observeSession(sessionId) {
+      calls.observeSessions.push(sessionId);
+      const row = sessions.get(sessionId);
+      if (!row) {
+        const error = new Error(`session "${sessionId}" not found`);
+        error.name = 'SessionQueryError';
+        error.code = 'SESSION_QUERY_SESSION_NOT_FOUND';
+        throw error;
+      }
+      return {
+        header: sessionHeaderOf(row),
+        projections: { values: { agentPreset: row.agentPreset, workingDirectory: row.header.cwd } },
+        [Symbol.dispose]: () => {
+          calls.observationDisposals.push(sessionId);
+        },
+      };
     },
     async readSession(sessionId) {
       const row = sessions.get(sessionId);
@@ -951,6 +1082,8 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     agents: agentRegistry,
     sessionQuery,
     sessionSkillCatalog,
+    commands,
+    agentPresets,
     sessionTitle,
     agentDefaultModel,
     approval,
@@ -1057,8 +1190,19 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
         id: sessionId,
         session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
         status: row.running ? 'running' : 'idle',
+        agentPreset: row.agentPreset,
       });
     },
+    /** Change the agent preset a (cold or live) session's scope resolves to. */
+    setAgentPreset(sessionId, agentPreset) {
+      const row = sessions.get(sessionId);
+      if (!row) return;
+      row.agentPreset = agentPreset;
+      const agent = agentsMap.get(sessionId);
+      if (agent) agent.agentPreset = agentPreset;
+    },
+    /** Fixture-only DSH command registry state (`global`, `presets`, `error`, `executeError`, `results`). */
+    commandCatalog,
     permissionOf(sessionId) {
       const row = sessions.get(sessionId);
       return row ? { ...permissionKnobs(row), preset: rowPermissionValue(row) } : undefined;

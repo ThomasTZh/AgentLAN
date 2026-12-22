@@ -504,7 +504,10 @@ class ChatController(
         if (query.length > ComposerAutocomplete.MAX_QUERY_CHARS) {
             return AutocompleteFetchResult(error = "Autocomplete query is too long.")
         }
-        return when (val result = commands.sessionAutocomplete(sessionId, query)) {
+        // Additive v1.5.2: ask for the host-command catalog only when the host
+        // advertises hostCommands; older hosts keep the v1.5.1 request.
+        val includeCommands = current.capabilities.hostCommands
+        return when (val result = commands.sessionAutocomplete(sessionId, query, includeCommands)) {
             is HostResult.Ok -> AutocompleteFetchResult(result.value.candidates)
             is HostResult.Err -> AutocompleteFetchResult(error = result.message)
         }
@@ -845,8 +848,60 @@ class ChatController(
         if (text.isBlank() && readyIds.isEmpty()) return "Type a message or add an attachment."
         if (text.length > 200_000) return "That message is too long (200,000 characters max)."
         val editId = current.composer.editing?.messageId
+        val trimmed = text.trim()
 
         _state.update { it.copy(composer = it.composer.copy(sending = true), notice = null, runError = null) }
+
+        // Additive v1.5.2: a normal send whose trimmed line starts with `/` is
+        // tried as a host command first when the host advertises hostCommands.
+        // `matched: false` has no side effects and falls through to the prompt
+        // path below with the original text and attachments. Edits never route
+        // to host commands.
+        if (editId == null && current.capabilities.hostCommands && trimmed.startsWith("/")) {
+            when (val reply = commands.sessionCommand(sessionId, trimmed, readyIds)) {
+                is HostResult.Err -> {
+                    _state.update { it.copy(composer = it.composer.copy(sending = false)) }
+                    return reply.message
+                }
+
+                is HostResult.Ok -> {
+                    val commandReply = reply.value
+                    if (!commandReply.matched) {
+                        // Not a host command: the same text is sent as a prompt below.
+                    } else if (commandReply.command == null) {
+                        _state.update { it.copy(composer = it.composer.copy(sending = false)) }
+                        return "The host sent an unexpected reply to session.command."
+                    } else if (commandReply.command.kind == "success") {
+                        // The host consumed the uploads and ran the command. No
+                        // active run is started and no prompt was submitted.
+                        _state.update { state ->
+                            state.copy(
+                                composer = state.composer.copy(
+                                    text = "",
+                                    attachments = emptyList(),
+                                    editing = null,
+                                    editDraft = "",
+                                    sending = false,
+                                    draftLoaded = true,
+                                ),
+                                notice = commandReply.command.text?.takeIf { it.isNotBlank() },
+                            )
+                        }
+                        attachmentBytes.clear()
+                        cache.clearDraft(connectionId, sessionId)
+                        persistSnapshot()
+                        return null
+                    } else {
+                        // A completed command error keeps the draft and
+                        // attachments (the host kept the uploads too).
+                        _state.update { it.copy(composer = it.composer.copy(sending = false)) }
+                        return commandReply.command.text?.takeIf { it.isNotBlank() }
+                            ?: "/${commandReply.command.name.ifBlank { "command" }} failed"
+                    }
+                }
+            }
+        }
+
         return when (val result = commands.sessionPrompt(
             sessionId = sessionId,
             text = text.takeIf { it.isNotBlank() },

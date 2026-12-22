@@ -98,6 +98,64 @@ test('Pi autocomplete result carries the trigger and session scope', () => {
   });
 });
 
+test('Pi host command candidate is the compact built-in, first in the menu', () => {
+  const candidates = buildPiAutocompleteCandidates(COMMANDS, { includeCommands: true });
+  assert.deepEqual(candidates, [
+    { kind: 'command', name: 'compact', description: 'Manually compact the session context', insertText: '/compact ' },
+    { kind: 'command', name: 'fix-tests', description: '[p] Fix failing tests', insertText: '/fix-tests ' },
+    { kind: 'command', name: 'deploy', description: '[u] Deploy the app', insertText: '/deploy ' },
+    { kind: 'skill', name: 'skill:pdf-tools', description: '[u] Extract text from PDFs', insertText: '/skill:pdf-tools ' },
+  ]);
+
+  // A prompt-capable row named compact is dropped when the built-in is offered
+  // (one row, routed to the built-in), and kept when it is not.
+  const conflicting = [
+    { name: 'compact', description: 'Template compact', source: 'prompt', sourceInfo: { source: 'local', scope: 'user' } },
+    { name: 'deploy', description: 'Deploy the app', source: 'extension', sourceInfo: { source: 'local', scope: 'user' } },
+  ];
+  assert.deepEqual(
+    buildPiAutocompleteCandidates(conflicting, { includeCommands: true }).map((item) => item.name),
+    ['compact', 'deploy'],
+  );
+  assert.deepEqual(
+    buildPiAutocompleteCandidates(conflicting).map((item) => `${item.name}:${item.description}`),
+    ['compact:[u] Template compact', 'deploy:[u] Deploy the app'],
+  );
+});
+
+test('session.autocomplete offers the compact built-in only with include', async (t) => {
+  const env = await createPiHost(t);
+  assert.equal(env.hello.capabilities.hostCommands, true);
+
+  const skillsOnly = await env.ws.request('session.autocomplete', { sessionId: env.sessionId });
+  assert.deepEqual(skillsOnly.candidates.map((item) => item.name), ['fix-tests', 'deploy', 'skill:pdf-tools']);
+
+  const unknownInclude = await env.ws.request('session.autocomplete', { sessionId: env.sessionId, include: ['future'] });
+  assert.deepEqual(unknownInclude.candidates.map((item) => item.name), ['fix-tests', 'deploy', 'skill:pdf-tools']);
+
+  const withCommands = await env.ws.request('session.autocomplete', { sessionId: env.sessionId, include: ['commands'] });
+  assert.deepEqual(withCommands.candidates, [
+    { kind: 'command', name: 'compact', description: 'Manually compact the session context', insertText: '/compact ' },
+    { kind: 'command', name: 'fix-tests', description: '[p] Fix failing tests', insertText: '/fix-tests ' },
+    { kind: 'command', name: 'deploy', description: '[u] Deploy the app', insertText: '/deploy ' },
+    { kind: 'skill', name: 'skill:pdf-tools', description: '[u] Extract text from PDFs', insertText: '/skill:pdf-tools ' },
+  ]);
+
+  const comp = await env.ws.request('session.autocomplete', { sessionId: env.sessionId, query: 'comp', include: ['commands'] });
+  assert.deepEqual(comp.candidates.map((item) => item.name), ['compact']);
+
+  // The built-in is not offered when the advertised capability is disabled.
+  env.host.host.server.applyCatalog({
+    capabilities: { ...env.host.host.server.capabilities, hostCommands: false },
+  });
+  const gated = await env.ws.request('session.autocomplete', { sessionId: env.sessionId, include: ['commands'] });
+  assert.deepEqual(gated.candidates.map((item) => item.name), ['fix-tests', 'deploy', 'skill:pdf-tools']);
+  await assert.rejects(
+    env.ws.request('session.command', { sessionId: env.sessionId, line: '/compact' }),
+    (error) => error.code === 'not-supported' && error.message === 'Not supported yet: host commands.',
+  );
+});
+
 async function createPiHost(t, { stubEnv = {} } = {}) {
   const host = await startTestPiHost({
     stubEnv: { STUB_PI_COMMANDS: JSON.stringify(COMMANDS), ...stubEnv },

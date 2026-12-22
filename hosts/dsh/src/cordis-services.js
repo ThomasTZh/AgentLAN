@@ -515,6 +515,9 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     // The session-addressed skill catalog is the prompt-capable part of DSH
     // web's `/` menu; without it the composer has no DSH candidates.
     autocomplete: Boolean(readService(ctx, 'sessionSkillCatalog')),
+    // Host commands need DSH's command registry and an agent-resolution path
+    // (`sessionController.resolveAgent` activates a cold session like a prompt).
+    hostCommands: Boolean(readService(ctx, 'commands')) && Boolean(readService(ctx, 'sessionController')),
   };
 
   async function listSessions({ signal } = {}) {
@@ -703,6 +706,175 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
         ...(typeof skill.path === 'string' && skill.path.length > 0 ? { path: skill.path } : {}),
         ...(typeof skill.whenToUse === 'string' && skill.whenToUse.length > 0 ? { whenToUse: skill.whenToUse } : {}),
       }));
+  }
+
+  /** Normalize DSH `commands/list` descriptors to the seam shape. */
+  function normalizeCommandDescriptors(raw) {
+    const rows = [];
+    for (const descriptor of Array.isArray(raw) ? raw : []) {
+      if (!descriptor || typeof descriptor !== 'object') continue;
+      if (typeof descriptor.name !== 'string' || descriptor.name.length === 0) continue;
+      rows.push({
+        name: descriptor.name,
+        description: typeof descriptor.description === 'string' ? descriptor.description : '',
+        ...(typeof descriptor.definitionId === 'string' && descriptor.definitionId.length > 0
+          ? { definitionId: descriptor.definitionId }
+          : {}),
+      });
+    }
+    return rows;
+  }
+
+  /** The attached DSH Agent for a session id, or undefined when it is cold. */
+  function liveAgentOf(sessionId) {
+    const agents = readService(ctx, 'agents');
+    try {
+      return agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * List the effective host command descriptors for one session without
+   * activating a cold Agent.
+   *
+   * A live Agent's scoped catalog is read directly. For a cold session the
+   * session projections give the agent preset, a short-lived preset scope
+   * lease provides that preset's mounted commands (the same cold-read pattern
+   * DSH's `skills/list` uses), and the lease is released in `finally`. A
+   * preset lease is opened only when the observation yields a non-empty
+   * preset string: a failed or missing observation/projection never passes
+   * `undefined` to `acquireScope`, because `acquireScope(undefined)` would
+   * silently open DSH's default preset and advertise commands the session may
+   * not have. Those cases, a missing preset registry, and an unavailable
+   * lease all fall back to the explicit `commands.list(undefined)` global
+   * catalog.
+   *
+   * @param {string} sessionId
+   * @returns {Promise<{ name: string, description: string, definitionId?: string }[]>}
+   */
+  async function listCommands(sessionId) {
+    const commands = readService(ctx, 'commands');
+    if (!commands || typeof commands.list !== 'function') {
+      throw new HostError('not-supported', 'Not supported yet: host commands.');
+    }
+    const live = liveAgentOf(sessionId);
+    if (live !== undefined) return normalizeCommandDescriptors(commands.list(live));
+
+    let observation;
+    let agentPreset;
+    let unresolvedReason;
+    try {
+      const query = sessionQuery();
+      if (query && typeof query.observeSession === 'function') {
+        observation = await query.observeSession(sessionId);
+        const projections = observation?.projections;
+        const values = projections && typeof projections === 'object' ? projections.values : undefined;
+        const preset = values && typeof values === 'object' ? values.agentPreset : undefined;
+        if (typeof preset === 'string' && preset.length > 0) agentPreset = preset;
+        else unresolvedReason = 'missing agentPreset projection';
+      } else {
+        unresolvedReason = 'sessionQuery unavailable';
+      }
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') throw new HostError('not-found', 'Chat not found.');
+      unresolvedReason = `observation failed: ${error?.message ?? String(error)}`;
+    } finally {
+      try {
+        observation?.[Symbol.dispose]?.();
+      } catch {
+        // observation release is best effort
+      }
+    }
+    if (unresolvedReason !== undefined) {
+      logger?.warn?.('agentlan: DSH agent preset unresolved for command catalog; using the global catalog', {
+        sessionId,
+        reason: unresolvedReason,
+      });
+    }
+
+    const presets = readService(ctx, 'agentPresets');
+    let lease;
+    if (agentPreset !== undefined && presets && typeof presets.acquireScope === 'function') {
+      try {
+        lease = await presets.acquireScope(agentPreset);
+      } catch (error) {
+        logger?.warn?.('agentlan: DSH preset scope unavailable for command catalog; using the global catalog', {
+          sessionId,
+          agentPreset,
+          message: error?.message ?? String(error),
+        });
+        lease = undefined;
+      }
+    }
+    try {
+      // list(undefined) is DSH's explicit global catalog; a lease key adds the preset scope.
+      return normalizeCommandDescriptors(commands.list(lease?.key));
+    } catch (error) {
+      throw mapDshError(error);
+    } finally {
+      try {
+        await lease?.[Symbol.asyncDispose]?.();
+      } catch {
+        // lease release is best effort
+      }
+    }
+  }
+
+  /**
+   * Execute one complete DSH slash-command line against a session.
+   *
+   * The Agent is resolved from the live registry, or resumed through
+   * `sessionController.resolveAgent` when the session is cold (the same
+   * activation a prompt performs). The returned result is DSH's
+   * `{ kind, text? }` command result, or undefined when the line does not
+   * resolve to an executable command.
+   *
+   * @param {{ sessionId: string, line: string, attachments?: object[], signal?: AbortSignal }} input
+   * @returns {Promise<{ kind: 'success' | 'error', text?: string } | undefined>}
+   */
+  async function executeCommand({ sessionId, line, attachments = [], signal } = {}) {
+    const commands = readService(ctx, 'commands');
+    if (!commands || typeof commands.execute !== 'function') {
+      throw new HostError('not-supported', 'Not supported yet: host commands.');
+    }
+    const useSignal = signalOf(signal);
+    let agent = liveAgentOf(sessionId);
+    if (agent === undefined) {
+      const ctrl = controller();
+      if (typeof ctrl.resolveAgent !== 'function') {
+        throw new HostError('not-supported', 'Not supported yet: host commands.');
+      }
+      let found;
+      try {
+        found = await ctrl.resolveAgent(sessionId);
+      } catch (error) {
+        throw mapDshError(error);
+      }
+      if (found && found.error) throw mapDshError(found.error);
+      agent = found?.agent ?? found;
+      if (!agent) throw new HostError('not-found', 'Chat not found.');
+    }
+    let outcome;
+    try {
+      outcome = await commands.execute(agent, line, Array.isArray(attachments) ? attachments : [], useSignal);
+    } catch (error) {
+      const mapped = mapDshError(error);
+      if (mapped !== error) throw mapped;
+      throw new HostError(
+        'bad-request',
+        typeof error?.message === 'string' && error.message.length > 0
+          ? error.message
+          : 'The DSH command failed.',
+      );
+    }
+    if (outcome === undefined || outcome === null) return undefined;
+    const result = outcome.result ?? outcome;
+    if (!result || typeof result !== 'object' || (result.kind !== 'success' && result.kind !== 'error')) {
+      throw new Error('DSH commands.execute returned an invalid result');
+    }
+    return { kind: result.kind, ...(typeof result.text === 'string' ? { text: result.text } : {}) };
   }
 
   async function searchSessions(query) {
@@ -1237,6 +1409,8 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     listSessions,
     getSession,
     listSkills,
+    listCommands,
+    executeCommand,
     searchSessions,
     createSession,
     readSessionEvents,

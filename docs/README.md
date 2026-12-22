@@ -6,16 +6,16 @@ AgentLAN is one local-network-only Android chat app for the DSH and Pi harnesses
 
 | Document | What it covers |
 | --- | --- |
-| [Release notes](../RELEASE-NOTES.md) | Current v1.5.1 assets, checksum, what changed and notes |
-| [Product brief](product-brief.md) | Settled v1 and v1.1-v1.5.1 decisions: behaviour, non-goals, platform and testing policy (v1.5.1 section 23, v1.5 22, v1.4 21, v1.3 20, v1.2 19) |
-| [Theme tokens](theme.md) | v1.0 token record, WCAG ratios, Material 3 mapping; v1.2-v1.5.1 mappings in sections 7-11 |
-| [v1.1 interaction specification](v1.1-interaction-spec.md) | v1.1 source of truth (palette, Work details, symbol-only actions, nearby permission UX, shutdown, per-model thinking); v1.4 supersedes Jump to latest, v1.5 revises ticks and bubbles, v1.5.1 adds composer autocomplete, code line numbers and expansion |
+| [Release notes](../RELEASE-NOTES.md) | Current v1.5.2 assets, checksum, what changed and notes |
+| [Product brief](product-brief.md) | Settled v1 and v1.1-v1.5.2 decisions: behaviour, non-goals, platform and testing policy (v1.5.2 section 24, v1.5.1 23, v1.5 22, v1.4 21, v1.3 20, v1.2 19) |
+| [Theme tokens](theme.md) | v1.0 token record, WCAG ratios, Material 3 mapping; v1.2-v1.5.1 mappings in sections 7-11; v1.5.2 control reuse and no new tokens (section 12) |
+| [v1.1 interaction specification](v1.1-interaction-spec.md) | v1.1 source of truth (palette, Work details, symbol-only actions, nearby permission UX, shutdown, per-model thinking); v1.4 supersedes Jump to latest, v1.5 revises ticks and bubbles, v1.5.1 adds composer autocomplete, code line numbers and expansion, v1.5.2 adds host-command autocomplete and plan Markdown rendering |
 | [Host protocol v1](host-protocol.md) | Frozen wire contract: discovery, pairing, auth, HTTP API, WebSocket commands, data objects, events, adapter contract, conformance list |
 | [Install and run](install.md) | Environment, install/run/uninstall, DSH launch diagnostics and recovery, Pi launcher, first-run permissions, pairing, discovery, refused-connection troubleshooting |
 | [Adding a harness](adding-harnesses.md) | Adding an adapter: protocol, capabilities, thinking, catalog, timing, ticks, sandbox, agent updates, events, auth/upload/interaction handling, server options, tests and "not supported yet" |
 | [Security](security.md) | Trust model, LAN guard, PIN and sessions, nearby permission, rate limits, uploads and workspace boundaries, logging, background stop, residual risks |
-| [Testing](testing.md) | Policy, commands for every suite, coverage map, v1.5.1 results, device checks and artifact hygiene |
-| [Verification screenshots](verification/README.md) | Sanitised v1.5.1 screenshots and measurements; retained v1.0 icon checks |
+| [Testing](testing.md) | Policy, commands for every suite, coverage map, v1.5.2 results and device record (section 5.11; v1.5.1 record in 5.10), device checks and artifact hygiene |
+| [Verification screenshots](verification/README.md) | Sanitised v1.5.2 screenshots and measurements; retained v1.0 icon checks; earlier sets in repository history |
 | [Third-party notices](../THIRD_PARTY.md) | Attribution and licences for Pi, Android libraries, the Gradle wrapper and other components |
 | [License](../LICENSE) | MIT licence for original AgentLAN files (third-party exceptions in THIRD_PARTY.md) |
 | [README](../README.md) | Product overview, features, non-goals, install/run, verification and documentation map |
@@ -28,7 +28,8 @@ AgentLAN is one local-network-only Android chat app for the DSH and Pi harnesses
 | Writing or reviewing a host adapter | [Host protocol v1](host-protocol.md), [Adding a harness](adding-harnesses.md), [hosts/shared README](../hosts/shared/README.md) |
 | Reviewing security | [Security](security.md), host protocol sections 4-5 |
 | Building and verifying | [Testing](testing.md), [Install and run](install.md) |
-| Checking v1.5.1 changes | [Product brief](product-brief.md) section 23, [Theme tokens](theme.md) section 11, [Testing](testing.md) section 5.10, [Verification screenshots](verification/README.md), host protocol sections 7, 8.10 and 9.13-9.17, [Install and run](install.md), host READMEs |
+| Checking v1.5.2 changes (current release) | [Release notes](../RELEASE-NOTES.md), [Product brief](product-brief.md) section 24, [Theme tokens](theme.md) section 12, [Testing](testing.md) section 5.11, [Verification screenshots](verification/README.md), host protocol sections 7, 8.4, 8.6, 8.10, 9.13, 9.18 and 14, host READMEs |
+| Checking v1.5.1 changes | [Product brief](product-brief.md) section 23, [Theme tokens](theme.md) section 11, [Testing](testing.md) section 5.10, [Verification history](verification/README.md#history), host protocol sections 7, 8.10 and 9.13-9.17, [Install and run](install.md), host READMEs |
 | Checking v1.5 changes | [Product brief](product-brief.md) section 22, [Theme tokens](theme.md) section 10, [Testing](testing.md) section 5.9, [Verification history](verification/README.md#history), host protocol sections 5.5 and 8.6, [Install and run](install.md), host READMEs |
 | Checking v1.4 changes | [Product brief](product-brief.md) section 21, [Theme tokens](theme.md) section 9, [Testing](testing.md) sections 5.1, 5.6, 5.7, [Verification history](verification/README.md#history), [Install and run](install.md#if-dsh-does-not-start), [hosts/dsh README](../hosts/dsh/README.md#dsh-launch-preflight-and-recovery) |
 | Checking v1.3 and v1.2 changes | [Product brief](product-brief.md) sections 20-19, [Theme tokens](theme.md) sections 8-7, [Testing](testing.md) sections 5.2-5.3, [Verification history](verification/README.md#history) |

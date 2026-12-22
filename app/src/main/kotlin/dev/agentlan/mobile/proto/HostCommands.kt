@@ -6,18 +6,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
 /**
- * Typed front door for the seventeen v1 commands (docs/host-protocol.md
- * section 9), including the additive v1.5.1 `session.autocomplete`. Every
- * method returns [HostResult]; protocol failures keep the frozen error code
- * and the host's message so UI can show "Not supported yet" text directly.
- * Repository and UI code should never hand-build command JSON.
+ * Typed front door for the eighteen v1 commands (docs/host-protocol.md
+ * section 9), including the additive v1.5.1 `session.autocomplete` and the
+ * additive v1.5.2 `session.command`. Every method returns [HostResult];
+ * protocol failures keep the frozen error code and the host's message so UI can
+ * show "Not supported yet" text directly. Repository and UI code should never
+ * hand-build command JSON.
  */
 class HostCommands(private val transport: CommandTransport) : CommandTransport {
+
+    companion object {
+        /**
+         * `session.command` timeout: `/compact` runs a model summarization and
+         * exceeds the 20 s default for other commands.
+         */
+        const val COMMAND_TIMEOUT_MS = 120_000L
+    }
 
     override suspend fun send(
         command: String,
@@ -123,16 +134,47 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
             put("thinking", thinking)
         }) { data -> sessionFrom(data) }
 
-    suspend fun sessionAutocomplete(sessionId: String, query: String? = null): HostResult<AutocompleteResult> =
+    suspend fun sessionAutocomplete(
+        sessionId: String,
+        query: String? = null,
+        includeCommands: Boolean = false,
+    ): HostResult<AutocompleteResult> =
         decode("session.autocomplete", buildJsonObject {
             put("sessionId", sessionId)
             // Omitted and empty queries both ask for the full catalog; omit the
             // key entirely for an empty query so old/new hosts see the minimal
             // contract params.
             if (!query.isNullOrEmpty()) put("query", query)
+            // Additive v1.5.2: ask for the host-command catalog only when the
+            // caller verified the host advertises hostCommands, so older hosts
+            // keep the exact v1.5.1 request.
+            if (includeCommands) put("include", buildJsonArray { add(JsonPrimitive("commands")) })
         }) { data ->
             ProtocolJson.decodeFromJsonElement(AutocompleteResult.serializer(), data)
         }
+
+    /**
+     * Sends one complete slash-command line through the host's own command
+     * registry. Uses a 120 s timeout because `/compact` runs a model
+     * summarization. A `matched: false` result has no side effects and the
+     * caller may send the same text through [sessionPrompt].
+     */
+    suspend fun sessionCommand(
+        sessionId: String,
+        line: String,
+        attachments: List<String> = emptyList(),
+    ): HostResult<CommandReply> = decode("session.command", buildJsonObject {
+        put("sessionId", sessionId)
+        put("line", line)
+        if (attachments.isNotEmpty()) {
+            put(
+                "attachments",
+                JsonArray(attachments.map { uploadId -> buildJsonObject { put("uploadId", uploadId) } }),
+            )
+        }
+    }, timeoutMs = COMMAND_TIMEOUT_MS) { data ->
+        ProtocolJson.decodeFromJsonElement(CommandReply.serializer(), data)
+    }
 
     suspend fun workspaceList(): HostResult<List<Workspace>> =
         decode("workspace.list", null) { data ->
@@ -171,9 +213,15 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
     private suspend fun <T> decode(
         command: String,
         params: JsonObject?,
+        timeoutMs: Long? = null,
         block: (JsonObject) -> T,
     ): HostResult<T> {
-        return when (val raw = transport.send(command, params)) {
+        val raw = if (timeoutMs == null) {
+            transport.send(command, params)
+        } else {
+            transport.send(command, params, timeoutMs)
+        }
+        return when (raw) {
             is HostResult.Err -> raw
             is HostResult.Ok -> try {
                 // Large transcript/list replies must be decoded off the main

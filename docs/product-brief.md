@@ -3,8 +3,8 @@
 Status: **settled**. This brief records the product decisions that AgentLAN v1
 implements, followed by the settled **v1.1 additions** in section 18, the
 **v1.2 additions** in section 19, the **v1.3 additions** in section 20, the
-**v1.4 additions** in section 21, the **v1.5 additions** in section 22 and the
-**v1.5.1 additions** in section 23. The wire
+**v1.4 additions** in section 21, the **v1.5 additions** in section 22, the
+**v1.5.1 additions** in section 23 and the **v1.5.2 additions** in section 24. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -766,6 +766,7 @@ the protocol:
 | Code-block line numbers (v1.5.1) | One row per logical source line with its own top-aligned gutter number and highlighted code; soft-wrapped lines keep their number on the first visual row with unnumbered continuation rows; blank logical lines keep a full numbered row; double digits align; the gutter is excluded from selection and `Copy code` copies the raw source |
 | Composer placeholder and expansion (v1.5.1) | No placeholder in write or edit mode; more than five visual rows shows `Expand` above the composer; the expanded input uses up to 75% of the remaining input-area height with a compact five-row floor (never shrinks, including in a short window or with the IME), scrolls internally and keeps Add/Send/Stop and the transcript in the window; `Collapse` returns to compact; the state resets at five rows or fewer and is saved per chat |
 | Re-entry work details (v1.5.1) | Reopening while a step streams keeps in-flight DSH streaming thinking/answer rows and attempt registrations across the `sessions.open` durable rebuild (previous positions, settlement/closed-turn exclusions, first-open live-only transcript, pruning at turn end); tool rows are rebuilt from the durable log; Pi is unchanged; a helper that starts or reloads mid-stream cannot recover that attempt's pre-start text |
+| Host-command autocomplete and plan Markdown (v1.5.2) | Additive `hostCommands` capability, `session.autocomplete` `include` and candidate `label`, and `session.command`; the composer offers DSH host commands in DSH web order (`Goal`, `Plan`, `Feedback`, `Compact`, `Permission`, custom rows; built-in `/export` excluded) and Pi `/compact`, with the existing skills/commands menu, tap/keyboard insertion and capability gating unchanged; Send tries a `/` line through `session.command` when advertised (`matched: false` falls through to `session.prompt`, success clears the draft and shows a dismissible notice, command errors keep the draft and attachments, protocol errors keep the draft without fallback); a whole `exit_plan_mode` plan (`tool.input.plan` starting with a `#` heading) renders as Markdown at its transcript position and leaves Work details; the DSH plan-review sheet renders its `detailFormat: "markdown"` plan as Markdown; no new colour tokens |
 | Deliverables | Android app, shared host package, DSH host, Pi host + launcher, verification fixtures, docs, adding-harness guide, third-party attribution, clean publication tree |
 
 ---
@@ -1499,3 +1500,96 @@ tokens; its controls reuse the existing roles recorded in
   case was measured on the device but its capture contains a local path and
   is not published. The full list is in the root README and
   [testing.md](testing.md) section 5.10.
+
+## 24. v1.5.2 additions (settled)
+
+v1.5.2 extends the v1.5.1 composer autocomplete beyond prompt-capable
+skills/templates and renders whole plans as Markdown. The additive wire
+changes (`hostCommands`, `session.command`, `session.autocomplete` `include`,
+candidate `label`, interaction `detailFormat`) are in
+[host-protocol.md](host-protocol.md) sections 7, 8.4, 8.6, 8.10, 9.13, 9.18
+and 14. Host package/hello versions stay `0.1.0`; the app is `1.5.2`
+(versionCode 9, released as GitHub release `v1.5.2`). v1.5.2 adds no colour
+tokens, adds no transcript item kind or event type, and keeps older hosts safe
+because every new field/command is additive and capability-gated.
+
+- **Composer autocomplete includes host commands.** On a host advertising
+  `autocomplete` and `hostCommands` (DSH and Pi do; old hosts do not), the
+  composer's existing `/` trigger requests `include: ["commands"]` and the menu
+  lists the host-command group first, then the v1.5.1 catalog. DSH shows DSH
+  web's faces and descriptions in its usage order — `Goal` (`/goal `),
+  `Plan` (`/plan `), `Feedback` (`/feedback `), `Compact` (`/compact `),
+  `Permission` (`/permission `) — then remaining host catalog rows (custom
+  profile commands such as `/enhance`, `/pr`, `/review`, `/issue`) in DSH's
+  name-sorted order. DSH's built-in `/export` is excluded from the menu
+  (a phone cannot receive the browser ZIP download) and is refused with a
+  clear error when typed; a plugin command named `file` or `model` keeps the
+  same name-position rule. Pi shows only the new built-in `compact`
+  (`Manually compact the session context`, `/compact `) before prompt
+  templates, extension commands and skills; the installed `/plan` extension
+  command remains an ordinary prompt-capable candidate, and a prompt/template
+  row named `compact` is dropped while the built-in is offered. The menu keeps
+  its flat host-ordered list (no section headers), renders `label` as the row
+  title when present (otherwise `name`) with the description below, keeps tap
+  and hardware Arrow/Enter/Tab insertion of the complete `/name ` with the
+  caret after it, Escape dismissal, the bounded scroll, the explicit
+  loading/empty/no-match/unavailable states and the `/` at position 0 trigger.
+  Command and skill groups are ranked independently (a skill never outranks a
+  command); with no query the host order is kept. Without `hostCommands`, or
+  with `include` omitted, the request and catalog are exactly v1.5.1.
+- **Sending a `/` line runs host commands.** With `hostCommands`, a normal
+  Send (never an edit or retry) whose trimmed draft starts with `/` first
+  calls `session.command(sessionId, trimmed, readyUploadIds)` (120 s timeout,
+  because `/compact` summarizes a model context). `matched: false` has no side
+  effects and the same original text and attachments are sent through
+  `session.prompt`, so skills, templates and plain text behave exactly as
+  before. A matched `success` clears the composer text and attachments, does
+  not start a run, does not increment the prompt-submit counter, and shows the
+  command's text as a dismissible notice; a matched `error` keeps the draft
+  and attachments (the host also keeps the uploads) and surfaces the command's
+  text (or `/<name> failed`); a protocol error (`not-supported`, `not-found`,
+  `bad-request`, `busy`, timeout, or a matched reply without a `command`
+  object) keeps the draft and is shown without silently falling back to a
+  prompt. `/permission <preset>` applies directly on Send (no extra phone
+  confirmation); command output is a transient notice, not a transcript row,
+  and no plan-mode chip is added. Older hosts receive no `session.command`
+  call and their send path is byte-identical to v1.5.1.
+- **Whole plans render as Markdown.** When a plan-mode tool presents the whole
+  plan, the Android chat renders the plan Markdown at its transcript position:
+  an `exit_plan_mode` tool item whose complete `tool.input` is an object with
+  a non-blank string `plan` starting with a level-1 Markdown heading
+  (`^#\s+(\S[^\r\n]*)` on the trimmed plan) is a whole plan. Its exact `plan`
+  string renders through the existing `MarkdownView` (headings, lists, code
+  blocks with Copy code, tables, quotes, links, selection) with test tags
+  `plan-<itemId>` and `plan-markdown-<itemId>`; raw JSON arguments, the tool
+  output and the tool name are never shown, and the plan's own `#` heading is
+  the title with no duplicate chrome. The rule has no status gate: a complete
+  plan in a `streaming`/`running` item renders immediately (DSH keeps the tool
+  running while the review is pending) and an approved, failed or dismissed
+  call keeps its plan; a partial/raw arguments string, missing input,
+  non-string/blank `plan` or heading-less plan keeps the ordinary tool row, so
+  an incomplete plan is never shown as a plan and a plan is never inferred from
+  `output` or prose. A whole-plan item is not folded into Work details (a turn
+  with only a plan has no Work details group); partial/unrecognized
+  `exit_plan_mode` items stay Work details members with today's raw tool row.
+  Multiple plan calls render independently at their positions.
+- **The DSH plan-review sheet renders the plan as Markdown.** DSH sets the
+  additive interaction `detailFormat: "markdown"` for the single-question plan
+  review whose `detail` is the full plan Markdown. The approval sheet renders
+  that `detail` with `MarkdownView` (including code Copy and link handling)
+  instead of plain small text; an absent or unknown `detailFormat` keeps the
+  existing plain text, so old hosts and non-plan interactions are unchanged.
+  The sheet stays one vertical scroll with the review options after the plan
+  and no content heuristic.
+- **Verification.** Focused Node tests (`hosts/shared`, `hosts/dsh`,
+  `hosts/pi`), cross-host conformance (DSH host commands/`include`/export
+  refusal/plan-review `detailFormat`; Pi `compact` include/command), Android
+  JVM tests (protocol counts 24/18, `include`/label/`session.command`
+  encoding, `PlanMarkdown` detection and Work details exclusion, controller
+  command routing, version metadata) and Compose tests (candidate label row,
+  plan Markdown row, approval-sheet Markdown vs plain detail) are added.
+  `docs/testing.md` section 5.11 records the v1.5.2 verification commands,
+  the ASUS Android 15 device results (281 instrumented tests plus the
+  fixture-host host-command and plan-Markdown checks), the v1.5.1-release →
+  v1.5.2-release in-place update and the release build; `v1.5.2` is the
+  published tag and GitHub release with `AgentLAN-v1.5.2.apk`/`.sha256`.

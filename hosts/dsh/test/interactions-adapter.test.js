@@ -332,6 +332,7 @@ test('question kinds answer through AgentLAN: plan review, choice, text, editor 
   assert.equal(plan.title, 'Plan review');
   assert.equal(plan.prompt, 'Approve this plan and leave plan mode?');
   assert.equal(plan.detail, PLAN);
+  assert.equal(plan.detailFormat, 'markdown');
   assert.equal(plan.questions.length, 1);
   assert.equal(plan.questions[0].id, 'plan-review');
   assert.equal(plan.questions[0].kind, 'choice');

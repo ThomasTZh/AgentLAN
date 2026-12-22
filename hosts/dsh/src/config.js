@@ -52,6 +52,11 @@ export const DSH_SESSION_CREATE_TIMEOUT_MS = 18_000;
  *   user-invocable skills through `session.autocomplete`, the prompt-capable
  *   part of DSH web's `/` menu. `available.autocomplete === false` disables
  *   it when the `sessionSkillCatalog` service is not mounted.
+ * - `hostCommands` is true (v1.5.2, additive): the helper lists DSH's host
+ *   command catalog for `session.autocomplete` (`include: ["commands"]`) and
+ *   executes a complete slash-command line through `session.command`.
+ *   `available.hostCommands === false` disables it when the `commands` service
+ *   or an agent-resolution path is not mounted.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -77,6 +82,7 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   fileDownload: true,
   questionCustomAnswers: true,
   autocomplete: true,
+  hostCommands: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */
@@ -196,6 +202,9 @@ export function computeDshCapabilities({ available, capabilities, models, thinki
   // The session-addressed skill catalog is the only prompt-capable DSH `/`
   // source; without it the composer has nothing to offer.
   if (avail.autocomplete === false) base.autocomplete = false;
+  // Host commands need DSH's command registry and an agent-resolution path to
+  // list for a session and execute a line.
+  if (avail.hostCommands === false) base.hostCommands = false;
   const merged = { ...base, ...(isPlainObject(capabilities) ? capabilities : {}) };
   if (!Array.isArray(models) || models.length === 0) merged.modelPicker = false;
   if (!Array.isArray(thinking) || thinking.length === 0) merged.thinkingPicker = false;

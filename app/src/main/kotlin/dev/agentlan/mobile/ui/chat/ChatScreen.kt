@@ -363,6 +363,8 @@ fun ChatScreen(
                     },
                     onDismissError = { controller.clearInteractionError() },
                     questionCustomAnswers = state.capabilities.questionCustomAnswers,
+                    onCopyCode = { code -> copyToClipboard("code", code) },
+                    onLinkClick = { url -> controller.onLinkClick(url) },
                 )
             }
         }

@@ -111,9 +111,13 @@ export async function createDshFixture({ keep = false } = {}) {
     cancelledForwarded: [],
     continuedAnswers: [],
     listSkills: 0,
+    listCommands: 0,
+    executeCommand: [],
   };
   let skills = [];
   let skillsError = null;
+  let commands = [];
+  let commandsError = null;
   let sessionSeq = 0;
   let workspaceSeq = 0;
   let uploadSeq = 0;
@@ -354,6 +358,7 @@ export async function createDshFixture({ keep = false } = {}) {
       interactions: true,
       sandbox: true,
       autocomplete: true,
+      hostCommands: true,
     },
 
     async listSkills(sessionId) {
@@ -362,6 +367,34 @@ export async function createDshFixture({ keep = false } = {}) {
       calls.listSkills += 1;
       if (skillsError !== null) throw new HostError(skillsError.code, skillsError.message);
       return skills.map((skill) => ({ ...skill }));
+    },
+
+    async listCommands(sessionId) {
+      const row = sessions.get(sessionId);
+      if (!row) throw new HostError('not-found', 'Chat not found.');
+      calls.listCommands += 1;
+      if (commandsError !== null) throw new HostError(commandsError.code, commandsError.message);
+      return commands.map((command) => ({
+        name: command.name,
+        description: command.description ?? '',
+        ...(typeof command.definitionId === 'string' ? { definitionId: command.definitionId } : {}),
+      }));
+    },
+
+    async executeCommand({ sessionId, line, attachments = [] } = {}) {
+      calls.executeCommand.push({ sessionId, line, attachments });
+      const row = sessions.get(sessionId);
+      if (!row) throw new HostError('not-found', 'Chat not found.');
+      const trimmed = String(line ?? '').trim();
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(trimmed);
+      if (!match) return undefined;
+      const command = commands.find((candidate) => candidate.name === match[1]);
+      if (!command) return undefined;
+      if (typeof command.handler === 'function') return command.handler({ sessionId, line: trimmed, attachments });
+      if (command.failure) throw new HostError(command.failure.code ?? 'bad-request', command.failure.message ?? 'The DSH command failed.');
+      if (command.throwError) throw new Error('DSH command handler exploded');
+      const result = command.result ?? { kind: 'success' };
+      return { ...result };
     },
 
     async listSessions() {
@@ -688,6 +721,18 @@ export async function createDshFixture({ keep = false } = {}) {
     /** Make `listSkills` throw a HostError of the given code (null clears it). */
     setSkillError(code, message = 'The DSH skill catalog failed.') {
       skillsError = typeof code === 'string' && code.length > 0 ? { code, message } : null;
+    },
+    /** Replace the DSH host command catalog `listCommands` reports. */
+    setCommands(next) {
+      commands = Array.isArray(next)
+        ? next
+            .filter((command) => command && typeof command === 'object' && typeof command.name === 'string' && command.name.length > 0)
+            .map((command) => ({ ...command }))
+        : [];
+    },
+    /** Make `listCommands` throw a HostError of the given code (null clears it). */
+    setCommandError(code, message = 'The DSH command catalog failed.') {
+      commandsError = typeof code === 'string' && code.length > 0 ? { code, message } : null;
     },
     setModelCatalog(next) {
       modelCatalog = cloneCatalog(next ?? MODEL_CATALOG);

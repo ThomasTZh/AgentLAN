@@ -40,7 +40,7 @@ object Protocol {
         "modelPicker", "thinkingPicker", "images", "files", "editMessage",
         "retryMessage", "stop", "interactions", "alerts", "deliveryTicks", "liveFollow",
         "sandboxPolicy", "agentUpdates", "fileDownload", "questionCustomAnswers",
-        "autocomplete",
+        "autocomplete", "hostCommands",
     )
 
     val COMMANDS: List<String> = listOf(
@@ -49,6 +49,7 @@ object Protocol {
         "session.prompt", "session.stop", "session.setModel", "session.setThinking",
         "session.autocomplete",
         "workspace.list", "workspace.browse", "interactions.answer", "alerts.watch",
+        "session.command",
     )
 
     fun isSupportedHarness(id: String?): Boolean = id != null && id in SUPPORTED_HARNESSES

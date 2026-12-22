@@ -197,6 +197,71 @@ class HostCommandsTest {
     }
 
     @Test
+    fun sessionAutocompleteIncludeCommandsIsEncodedOnlyWhenRequested() = runBlocking {
+        val transport = RecordingTransport()
+        val commands = commands(transport)
+        transport.next = HostResult.Ok(
+            json(
+                """
+                {"sessionId":"s1","trigger":"/","candidates":[
+                  {"kind":"command","name":"plan","label":"Plan","description":"Enter or leave plan mode","insertText":"/plan "},
+                  {"kind":"skill","name":"code-review","insertText":"/code-review "}
+                ]}
+                """.trimIndent(),
+            ),
+        )
+        // Omitted include: exact v1.5.1 params (no include key).
+        commands.sessionAutocomplete("s1", "pl")
+        assertEquals(json("""{"sessionId":"s1","query":"pl"}"""), transport.lastParams())
+
+        // include: ["commands"] is sent only when the caller passes includeCommands.
+        val result = (commands.sessionAutocomplete("s1", "pl", includeCommands = true) as HostResult.Ok).value
+        assertEquals(json("""{"sessionId":"s1","query":"pl","include":["commands"]}"""), transport.lastParams())
+        assertEquals("Plan", result.candidates[0].label)
+        assertEquals("/plan ", result.candidates[0].insertText)
+
+        // Empty query with include still omits the query key.
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","trigger":"/","candidates":[]}"""))
+        commands.sessionAutocomplete("s1", "", includeCommands = true)
+        assertEquals(json("""{"sessionId":"s1","include":["commands"]}"""), transport.lastParams())
+    }
+
+    @Test
+    fun sessionCommandEncodesLineAttachmentsAndUsesALongTimeout() = runBlocking {
+        val transport = RecordingTransport()
+        val commands = commands(transport)
+        transport.next = HostResult.Ok(
+            json("""{"sessionId":"s1","matched":true,"command":{"name":"plan","kind":"success","text":"Plan mode enabled."}}"""),
+        )
+        val reply = (commands.sessionCommand("s1", "/plan", listOf("up_1", "up_2")) as HostResult.Ok).value
+        assertEquals("session.command", transport.lastCommand())
+        assertEquals(
+            json("""{"sessionId":"s1","line":"/plan","attachments":[{"uploadId":"up_1"},{"uploadId":"up_2"}]}"""),
+            transport.lastParams(),
+        )
+        // /compact runs a model summarization, so the command gets a 120 s timeout.
+        assertEquals(120_000L, transport.calls.last().third)
+        assertEquals(HostCommands.COMMAND_TIMEOUT_MS, transport.calls.last().third)
+        assertTrue(reply.matched)
+        assertEquals("plan", reply.command!!.name)
+        assertEquals("success", reply.command!!.kind)
+        assertEquals("Plan mode enabled.", reply.command!!.text)
+
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","matched":false}"""))
+        val unmatched = (commands.sessionCommand("s1", "/code-review") as HostResult.Ok).value
+        assertEquals(json("""{"sessionId":"s1","line":"/code-review"}"""), transport.lastParams())
+        assertEquals(false, unmatched.matched)
+        assertEquals(null, unmatched.command)
+
+        // A structurally broken reply decodes to the command's protocol error.
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","matched":true,"command":"oops"}"""))
+        val malformed = commands.sessionCommand("s1", "/plan")
+        assertTrue(malformed is HostResult.Err)
+        assertEquals("protocol", (malformed as HostResult.Err).code)
+        assertTrue(malformed.message.contains("session.command"))
+    }
+
+    @Test
     fun workspaceListAndBrowse() = runBlocking {
         val transport = RecordingTransport()
         val commands = commands(transport)

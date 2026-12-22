@@ -131,6 +131,35 @@ class AutocompleteUiTest {
     }
 
     @Test
+    fun hostCommandLabelIsShownAsTheRowTitleAndTappingInsertsItsCommand() {
+        val planCommand = AutocompleteCandidate(
+            kind = "command",
+            name = "plan",
+            label = "Plan",
+            description = "Enter or leave plan mode",
+            insertText = "/plan ",
+        )
+        val (holder, _) = setComposerContent { AutocompleteFetchResult(candidates = listOf(planCommand, skill)) }
+        val input = rule.onNodeWithTag("composer-input")
+        input.performTextInput("/pl")
+        rule.waitForIdle()
+
+        // The host-provided label is the visible row title, with the description below.
+        rule.onNodeWithTag("autocomplete-candidate-0").assertTextContains("Plan", substring = true)
+        rule.onNodeWithTag("autocomplete-candidate-0").assertTextContains("Enter or leave plan mode", substring = true)
+        rule.onNodeWithTag("autocomplete-candidate-1").assertTextContains("code-review", substring = true)
+
+        // Picking inserts the complete command line and puts the caret after it.
+        rule.onNodeWithTag("autocomplete-candidate-0").performClick()
+        rule.waitForIdle()
+        assertEquals("/plan ", holder.value.composer.text)
+        rule.onNodeWithTag("autocomplete-menu").assertDoesNotExist()
+        input.performTextInput("the rollout")
+        rule.waitForIdle()
+        assertEquals("/plan the rollout", holder.value.composer.text)
+    }
+
+    @Test
     fun emptyCatalogAndNoMatchShowExplicitStatuses() {
         val (_, requests) = setComposerContent { AutocompleteFetchResult(candidates = emptyList()) }
         val input = rule.onNodeWithTag("composer-input")

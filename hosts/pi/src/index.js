@@ -33,6 +33,7 @@ export {
 } from './desktop-page.js';
 export { encodeQr, renderQrSvg, QR_MAX_BYTES } from './qr.js';
 export {
+  PI_HOST_COMMANDS,
   buildPiAutocompleteCandidates,
   filterPiAutocompleteCandidates,
   piAutocompleteResult,

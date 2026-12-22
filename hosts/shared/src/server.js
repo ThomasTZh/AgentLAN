@@ -171,6 +171,14 @@ const RESULT_VALIDATORS = Object.freeze({
   'workspace.list': (data) => Array.isArray(data.workspaces),
   'workspace.browse': (data) => typeof data.path === 'string' && Array.isArray(data.entries),
   'interactions.answer': (data) => typeof data.interactionId === 'string',
+  'session.command': (data) =>
+    typeof data.matched === 'boolean' &&
+    (data.matched === false
+      ? data.command === undefined || data.command === null
+      : isPlainObject(data.command) &&
+        typeof data.command.name === 'string' &&
+        (data.command.kind === 'success' || data.command.kind === 'error') &&
+        (data.command.text === undefined || typeof data.command.text === 'string')),
 });
 
 /** Shared AgentLAN host server. See hosts/shared/README.md for the adapter contract. */

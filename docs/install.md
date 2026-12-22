@@ -4,7 +4,7 @@ This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
 the Android app, how to pair a phone (including the first-run local-network
 and nearby-device permissions), and how to stop and uninstall each part. The
-app version described here is **1.5.1** (`versionCode` 8, targetSdk 37).
+app version described here is **1.5.2** (`versionCode` 9, targetSdk 37).
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -12,13 +12,13 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4, v1.5 and v1.5.1:
+What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4, v1.5, v1.5.1 and v1.5.2:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
@@ -94,8 +94,12 @@ protocol listener; it is not a separate daemon.
   Skip answers), and a new chat follows DSH's own `agentDefaultModel`
   default without saving or rewriting the profile patch. From v1.5.1 the
   helper advertises `autocomplete` and serves `session.autocomplete` with the
-  session's user-invocable skills (`/name ` insertion); DSH host commands are
-  excluded because a sent prompt cannot run them. See
+  session's user-invocable skills (`/name ` insertion). From v1.5.2 it also
+  advertises `hostCommands`: `session.autocomplete` with `include: ["commands"]`
+  lists DSH web's commands in its order (`Goal`, `Plan`, `Feedback`, `Compact`,
+  `Permission`, then custom catalog rows; built-in `/export` excluded), and
+  `session.command` runs a matched `/` line (refusing `/export` with a clear
+  message) while `matched: false` falls through to `session.prompt`. See
   [`hosts/dsh/README.md`](../hosts/dsh/README.md).
 
 ### Install the helper
@@ -487,7 +491,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.5.1`, versionCode 8,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.5.2`, versionCode 9,
 minSdk 29, targetSdk 37).
 
 ### Install and uninstall
@@ -514,12 +518,16 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.5.1** (`versionCode` 8, targetSdk 37). The v1.5.1
-GitHub Release publishes a signed APK named `AgentLAN-v1.5.1.apk` with an
-`AgentLAN-v1.5.1.apk.sha256` checksum file; the v1.5, v1.4, v1.3, v1.2, v1.1
-and v1.0 releases and their artifacts remain available and unchanged. All
-releases are signed with the same release key, so v1.5.1 installs as an update
-over v1.5, v1.4, v1.3, v1.2, v1.1 or v1.0. Build it from source with:
+The app version is **1.5.2** (`versionCode` 9, targetSdk 37). The v1.5.2
+GitHub Release publishes a signed APK named `AgentLAN-v1.5.2.apk` with an
+`AgentLAN-v1.5.2.apk.sha256` checksum file; the v1.5.1, v1.5, v1.4, v1.3,
+v1.2, v1.1 and v1.0 releases and their artifacts remain available and
+unchanged. All releases are signed with the same release key, so v1.5.2
+installs as an update over v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 or v1.0. The
+official v1.5.1 release to v1.5.2 release update was checked on the ASUS
+Android 15 testing phone: `adb install -r` succeeded with the original
+`firstInstallTime`, and the saved connection with its sealed PIN and the
+changed appearance setting were preserved. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -549,23 +557,70 @@ APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
 clean builds of the same source produce the same release APK
-(32,839,382 bytes; SHA-256
-`e7e794553877090e7badb6ebd63e14b91b7fc4e37e8a325abaaadc4e92b52d0f`).
+(32,855,766 bytes; SHA-256
+`ce32c55b7ddbcf40d3993b89ffdd4610470cbf7ab4583918b527a3d09eb4bef7`). The
+release asset is built from a clean export without `.git` (the v1.5.1 and
+v1.5.2 assets record `NO_SUPPORTED_VCS_FOUND` in
+`META-INF/version-control-info.textproto`); a build inside a git checkout
+embeds the checkout revision in that entry and has a different APK hash.
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.5.1 app uses the v1.1 theme
+switch app icons with the system theme. The v1.5.2 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
 section 2 with the v1.2, v1.3, v1.4, v1.5 and v1.5.1 element mappings in
-[theme.md](theme.md) sections 7-11 (v1.0 record is sections 1-6 of
-[theme.md](theme.md)); the launcher icon provenance is in
-[assets/icon/README.md](../assets/icon/README.md). v1.5.1 adds no colour
-tokens.
+[theme.md](theme.md) sections 7-11 and the v1.5.2 control reuse in section 12
+(v1.0 record is sections 1-6 of [theme.md](theme.md)); the launcher icon
+provenance is in [assets/icon/README.md](../assets/icon/README.md). v1.5.2
+adds no colour tokens.
 
-### App behaviour (v1.5.1 current; v1.5 and earlier kept)
+### App behaviour (v1.5.2 current; v1.5.1 and earlier kept)
 
+- **Host-command autocomplete and command routing (v1.5.2):** on a host that
+  advertises `autocomplete` and `hostCommands`, the `/` menu lists the host's
+  commands before the v1.5.1 skills/commands. DSH shows `Goal`, `Plan`,
+  `Feedback`, `Compact` and `Permission` in DSH web's order with its labels and
+  descriptions, then custom catalog rows such as `enhance`, `pr` and `review`;
+  the browser-only `/export` is excluded from the menu. Pi shows its built-in
+  `compact`; its installed `plan` extension command remains an ordinary
+  prompt-capable row (`[u]` description and `/plan ` insertion). The menu
+  keeps the host order with no
+  section headers, shows the host `label` as the row title when present
+  (otherwise the name) with the description below, filters command and skill
+  groups independently, and inserts the complete `/name ` text at the caret by
+  tap or hardware Enter/Tab, keeping bounded scroll, Escape and the explicit
+  loading/empty/no-match/unavailable states. Sending a trimmed draft that
+  starts with `/` calls `session.command` first: `matched: false` (a skill line
+  such as `/code-review`, an unknown name or plain text) falls through to
+  `session.prompt` with the original text and attachments; a matched success
+  clears the composer text and attachments, starts no run and shows the
+  command's output as a dismissible notice (not a transcript row); a matched
+  error keeps the draft and attachments and shows the host's message; a
+  protocol error keeps the draft and never falls back to a prompt.
+  `/permission <preset>` applies directly on Send (no extra phone
+  confirmation), `/export` is refused with a clear message and keeps the draft,
+  and there is no plan-mode chip. Without `hostCommands`, requests, the menu
+  and the send path are the v1.5.1 ones. See [product-brief.md](product-brief.md)
+  section 24 and [host-protocol.md](host-protocol.md) sections 8.10, 9.13 and
+  9.18.
+- **Whole-plan Markdown (v1.5.2):** an `exit_plan_mode` tool item whose
+  complete input is an object with a string `plan` starting with a `#` heading
+  renders the exact plan through the chat's Markdown view at its transcript
+  position (headings, lists, quotes, GFM tables, fenced code with per-line
+  numbers and `Copy code`, links, selection); raw JSON arguments, the tool
+  output and the tool name are not shown and the plan does not enter Work
+  details (a plan-only turn has no Work details group). A partial or raw
+  arguments string, a missing or non-string `plan`, a heading-less plan or a
+  plan inferred only from output/prose keeps the ordinary tool row. See
+  [product-brief.md](product-brief.md) section 24.
+- **Plan-review Markdown detail (v1.5.2):** a DSH plan-review interaction
+  whose detail is marked `detailFormat: "markdown"` renders the full plan as
+  Markdown in the approval sheet (code `Copy code`, links) above its
+  `Approve` / `Keep planning` choices in the same vertical scroll; an absent
+  or unknown format keeps the previous plain-text detail. See
+  [product-brief.md](product-brief.md) section 24.
 - **Skills and commands autocomplete (v1.5.1):** typing `/` at the start of
   the message opens candidates from the active host (DSH user-invocable
   skills; Pi prompt templates, extension commands and skills, where a skill
@@ -574,9 +629,10 @@ tokens.
   inserts the complete `/name ` text at the caret and keeps any text after
   it, and Escape dismisses until the query changes. The menu scrolls for
   large catalogs and shows `Searching…`, no-match, empty and unavailable
-  states. Hosts without the `autocomplete` capability show no menu. DSH host
-  commands and Pi built-in TUI commands are excluded; tool names and `@`
-  references are out of scope. See [product-brief.md](product-brief.md)
+  states. Hosts without the `autocomplete` capability show no menu. With only
+  v1.5.1 behaviour (no `hostCommands`), DSH host commands and Pi built-in TUI
+  commands were excluded; v1.5.2 lists them as above when advertised. Tool
+  names and `@` references are out of scope. See [product-brief.md](product-brief.md)
   section 23.
 - **Code-block line numbers (v1.5.1):** each logical code line is its own row
   with its own aligned gutter number; a soft-wrapped line keeps its number on
@@ -653,7 +709,7 @@ tokens.
   gray off / Error red failed. From v1.2 assistant prose is unlabelled
   Markdown in Body colours (`#202124` light / `#E8EAED` dark), not Success.
   Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md); current
-  mappings: [theme.md](theme.md) sections 7-11 (v1.5.1 adds no tokens).
+  mappings: [theme.md](theme.md) sections 7-12 (v1.5.2 adds no tokens).
 - **Whole-app text size (v1.4):** Settings > Appearance has a `Text size`
   section with `Small` (the current default), `Normal` and `Large` radio rows
   and a live preview card. The choice applies immediately across the whole app
@@ -864,7 +920,10 @@ QR pairing do not. After updating host code, run
 `bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
 both packages and triggers the live reload) or restart `dsh web` once if the
 helper does not return (that ends active DSH sessions); for Pi run
-`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.5 changes (file
+`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.5.2 changes
+(host-command catalog and `session.command`, plan-review `detailFormat`, DSH
+bundle-managed helper install), the v1.5.1 changes (skill autocomplete and DSH
+re-entry work details), the v1.5 changes (file
 download, custom question answers, new-chat defaults and reliability, DSH
 banner, running and transcript fixes and the Pi desktop page), the v1.4
 changes (the DSH helper activation guard, installer validation/rollback and
@@ -949,9 +1008,10 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5.10 for the v1.5.1 record, section
-  5.9 for v1.5, section 5.1 for v1.4, section 5.2 for v1.3 and sections 5.3,
-  5.4 and 5.5 for the kept v1.2, v1.1 and v1.0 records).
+  [docs/testing.md](testing.md) section 5.11 for the v1.5.2 record and
+  release checks, section 5.10 for the v1.5.1 record, section 5.9 for v1.5,
+  section 5.1 for v1.4, section 5.2 for v1.3 and sections 5.3, 5.4 and 5.5
+  for the kept v1.2, v1.1 and v1.0 records).
 - The DSH and Pi host commands, launcher paths and flags above describe the
   implemented host packages; the exact current values and any host-specific
   additions are also recorded in [`hosts/dsh/README.md`](../hosts/dsh/README.md)
@@ -978,8 +1038,8 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   scroll pinning, Jump to latest, keyboard lift and the v1.3/v1.2/v1.1
   features. See the root [README](../README.md) and
   [testing.md](testing.md) section 5.9 for the recorded limitations, and
-  [verification/README.md](verification/README.md) for the screenshots and
-  measured values.
+  [verification/README.md](verification/README.md#history) for the screenshot
+  history.
 - The v1.5.1 device checks ran on the same ASUS Android 15 testing phone:
   DSH and Pi `/` autocomplete (catalog, filtering, insertion, no-match and
   capability-off states), per-line code numbering (wrapped rows, blank lines,
@@ -992,9 +1052,26 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   re-entry and composer checks used protocol-faithful fixture hosts with no
   model loaded. The Android 17 local-network path is unchanged from v1.5 and
   was not re-verified on a device. See [testing.md](testing.md) section 5.10
-  and [verification/README.md](verification/README.md).
+  and [verification/README.md](verification/README.md#history).
+- The v1.5.2 device checks ran on the same ASUS Android 15 testing phone with
+  the final debug APK: the full instrumented suite passed `OK (281 tests)` in
+  30 classes (Time 251.889 s), and current-source fixture hosts drove the DSH
+  and Pi host-command `/` menus (order, labels, filtering, tap and hardware
+  Enter/Tab insertion), the `/plan` success notice and cleared composer, the
+  `/compact` and `/export` errors keeping the draft, `/code-review` falling
+  through to a prompt, the whole-plan top-level Markdown row, partial/raw plan
+  tool rows and the Markdown plan-review sheet answered `Keep planning`. No
+  live DSH or Pi host was reloaded, restarted or prompted and no model was
+  loaded. The signed release APK (same source) was verified by APK Signature
+  Scheme v2, `zipalign`, badging and checksum checks, and installed with
+  `adb install -r` over the official v1.5.1 release on the phone: version
+  1.5.2/9, original `firstInstallTime`, saved connection with sealed PIN and
+  changed appearance setting preserved, and the fixture whole-plan chat
+  rendered as Markdown. The Android 17 local-network path is unchanged from
+  v1.5 and was not re-run on a device. See [testing.md](testing.md) section
+  5.11 and [verification/README.md](verification/README.md).
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.5.1/8, targetSdk 37), the release signing variables and
+  (1.5.2/9, targetSdk 37), the release signing variables and
   `android.includeDependencyInfoInApks=false`. The release APK named in
-  section 6 is the v1.5.1 artifact; the v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0
-  records are in their releases.
+  section 6 is the v1.5.2 artifact; the v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1
+  and v1.0 records are in their releases and in repository history.

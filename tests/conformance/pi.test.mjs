@@ -90,6 +90,7 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(info.body.capabilities.agentUpdates, false);
   assert.equal(info.body.capabilities.fileDownload, true);
   assert.equal(info.body.capabilities.autocomplete, true);
+  assert.equal(info.body.capabilities.hostCommands, true);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
   assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
@@ -1006,4 +1007,57 @@ test('Pi: session.autocomplete lists prompt templates, extension commands and sk
   assert.deepEqual(whitespace.candidates, []);
   assertErrorReply(await client.sendCommand('session.autocomplete', { sessionId: 'missing-session' }), 'not-found');
   assertErrorReply(await client.sendCommand('session.autocomplete', {}), 'bad-request');
+});
+
+test('Pi: autocomplete include offers compact first and session.command runs /compact', async (t) => {
+  const env = await startPi();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.hostCommands, true);
+  const session = await createSession(client, env.alpha);
+
+  // Omitted include stays the v1.5.1 prompt-capable catalog.
+  const skillsOnly = await client.request('session.autocomplete', { sessionId: session.id });
+  assert.deepEqual(skillsOnly.candidates.map((item) => item.name), ['fix-tests', 'deploy', 'skill:pdf-tools']);
+  const unknown = await client.request('session.autocomplete', { sessionId: session.id, include: ['future'] });
+  assert.deepEqual(unknown.candidates.map((item) => item.name), ['fix-tests', 'deploy', 'skill:pdf-tools']);
+
+  const withCommands = await client.request('session.autocomplete', { sessionId: session.id, include: ['commands'] });
+  assert.deepEqual(withCommands.candidates, [
+    { kind: 'command', name: 'compact', description: 'Manually compact the session context', insertText: '/compact ' },
+    { kind: 'command', name: 'fix-tests', description: '[p] Fix failing tests', insertText: '/fix-tests ' },
+    { kind: 'command', name: 'deploy', description: '[u] Deploy the app', insertText: '/deploy ' },
+    { kind: 'skill', name: 'skill:pdf-tools', description: '[u] Extract text from PDFs', insertText: '/skill:pdf-tools ' },
+  ]);
+  const comp = await client.request('session.autocomplete', { sessionId: session.id, query: 'comp', include: ['commands'] });
+  assert.deepEqual(comp.candidates.map((item) => item.name), ['compact']);
+
+  const compacted = await client.request('session.command', { sessionId: session.id, line: '  /compact  ' });
+  assert.deepEqual(compacted, {
+    sessionId: session.id,
+    matched: true,
+    command: { name: 'compact', kind: 'success', text: 'Compacted the session context (~1200 → ~300 tokens).' },
+  });
+  // Prompt-capable lines are not host commands and stay on the prompt path.
+  const planned = await client.request('session.command', { sessionId: session.id, line: '/deploy' });
+  assert.deepEqual(planned, { sessionId: session.id, matched: false });
+  assertErrorReply(await client.sendCommand('session.command', { sessionId: 'missing-session', line: '/compact' }), 'not-found');
+  assertErrorReply(await client.sendCommand('session.command', { sessionId: session.id, line: '' }), 'bad-request');
+
+  // A Pi compaction rejection is a matched command error with the Pi text.
+  const rejecting = await startPi({ options: { piEnv: { STUB_PI_COMPACT_ERROR: 'Nothing to compact (session too small)' } } });
+  t.after(() => rejecting.stop());
+  const rejectingClient = await openClient(rejecting);
+  t.after(() => rejectingClient.client.close());
+  const rejectingSession = await createSession(rejectingClient.client, rejecting.alpha);
+  const failed = await rejectingClient.client.request('session.command', {
+    sessionId: rejectingSession.id,
+    line: '/compact',
+  });
+  assert.deepEqual(failed, {
+    sessionId: rejectingSession.id,
+    matched: true,
+    command: { name: 'compact', kind: 'error', text: 'Nothing to compact (session too small)' },
+  });
 });

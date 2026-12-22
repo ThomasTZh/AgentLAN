@@ -872,7 +872,7 @@ the Android app; host pairing/desktop pages keep their existing colours. The
 system keyboard, status bar and notification shade or heads-up banner visible
 in some screenshots are Android UI, not AgentLAN colours.
 
-## 11. v1.5.1 control changes (current mappings)
+## 11. v1.5.1 control changes (mappings; v1.5.2 reuses them in section 12)
 
 v1.5.1 adds no colour tokens and changes no existing role. The composer
 autocomplete menu, its status rows and its candidate rows reuse `surface`
@@ -891,8 +891,35 @@ and the per-line row layout are geometry only. Contrast: the menu pairs
 and `outlineVariant` boundary recorded in section 2 (v1.1 palette), so no new
 contrast pair is introduced and the documented Muted/outline exceptions are
 unchanged. `ThemeTest` (16) and `ThemeContentColorTest` (2) continue to assert
-the unchanged tokens. The v1.5.1 public screenshots use the same dark-mode
-tokens as v1.5; the v1.5 measured values remain in the v1.5 record (kept in
-repository history). The v1.1-v1.5.1 palette applies to the Android app; host
-pairing/desktop pages keep their existing colours, and the system keyboard,
-status bar and notification shade visible in some screenshots are Android UI.
+the unchanged tokens. The v1.5.1 and v1.5.2 public screenshots use the same
+dark-mode tokens as v1.5; the v1.5 measured values remain in the v1.5 record
+(kept in repository history). The v1.1-v1.5.2 palette applies to the Android
+app; host pairing/desktop pages keep their existing colours, and the system
+keyboard, status bar and notification shade visible in some screenshots are
+Android UI.
+
+## 12. v1.5.2 control changes (no new tokens)
+
+v1.5.2 adds no colour tokens and changes no existing role. The extended
+composer autocomplete adds host-command rows with the same
+`surface`/`surfaceVariant`/`outlineVariant`/`onSurface`/`onSurfaceVariant`
+treatment as the v1.5.1 menu: the optional `label` replaces the `name` line in
+`onSurface`, the description stays in `onSurfaceVariant`, and the selected row
+keeps `surfaceVariant` with SemiBold text. A whole plan rendered from a
+plan-mode tool call uses the existing `MarkdownView` prose/code colours
+(`assistantProse`, `surfaceVariant` code background, the syntax palette,
+`primary` links and the code palette), with no surrounding card, border or
+new chrome; the plan row is ordinary transcript content. The DSH plan-review
+sheet's Markdown `detail` uses the same `MarkdownView` tokens in place of the
+previous plain `onSurfaceVariant` small text, and the command-output notice
+reuses the existing dismissible `notice-card` (`surfaceVariant`/`onSurface`)
+styling. The approval-sheet Markdown container keeps the sheet's `surface`
+background and existing 6dp top padding. Geometry only: the plan row has no
+extra padding beyond the transcript entry spacing, and the command notice is
+the existing card. Contrast: all pairs are the v1.1 palette's
+`onSurface`/`onSurfaceVariant` on `surface`/`surfaceVariant` plus the existing
+Markdown/code pairs recorded in sections 2 and 7-11, so no new contrast pair
+is introduced and the documented Muted/outline exceptions are unchanged.
+`ThemeTest` (16) and `ThemeContentColorTest` (2) continue to assert the
+unchanged tokens. The v1.1-v1.5.2 palette applies to the Android app; host
+pairing/desktop pages keep their existing colours.
