@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
@@ -72,7 +74,12 @@ import dev.agentlan.mobile.ui.connect.NearbySettingsAction
 import dev.agentlan.mobile.ui.connect.displayEndpoint
 import dev.agentlan.mobile.ui.theme.LocalAgentLanExtraColors
 
-private enum class SettingsPicker { WORK_DETAILS, COLLAPSE_TIMING }
+private enum class SettingsPicker {
+    WORK_DETAILS,
+    COLLAPSE_TIMING,
+    FOLDED_REPLIES,
+    SEND_WHILE_WORKING,
+}
 
 /**
  * Pure settings screen: theme override, whole-app text size (Small, Normal,
@@ -214,6 +221,27 @@ fun SettingsContent(
                 rowTag = "collapse-timing-row",
                 valueTag = "collapse-timing-value",
                 onClick = { openPicker = SettingsPicker.COLLAPSE_TIMING },
+            )
+            if (state.workDetailsMode != WorkDetailsMode.VERBOSE) {
+                Spacer(Modifier.height(6.dp))
+                SettingsPickerRow(
+                    title = "Replies After Collapse",
+                    description = "Choose which assistant replies stay visible when work details collapse",
+                    value = state.foldedReplies.label,
+                    rowTag = "folded-replies-row",
+                    valueTag = "folded-replies-value",
+                    onClick = { openPicker = SettingsPicker.FOLDED_REPLIES },
+                )
+            }
+
+            SectionHeader("Composer")
+            SettingsPickerRow(
+                title = "Send while working",
+                description = "Queue sends after the current reply; Steer redirects the running reply now. Long-press Send to choose for one message.",
+                value = state.sendWhileWorking.label,
+                rowTag = "send-while-working-row",
+                valueTag = "send-while-working-value",
+                onClick = { openPicker = SettingsPicker.SEND_WHILE_WORKING },
             )
 
             SectionHeader("Notifications")
@@ -442,18 +470,26 @@ fun SettingsContent(
         val title = when (picker) {
             SettingsPicker.WORK_DETAILS -> "Work details"
             SettingsPicker.COLLAPSE_TIMING -> "When to Collapse Work Details"
+            SettingsPicker.FOLDED_REPLIES -> "Replies After Collapse"
+            SettingsPicker.SEND_WHILE_WORKING -> "Send while working"
         }
         val options = when (picker) {
             SettingsPicker.WORK_DETAILS -> WorkDetailsMode.entries.map { it.wire to it.label }
             SettingsPicker.COLLAPSE_TIMING -> CollapseTiming.entries.map { it.wire to it.label }
+            SettingsPicker.FOLDED_REPLIES -> FoldedReplies.entries.map { it.wire to it.label }
+            SettingsPicker.SEND_WHILE_WORKING -> FollowUpMode.entries.map { it.wire to it.label }
         }
         val selectedId = when (picker) {
             SettingsPicker.WORK_DETAILS -> state.workDetailsMode.wire
             SettingsPicker.COLLAPSE_TIMING -> state.collapseTiming.wire
+            SettingsPicker.FOLDED_REPLIES -> state.foldedReplies.wire
+            SettingsPicker.SEND_WHILE_WORKING -> state.sendWhileWorking.wire
         }
         val optionTagPrefix = when (picker) {
             SettingsPicker.WORK_DETAILS -> "work-details-option"
             SettingsPicker.COLLAPSE_TIMING -> "collapse-timing-option"
+            SettingsPicker.FOLDED_REPLIES -> "folded-replies-option"
+            SettingsPicker.SEND_WHILE_WORKING -> "send-while-working-option"
         }
         ModalBottomSheet(
             onDismissRequest = { openPicker = null },
@@ -468,6 +504,8 @@ fun SettingsContent(
                     when (picker) {
                         SettingsPicker.WORK_DETAILS -> actions.onWorkDetailsChange(WorkDetailsMode.fromWire(id))
                         SettingsPicker.COLLAPSE_TIMING -> actions.onCollapseTimingChange(CollapseTiming.fromWire(id))
+                        SettingsPicker.FOLDED_REPLIES -> actions.onFoldedRepliesChange(FoldedReplies.fromWire(id))
+                        SettingsPicker.SEND_WHILE_WORKING -> actions.onSendWhileWorkingChange(FollowUpMode.fromWire(id))
                     }
                     openPicker = null
                 },

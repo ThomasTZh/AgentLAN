@@ -136,6 +136,48 @@ class HostCommandsTest {
     }
 
     @Test
+    fun sessionPromptDeliveryFieldIsPresentOnlyWhenSupplied() = runBlocking {
+        val transport = RecordingTransport()
+        transport.next = HostResult.Ok(json("""{"sessionId":"s1","runId":"r1","userItemId":"u1"}"""))
+        val commands = commands(transport)
+
+        // Old request shape: no delivery while idle, editing or retrying.
+        val normal = (commands.sessionPrompt("s1", text = "hello") as HostResult.Ok).value
+        assertEquals(json("""{"sessionId":"s1","text":"hello"}"""), transport.lastParams())
+        assertEquals(false, normal.queued)
+        assertEquals(null, normal.delivery)
+
+        commands.sessionPrompt("s1", text = "fixed", editOf = "m1")
+        assertEquals(json("""{"sessionId":"s1","text":"fixed","editOf":"m1"}"""), transport.lastParams())
+        commands.sessionPrompt("s1", retryOf = "m2")
+        assertEquals(json("""{"sessionId":"s1","retryOf":"m2"}"""), transport.lastParams())
+
+        // Follow-up request and additive result fields.
+        transport.next = HostResult.Ok(
+            json("""{"sessionId":"s1","runId":"r1","userItemId":"u2","queued":true,"delivery":"queue"}"""),
+        )
+        val queued = (commands.sessionPrompt("s1", text = "later", delivery = "queue") as HostResult.Ok).value
+        assertEquals(
+            json("""{"sessionId":"s1","text":"later","delivery":"queue"}"""),
+            transport.lastParams(),
+        )
+        assertTrue(queued.queued)
+        assertEquals("queue", queued.delivery)
+        assertEquals("u2", queued.userItemId)
+
+        transport.next = HostResult.Ok(
+            json("""{"sessionId":"s1","runId":"r1","userItemId":"u3","queued":false,"delivery":"steer"}"""),
+        )
+        val steer = (commands.sessionPrompt("s1", text = "now", delivery = "steer") as HostResult.Ok).value
+        assertEquals(
+            json("""{"sessionId":"s1","text":"now","delivery":"steer"}"""),
+            transport.lastParams(),
+        )
+        assertEquals(false, steer.queued)
+        assertEquals("steer", steer.delivery)
+    }
+
+    @Test
     fun sessionStopModelThinkingCommands() = runBlocking {
         val transport = RecordingTransport()
         val commands = commands(transport)

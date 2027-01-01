@@ -192,6 +192,7 @@ const state = {
   thinking: 'low',
   activeRun: null,
   abortRequested: false,
+  queue: { steering: [], followUp: [] },
   pendingUi: new Map(),
   uiCounter: 0,
 };
@@ -214,6 +215,32 @@ function userMessage(text, images = []) {
   const content = [{ type: 'text', text }];
   for (const image of images) content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
   return { role: 'user', content, timestamp: Date.now() };
+}
+
+function queueUpdate() {
+  emit({
+    type: 'queue_update',
+    steering: state.queue.steering.map((entry) => entry.text),
+    followUp: state.queue.followUp.map((entry) => entry.text),
+  });
+}
+
+function enqueueQueued(text, images, behavior) {
+  const entry = { text, message: userMessage(text, images) };
+  if (behavior === 'steer') state.queue.steering.push(entry);
+  else state.queue.followUp.push(entry);
+  queueUpdate();
+}
+
+async function deliverQueued(kind) {
+  const entries = state.queue[kind].splice(0);
+  if (entries.length === 0) return false;
+  queueUpdate();
+  for (const entry of entries) {
+    emit({ type: 'message_start', message: entry.message });
+    emit({ type: 'message_end', message: entry.message });
+  }
+  return true;
 }
 
 function uiRequest(method, fields) {
@@ -361,6 +388,10 @@ async function defaultRun(userMessageRecord) {
   emit({ type: 'message_end', message: toolResult });
   await sleep(STEP_MS);
   if (state.abortRequested) return finishAborted();
+  // Steering is delivered after the current turn's tool calls, before the
+  // next LLM call.
+  await deliverQueued('steering');
+  if (state.abortRequested) return finishAborted();
   const finalText = 'Done.';
   const finalAssistant = { role: 'assistant', content: [{ type: 'text', text: finalText }], provider: firstAssistant.provider, model: firstAssistant.model, stopReason: 'stop', timestamp: Date.now() };
   emit({ type: 'turn_start' });
@@ -374,6 +405,8 @@ async function defaultRun(userMessageRecord) {
   await sleep(STEP_MS);
   emit({ type: 'message_end', message: finalAssistant });
   emit({ type: 'turn_end', message: finalAssistant, toolResults: [] });
+  // Follow-ups are delivered when the agent would otherwise stop.
+  await deliverQueued('followUp');
   appendEntries([
     { type: 'message', message: userMessageRecord },
     { type: 'message', message: firstAssistant },
@@ -385,12 +418,17 @@ async function defaultRun(userMessageRecord) {
 }
 
 async function handlePrompt(command) {
+  const text = typeof command.message === 'string' ? command.message : '';
+  const images = Array.isArray(command.images) ? command.images : [];
   if (state.activeRun !== null) {
+    if (command.streamingBehavior === 'steer' || command.streamingBehavior === 'followUp') {
+      enqueueQueued(text, images, command.streamingBehavior);
+      respond(command.id, 'prompt', { disposition: 'queued' });
+      return;
+    }
     respondError(command.id, 'prompt', 'Agent is already processing. Specify streamingBehavior.');
     return;
   }
-  const text = typeof command.message === 'string' ? command.message : '';
-  const images = Array.isArray(command.images) ? command.images : [];
   const userMessageRecord = userMessage(text, images);
   state.abortRequested = false;
   // Respond before any event so the host correlates the prompt and buffers events.
@@ -427,7 +465,7 @@ async function handleCommand(command) {
         sessionName,
         autoCompactionEnabled: true,
         messageCount: 0,
-        pendingMessageCount: 0,
+        pendingMessageCount: state.queue.steering.length + state.queue.followUp.length,
       });
       return;
     case 'get_available_models':
@@ -462,6 +500,15 @@ async function handleCommand(command) {
         }
       }
       respond(command.id, 'abort', {});
+      return;
+    }
+    case 'clear_queue': {
+      const steering = state.queue.steering.map((entry) => entry.text);
+      const followUp = state.queue.followUp.map((entry) => entry.text);
+      state.queue.steering = [];
+      state.queue.followUp = [];
+      queueUpdate();
+      respond(command.id, 'clear_queue', { steering, followUp });
       return;
     }
     case 'set_model': {

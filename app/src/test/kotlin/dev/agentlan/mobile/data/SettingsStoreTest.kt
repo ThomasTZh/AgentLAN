@@ -342,4 +342,93 @@ class SettingsStoreTest {
             assertEquals(preset, SettingsCodec.decode(file.readText())!!.textSize)
         }
     }
+
+    @Test
+    fun sendWhileWorkingAndFoldedRepliesDefaultAndPersist() = runBlocking {
+        val file = File(temp.root, "settings.json")
+        val store = SettingsStore(file)
+        val initial = store.ensureLoaded()
+        assertEquals(FollowUpMode.QUEUE, initial.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, initial.foldedReplies)
+        assertEquals(FollowUpMode.QUEUE, FollowUpMode.default)
+        assertEquals(FoldedReplies.FINAL, FoldedReplies.default)
+        assertFalse(file.exists())
+
+        store.setSendWhileWorking(FollowUpMode.STEER)
+        assertTrue(file.readText().contains("\"sendWhileWorking\":\"steer\""))
+        store.setFoldedReplies(FoldedReplies.ALL)
+        val raw = file.readText()
+        assertTrue(raw.contains("\"foldedReplies\":\"all\""))
+
+        val reloaded = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertEquals(FollowUpMode.STEER, reloaded.sendWhileWorking)
+        assertEquals(FoldedReplies.ALL, reloaded.foldedReplies)
+
+        store.setSendWhileWorking(FollowUpMode.QUEUE)
+        store.setFoldedReplies(FoldedReplies.FINAL)
+        val back = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertEquals(FollowUpMode.QUEUE, back.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, back.foldedReplies)
+    }
+
+    @Test
+    fun unknownNullMissingOrWrongTypeV161SettingsFallBackWithoutLosingOtherSettings() = runBlocking {
+        val unknown = SettingsCodec.decode(
+            """{"version":1,"themeMode":"dark","workDetails":"verbose","collapseTiming":"next-input","textSize":"large","sendWhileWorking":"steerish","foldedReplies":"everything"}""",
+        )!!
+        assertEquals(ThemeMode.DARK, unknown.themeMode)
+        assertEquals(WorkDetailsMode.VERBOSE, unknown.workDetails)
+        assertEquals(CollapseTiming.ON_NEXT_MESSAGE, unknown.collapseTiming)
+        assertEquals(TextSizePreset.LARGE, unknown.textSize)
+        assertEquals(FollowUpMode.QUEUE, unknown.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, unknown.foldedReplies)
+
+        val nulls = SettingsCodec.decode(
+            """{"version":1,"themeMode":"light","workDetails":"standard","sendWhileWorking":null,"foldedReplies":null}""",
+        )!!
+        assertEquals(ThemeMode.LIGHT, nulls.themeMode)
+        assertEquals(WorkDetailsMode.STANDARD, nulls.workDetails)
+        assertEquals(FollowUpMode.QUEUE, nulls.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, nulls.foldedReplies)
+
+        val old = SettingsCodec.decode("""{"version":1,"themeMode":"dark","workDetails":"compact"}""")!!
+        assertEquals(ThemeMode.DARK, old.themeMode)
+        assertEquals(WorkDetailsMode.COMPACT, old.workDetails)
+        assertEquals(FollowUpMode.QUEUE, old.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, old.foldedReplies)
+
+        val wrongType = SettingsCodec.decode(
+            """{"themeMode":"dark","workDetails":"verbose","sendWhileWorking":true,"foldedReplies":2}""",
+        )!!
+        assertEquals(ThemeMode.DARK, wrongType.themeMode)
+        assertEquals(WorkDetailsMode.VERBOSE, wrongType.workDetails)
+        assertEquals(FollowUpMode.QUEUE, wrongType.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, wrongType.foldedReplies)
+
+        // A saved non-default value survives a corrupt sibling value.
+        val file = File(temp.root, "settings.json")
+        file.writeText(
+            """{"version":1,"themeMode":"dark","sendWhileWorking":"steer","foldedReplies":"bogus"}""",
+        )
+        val loaded = SettingsStore(file).apply { ensureLoaded() }.state.value
+        assertEquals(ThemeMode.DARK, loaded.themeMode)
+        assertEquals(FollowUpMode.STEER, loaded.sendWhileWorking)
+        assertEquals(FoldedReplies.FINAL, loaded.foldedReplies)
+    }
+
+    @Test
+    fun followUpModeAndFoldedRepliesWireHelpers() {
+        assertEquals(FollowUpMode.QUEUE, FollowUpMode.fromWire("queue"))
+        assertEquals(FollowUpMode.STEER, FollowUpMode.fromWire("steer"))
+        assertEquals(FollowUpMode.QUEUE, FollowUpMode.fromWire(null))
+        assertEquals(FollowUpMode.QUEUE, FollowUpMode.fromWire("unknown"))
+        assertEquals(FoldedReplies.ALL, FoldedReplies.fromWire("all"))
+        assertEquals(FoldedReplies.FINAL, FoldedReplies.fromWire("final"))
+        assertEquals(FoldedReplies.FINAL, FoldedReplies.fromWire(null))
+        assertEquals(FoldedReplies.FINAL, FoldedReplies.fromWire("unknown"))
+        assertEquals("Queue", FollowUpMode.QUEUE.label)
+        assertEquals("Steer", FollowUpMode.STEER.label)
+        assertEquals("All replies", FoldedReplies.ALL.label)
+        assertEquals("Final answer only", FoldedReplies.FINAL.label)
+    }
 }

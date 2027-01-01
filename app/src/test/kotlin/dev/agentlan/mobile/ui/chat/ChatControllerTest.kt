@@ -1,7 +1,11 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CachedTranscript
+import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.OfflineCache
+import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.net.DownloadedFile
 import dev.agentlan.mobile.net.HostResult
@@ -885,9 +889,13 @@ class ChatControllerTest {
         assertEquals("Connect to the host to send messages.", controller.send())
         assertTrue(transport.calls.isEmpty())
 
-        controller.setConnection(ChatConnectionUi.Online)
-        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
-        assertEquals("The chat is already working. Stop it before sending again.", controller.send())
+        // Legacy hosts without queue/steer keep the old busy rejection while a
+        // run is active.
+        val legacy = controller()
+        online(legacy, TestCapabilities.full.copy(queue = false, steer = false))
+        legacy.updateComposerText("hello")
+        legacy.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        assertEquals("The chat is already working. Stop it before sending again.", legacy.send())
         assertTrue(transport.calls.none { it.command == "session.prompt" })
 
         // A failed attachment blocks Send until it is removed or retried.
@@ -2985,5 +2993,341 @@ class ChatControllerTest {
         )
         controller.clearInteractionError()
         assertNull(controller.state.value.interactionError)
+    }
+
+    // ---- v1.6.1 follow-up queue/steer ------------------------------------
+
+    @Test
+    fun followUpDefaultSendUsesQueueClearsDraftAndKeepsActiveRun() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"u_new","queued":true,"delivery":"queue"}""",
+                    ),
+                )
+            },
+        )
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 50))
+        controller.updateComposerText(" follow up ")
+        assertNull(controller.addAttachment("file", "note.txt", "text/plain", "abc".toByteArray()))
+        controller.saveDraft(" follow up ")
+
+        assertNull(controller.send())
+        assertEquals(
+            jsonObjectOf(
+                """{"sessionId":"s1","text":" follow up ","attachments":[{"uploadId":"up_1"}],"delivery":"queue"}""",
+            ),
+            transport.lastParams(),
+        )
+        val state = controller.state.value
+        assertEquals("r1", state.activeRun!!.runId)
+        assertEquals(50L, state.activeRun!!.startedAt)
+        assertEquals("", state.composer.text)
+        assertTrue(state.composer.attachments.isEmpty())
+        assertFalse(state.composer.sending)
+        assertEquals("Queued for after the current reply.", state.notice)
+        assertNull(state.runError)
+        assertEquals(1, state.promptSubmitCount)
+        assertTrue(state.items.isEmpty())
+        assertNull(cache.loadDraft("c1", "s1"))
+    }
+
+    @Test
+    fun explicitSteerFollowUpAndNonQueuedResultsKeepOrAdoptTheRunCorrectly() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 50))
+
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"u_steer","queued":true,"delivery":"steer"}""",
+                    ),
+                )
+            },
+        )
+        controller.updateComposerText("steer this")
+        assertNull(controller.send(FollowUpMode.STEER))
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"steer this","delivery":"steer"}"""),
+            transport.lastParams(),
+        )
+        assertEquals("Sent to steer the running reply.", controller.state.value.notice)
+        assertEquals("r1", controller.state.value.activeRun!!.runId)
+        assertEquals(50L, controller.state.value.activeRun!!.startedAt)
+
+        // queued=false with the same runId (Pi handled): keep the active run.
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"","queued":false,"delivery":"queue"}""",
+                    ),
+                )
+            },
+        )
+        controller.updateComposerText("handled now")
+        assertNull(controller.send(FollowUpMode.QUEUE))
+        val handled = controller.state.value
+        assertEquals("r1", handled.activeRun!!.runId)
+        assertEquals(50L, handled.activeRun!!.startedAt)
+        assertNull(handled.notice)
+        assertEquals("", handled.composer.text)
+        assertEquals(2, handled.promptSubmitCount)
+
+        // queued=false with a different/new runId: adopt the new run.
+        clock = 2_000L
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r2","userItemId":"u_new","queued":false}""",
+                    ),
+                )
+            },
+        )
+        controller.updateComposerText("new run")
+        assertNull(controller.send())
+        val adopted = controller.state.value
+        assertEquals("r2", adopted.activeRun!!.runId)
+        assertEquals(2_000L, adopted.activeRun!!.startedAt)
+        assertNull(adopted.notice)
+        assertEquals(3, adopted.promptSubmitCount)
+    }
+
+    @Test
+    fun sendWhileWorkingPreferenceAppliesImmediatelyAndFallsBackForCapabilities() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        controller.updateFollowUpMode(FollowUpMode.STEER)
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"u_s","queued":true,"delivery":"steer"}""",
+                    ),
+                )
+            },
+        )
+        controller.updateComposerText("go")
+        assertNull(controller.send())
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"go","delivery":"steer"}"""),
+            transport.lastParams(),
+        )
+        assertEquals("Sent to steer the running reply.", controller.state.value.notice)
+
+        // A queue-only host falls back to Queue for the action while the saved
+        // preference stays Steer.
+        val queueOnly = controller()
+        online(queueOnly, TestCapabilities.full.copy(steer = false))
+        queueOnly.updateFollowUpMode(FollowUpMode.STEER)
+        queueOnly.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        respondWith(
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"u_q","queued":true,"delivery":"queue"}""",
+                    ),
+                )
+            },
+        )
+        queueOnly.updateComposerText("go")
+        assertNull(queueOnly.send())
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"go","delivery":"queue"}"""),
+            transport.lastParams(),
+        )
+        assertEquals(FollowUpMode.STEER, queueOnly.state.value.followUpMode)
+        assertEquals("Queued for after the current reply.", queueOnly.state.value.notice)
+    }
+
+    @Test
+    fun followUpErrorsKeepDraftAndValidationRunsBeforeTheHostCall() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        controller.updateComposerText("keep me")
+        respondWith(
+            "session.prompt" to { HostResult.Err("busy", "The chat is already working.") },
+        )
+        assertEquals("The chat is already working.", controller.send())
+        assertEquals("keep me", controller.state.value.composer.text)
+        assertFalse(controller.state.value.composer.sending)
+        assertEquals("r1", controller.state.value.activeRun!!.runId)
+
+        // Editing is never queued or steered.
+        val editing = controller()
+        online(editing)
+        val original = TranscriptItem(id = "u1", role = "user", kind = "message", text = "old")
+        assertNull(editing.startEdit(original))
+        editing.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        assertEquals(
+            "Stop the running reply before editing a message.",
+            editing.send(),
+        )
+        assertEquals(0, editing.state.value.promptSubmitCount)
+        assertFalse(editing.state.value.composer.sending)
+
+        // An explicit mode the host does not advertise is rejected locally.
+        val queueOnly = controller()
+        online(queueOnly, TestCapabilities.full.copy(steer = false))
+        queueOnly.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        queueOnly.updateComposerText("hi")
+        val before = transport.calls.size
+        assertEquals(
+            "Not supported yet: steering the running reply.",
+            queueOnly.send(FollowUpMode.STEER),
+        )
+        assertEquals("hi", queueOnly.state.value.composer.text)
+        assertTrue(transport.calls.drop(before).none { it.command == "session.prompt" })
+
+        // Uploading/failed attachments and empty drafts still block follow-ups.
+        uploader.responder = { _, _ -> HostResult.Err("upload-failed", "File too large.") }
+        val blocked = controller()
+        online(blocked)
+        blocked.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 1))
+        blocked.updateComposerText("hi")
+        assertNull(blocked.addAttachment("file", "big.bin", "application/octet-stream", byteArrayOf(1, 2, 3)))
+        assertEquals(
+            "Retry or remove the failed attachment before sending.",
+            blocked.send(),
+        )
+        blocked.removeAttachment("a1")
+        blocked.updateComposerText("")
+        assertEquals("Type a message or add an attachment.", blocked.send())
+        assertTrue(transport.calls.drop(before).none { it.command == "session.prompt" })
+    }
+
+    @Test
+    fun followUpSlashCommandFallsThroughAndMatchedCommandsKeepTheActiveRun() = runBlocking {
+        val controller = controller()
+        online(controller)
+        controller.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 10))
+        controller.updateComposerText("/plan")
+        respondWith(
+            "session.command" to { HostResult.Ok(jsonObjectOf("""{"sessionId":"s1","matched":false}""")) },
+            "session.prompt" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","runId":"r1","userItemId":"u_q","queued":true,"delivery":"queue"}""",
+                    ),
+                )
+            },
+        )
+        assertNull(controller.send())
+        assertEquals(listOf("session.command", "session.prompt"), transport.calls.map { it.command })
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"/plan","delivery":"queue"}"""),
+            transport.lastParams(),
+        )
+        assertEquals("Queued for after the current reply.", controller.state.value.notice)
+
+        // matched success: host consumed uploads/command; no prompt, no new run,
+        // no prompt count increment, command notice shown.
+        val success = controller()
+        online(success)
+        success.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 10))
+        success.updateComposerText("/plan")
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","matched":true,"command":{"name":"plan","kind":"success","text":"Plan mode enabled."}}""",
+                    ),
+                )
+            },
+            "session.prompt" to { promptOk("r-new") },
+        )
+        val beforeSuccess = transport.calls.size
+        assertNull(success.send())
+        assertTrue(transport.calls.drop(beforeSuccess).none { it.command == "session.prompt" })
+        assertEquals("", success.state.value.composer.text)
+        assertEquals("Plan mode enabled.", success.state.value.notice)
+        assertEquals("r1", success.state.value.activeRun!!.runId)
+        assertEquals(10L, success.state.value.activeRun!!.startedAt)
+        assertEquals(0, success.state.value.promptSubmitCount)
+
+        // matched error: draft kept, error returned, no prompt fallback.
+        val error = controller()
+        online(error)
+        error.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 10))
+        error.updateComposerText("/bad")
+        respondWith(
+            "session.command" to {
+                HostResult.Ok(
+                    jsonObjectOf(
+                        """{"sessionId":"s1","matched":true,"command":{"name":"bad","kind":"error","text":"No such command."}}""",
+                    ),
+                )
+            },
+            "session.prompt" to { promptOk("r-new") },
+        )
+        val beforeError = transport.calls.size
+        assertEquals("No such command.", error.send())
+        assertEquals("/bad", error.state.value.composer.text)
+        assertFalse(error.state.value.composer.sending)
+        assertTrue(transport.calls.drop(beforeError).none { it.command == "session.prompt" })
+
+        // protocol error: no fallback, draft kept.
+        val protocolError = controller()
+        online(protocolError)
+        protocolError.onHostEvent(RunEvent("s1", "r1", "started", startedAt = 10))
+        protocolError.updateComposerText("/oops")
+        respondWith(
+            "session.command" to { HostResult.Err("bad-request", "Command failed.") },
+            "session.prompt" to { promptOk("r-new") },
+        )
+        val beforeProtocolError = transport.calls.size
+        assertEquals("Command failed.", protocolError.send())
+        assertEquals("/oops", protocolError.state.value.composer.text)
+        assertTrue(transport.calls.drop(beforeProtocolError).none { it.command == "session.prompt" })
+    }
+
+    @Test
+    fun idleSendIgnoresExplicitModeAndNeverSendsDelivery() = runBlocking {
+        val controller = controller()
+        online(controller)
+        respondWith("session.prompt" to { promptOk("r7") })
+        controller.updateComposerText("hello")
+        assertNull(controller.send(FollowUpMode.STEER))
+        assertEquals(
+            jsonObjectOf("""{"sessionId":"s1","text":"hello"}"""),
+            transport.lastParams(),
+        )
+        assertEquals("r7", controller.state.value.activeRun!!.runId)
+        assertNull(controller.state.value.notice)
+        assertEquals(1, controller.state.value.promptSubmitCount)
+    }
+
+    @Test
+    fun displayAndFollowUpSettingsApplyLiveToTheOpenChat() {
+        val controller = controller()
+        assertEquals(WorkDetailsMode.DETAILED, controller.state.value.workDetailsMode)
+        assertEquals(CollapseTiming.ON_COMPLETION, controller.state.value.collapseTiming)
+        assertEquals(FoldedReplies.FINAL, controller.state.value.foldedReplies)
+        assertEquals(FollowUpMode.QUEUE, controller.state.value.followUpMode)
+
+        controller.updateDisplaySettings(
+            mode = WorkDetailsMode.VERBOSE,
+            timing = CollapseTiming.ON_NEXT_MESSAGE,
+            foldedReplies = FoldedReplies.ALL,
+        )
+        controller.updateFollowUpMode(FollowUpMode.STEER)
+        val state = controller.state.value
+        assertEquals(WorkDetailsMode.VERBOSE, state.workDetailsMode)
+        assertEquals(CollapseTiming.ON_NEXT_MESSAGE, state.collapseTiming)
+        assertEquals(FoldedReplies.ALL, state.foldedReplies)
+        assertEquals(FollowUpMode.STEER, state.followUpMode)
+
+        // Two-argument display updates keep the current folded-replies preference.
+        controller.updateDisplaySettings(WorkDetailsMode.COMPACT, CollapseTiming.ON_COMPLETION)
+        assertEquals(FoldedReplies.ALL, controller.state.value.foldedReplies)
+        assertEquals(FollowUpMode.STEER, controller.state.value.followUpMode)
     }
 }

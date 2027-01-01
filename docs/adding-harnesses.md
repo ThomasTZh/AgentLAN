@@ -40,11 +40,13 @@ desktop page ┘                                         │
 
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
-and you do not add commands or event types beyond the documented set: v1.6
+and you do not add commands or event types beyond the documented set: v1.6.1
 has 18 commands (the additive, capability-gated `session.autocomplete` and
-`session.command` joined the frozen base set), 8 error codes, 25 capability
+`session.command` joined the frozen base set), 8 error codes, 27 capability
 keys and 10 event types (v1.6 adds the additive `agentTeams` capability and
-the non-alert `team` event, with no new command).
+the non-alert `team` event; v1.6.1 adds the `queue` and `steer` capabilities
+and the optional `session.prompt` `delivery`/`queued` fields, with no new
+command).
 
 Adding a harness has two parts:
 
@@ -175,7 +177,7 @@ return the documented `data` objects and call `host.publish()`.
 | `sessions.delete` | `sessionsDelete` | `delete` | `{ sessionId, deleted }` |
 | `sessions.archive` | `sessionsArchive` | `archive` | `{ session }` |
 | `sessions.pin` | `sessionsPin` | `pin` | `{ session }` |
-| `session.prompt` | `sessionPrompt` | none (plus `editMessage` for `editOf`, `retryMessage` for `retryOf`) | `{ sessionId, runId, userItemId }` |
+| `session.prompt` | `sessionPrompt` | none (plus `editMessage` for `editOf`, `retryMessage` for `retryOf`; `queue`/`steer` for `delivery`) | `{ sessionId, runId, userItemId, queued?, delivery? }` |
 | `session.stop` | `sessionStop` | `stop` | `{ sessionId, stopped, runId? }` |
 | `session.setModel` | `sessionSetModel` | `modelPicker` | `{ session }` |
 | `session.setThinking` | `sessionSetThinking` | `thinkingPicker` | `{ session }` |
@@ -247,7 +249,7 @@ flags before validating parameters, so a disabled feature always fails with
 request is also malformed.
 
 Capabilities are normalised to the complete set below. Missing keys become
-`false`; unknown keys are ignored. `/info` and `hello` always contain all 24
+`false`; unknown keys are ignored. `/info` and `hello` always contain all 27
 keys.
 
 | Capability | Meaning | Implement when | v1 harnesses |
@@ -276,6 +278,8 @@ keys.
 | `questionCustomAnswers` | Option-based question interactions may carry `allowCustom`/`multiSelect`/`allowEmpty` and accept `custom` typed answers plus `selected` option ids (host-protocol section 8.6) | Advertise `true` only if your harness accepts DSH web-style custom option answers, multi-select labels and skip; emit the additive fields on `choice` interactions/questions and map answers to your harness | DSH: `true`; Pi: `false` (no ask-questions batch/custom option row) |
 | `hostCommands` | The composer offers non-skill host commands (`session.autocomplete` with `include: ["commands"]` and `session.command`); v1.5.2 additive | You can enumerate the session's command catalog without activating a cold agent/session and execute one complete slash-command line; implement `sessionCommand` and prepend host candidates when `include` contains `"commands"` | DSH: `true` when its `commands` service and agent-resolution path are mounted (DSH web order, `/export` excluded); Pi: `true` (`/compact` built-in only) |
 | `agentTeams` | Host serves built-in Agent Teams state through optional `sessions.open.team` (`TeamState`) and non-alert full-replacement `team` events; v1.6 additive | You can read root-session team state (mode, shared task board and roster) and publish it read-only; include `team` in `sessionsOpen` for root Sessions with state and call `host.publish(sessionId, { type: "team", team })` when the wire state changes; never for child/subagent Sessions | DSH: `true` when DSH 0.4's `agentTeams` service and Session query are mounted; Pi: `false` (no agent-team runtime) |
+| `queue` | `session.prompt` with `delivery: "queue"` is accepted while a run is active and runs after the current reply/turn; v1.6.1 additive | Your harness can accept prompt input into a next-turn/pending queue for the active run; keep the active run, return `queued: true` with the active `runId` and the future `userItemId`, and publish that user item later | DSH 0.4 and Pi: `true` (DSH `mode: "queue"`; Pi `streamingBehavior: "followUp"`); old hosts omit/false |
+| `steer` | `session.prompt` with `delivery: "steer"` is accepted while a run is active and delivered into the running turn before the next model call; v1.6.1 additive | Your harness can inject prompt input into the active turn between steps; keep the active run and the same `queued`/future-`userItemId` contract (or handle it immediately with `queued: false` when the harness reports that) | DSH 0.4 and Pi: `true` (DSH `mode: "steer"`; Pi `streamingBehavior: "steer"`); old hosts omit/false |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
 the actions a client offers are exactly those its host advertises through
@@ -507,20 +511,35 @@ Per session, preserve this order on the wire:
 - `interaction` `requested` precedes `interaction` `resolved`.
 - `session` `deleted` follows the last event for that session.
 
-A run starts when `session.prompt` is accepted and ends with a terminal event
-after all item events for the run are done. `runId` matches the value returned
-by `session.prompt`. For `session.stop`, mark the active assistant item
-`stopped` and publish a terminal `run` event with status `stopped`; stop is
-idempotent and must not return `busy`.
+A run starts when a normal `session.prompt` is accepted and ends with a
+terminal event after all item events for the run are done. `runId` matches the
+value returned by `session.prompt`. Exception (v1.6.1): a prompt accepted with
+`queued: true` starts no run at acceptance; publish `run` events as the
+harness executes the queued/steered work (a new harness turn may start a new
+run; a steered message inside the current run does not). For `session.stop`,
+mark the active assistant item `stopped`, publish a terminal `run` event with
+status `stopped`, and discard pending follow-ups (host queue and harness
+queue); stop is idempotent and must not return `busy`.
 
-`session.prompt` is rejected with `busy` when a run is active. There is no
-queue, steer or follow-up in v1. The client stops a run before sending again.
+`session.prompt` without `delivery` is rejected with `busy` when a run is
+active, preserving v1 behavior. With `delivery: "queue"` or `"steer"` and the
+matching capability advertised, a running prompt is accepted into pending
+input; return `queued: true` with the active `runId` and the future
+`userItemId`, publish the user item with that id when the harness admits it,
+and do not create an optimistic item or new run at acceptance. A host without
+the capability advertises it false and the shared server rejects the delivery
+with `not-supported`; old clients that omit `delivery` keep the `busy` path.
 
 ### 5.3 Delivery ticks
 
 If your harness advertises `deliveryTicks: true`, publish `delivery` events for
 the prompt's user item (`itemId` from `session.prompt`, `runId` matching the
 run):
+
+The initiating prompt's user item keeps its ticks. Follow-up items from
+`delivery` may omit ticks when no separate engine request can be attributed;
+never retarget the active run's ticks to a follow-up item. See the protocol
+section 10.5.
 
 - `sent` when the message reaches the LLM engine and prefill begins: for a
   local harness, after any prefill preparation such as model loading has
@@ -1002,7 +1021,7 @@ host = createHostServer({
   version: '0.1.0',
   port: Number(process.env.ACME_PORT ?? 3091),
   pinFile: defaultPinPath('acme'),
-  capabilities: { /* all 24 flags */ },
+  capabilities: { /* all 27 flags */ },
   models: [{ id: 'acme-small', label: 'Acme Small' }],
   thinking: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
   defaultModel: 'acme-small',
@@ -1471,7 +1490,7 @@ calls in `adapter.calls` so you can assert which handler the server reached.
 | `host` | `'0.0.0.0'` | Bind address. Tests use `127.0.0.1`. |
 | `port` | `0` | TCP port. Hosts pass their default (DSH `3083`, Pi `7691`); tests use `0`. |
 | `pinFile` or `pin` | one required | PIN file mode `0600`; `pin` is a fixed six-digit string for tests/ephemeral hosts. |
-| `capabilities` | all false | Normalized to the full 24-key set. |
+| `capabilities` | all false | Normalized to the full 27-key set. |
 | `models`, `thinking`, `defaultModel`, `defaultThinking` | empty | Surfaced in `hello` (and capabilities in both `/info` and `hello`); set picker capabilities only with a working catalog. |
 | `adapter` | required | Command handlers and optional hooks. |
 | `mdns` | enabled | `false` disables; object accepts `name`, `hostLabel`, `addresses`. |
@@ -1546,9 +1565,13 @@ A new host conforms to v1 when every item holds:
 - [ ] Opened sessions receive all events; alert subscribers receive only
       interaction, terminal run and error events, with a `session` summary;
       non-alert events never reach alert-only connections.
-- [ ] `session.prompt` rejects a second prompt during an active run with
-      `busy`; `session.stop` is idempotent and publishes a terminal `stopped`
-      run after the final done item.
+- [ ] `session.prompt` without `delivery` rejects a second prompt during an
+      active run with `busy`; with `delivery: "queue"`/`"steer"` and the
+      matching capability it returns `queued: true` with the active run id
+      and the future `userItemId`, starts no new run at acceptance, and the
+      user item is published later with that id; `session.stop` is idempotent,
+      publishes a terminal `stopped` run after the final done item and
+      discards pending follow-ups.
 - [ ] Delivery ticks are emitted only when `deliveryTicks: true`, use the
       exact local boundaries or the documented cloud approximation, never
       downgrade or duplicate, and never appear for a restored transcript that

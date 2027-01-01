@@ -1,5 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.DeliveryEvent
@@ -38,6 +40,8 @@ class ChatStateTest {
         thinking: List<ThinkingOption> = emptyList(),
         defaultModel: String? = null,
         defaultThinking: String? = null,
+        followUpMode: FollowUpMode = FollowUpMode.QUEUE,
+        foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     ) = ChatUiState(
         sessionId = "s1",
         connectionName = "Desk Host",
@@ -53,6 +57,8 @@ class ChatStateTest {
         activeRun = activeRun,
         sessionDeleted = sessionDeleted,
         stopping = stopping,
+        followUpMode = followUpMode,
+        foldedReplies = foldedReplies,
     )
 
     private fun attachment(
@@ -77,6 +83,89 @@ class ChatStateTest {
         createdAt: Long = 1,
         tool: ToolState? = null,
     ) = TranscriptItem(id = id, role = role, kind = kind, text = text, createdAt = createdAt, tool = tool)
+
+    @Test
+    fun followUpDraftPropertiesCoverTextAttachmentsAndBlockedStates() {
+        val empty = state()
+        assertFalse(empty.hasDraft)
+        assertFalse(empty.followUpDraftReady)
+
+        val text = state(composer = ComposerState(text = " hello "))
+        assertTrue(text.hasDraft)
+        assertTrue(text.followUpDraftReady)
+
+        val ready = state(composer = ComposerState(attachments = listOf(attachment())))
+        assertTrue(ready.hasDraft)
+        assertTrue(ready.followUpDraftReady)
+
+        val uploading = state(
+            composer = ComposerState(text = "hi", attachments = listOf(attachment(status = AttachmentStatus.Uploading, uploadId = null))),
+        )
+        assertTrue(uploading.hasDraft)
+        assertFalse(uploading.followUpDraftReady)
+
+        val failed = state(
+            composer = ComposerState(text = "hi", attachments = listOf(attachment(status = AttachmentStatus.Failed("no"), uploadId = null))),
+        )
+        assertTrue(failed.hasDraft)
+        assertFalse(failed.followUpDraftReady)
+
+        val tooLong = state(composer = ComposerState(text = "x".repeat(200_001)))
+        assertFalse(tooLong.followUpDraftReady)
+        val atLimit = state(composer = ComposerState(text = "x".repeat(200_000)))
+        assertTrue(atLimit.followUpDraftReady)
+
+        val editing = state(composer = ComposerState(text = "hi", editing = EditTarget("u1", "old")))
+        assertFalse(editing.followUpDraftReady)
+
+        val sending = state(composer = ComposerState(text = "hi", sending = true))
+        assertFalse(sending.followUpDraftReady)
+
+        val stopping = state(composer = ComposerState(text = "hi"), stopping = true)
+        assertFalse(stopping.followUpDraftReady)
+
+        val offline = state(composer = ComposerState(text = "hi"), connection = ChatConnectionUi.Offline("No route"))
+        assertFalse(offline.followUpDraftReady)
+
+        val deleted = state(composer = ComposerState(text = "hi"), sessionDeleted = true)
+        assertFalse(deleted.followUpDraftReady)
+    }
+
+    @Test
+    fun followUpModeResolutionFallsBackWithoutRewritingTheSavedPreference() {
+        val full = state(followUpMode = FollowUpMode.STEER)
+        assertEquals(listOf(FollowUpMode.QUEUE, FollowUpMode.STEER), full.supportedFollowUps)
+        assertEquals(FollowUpMode.STEER, full.effectiveFollowUpMode)
+
+        val queueOnly = state(
+            capabilities = TestCapabilities.full.copy(steer = false),
+            followUpMode = FollowUpMode.STEER,
+        )
+        assertEquals(listOf(FollowUpMode.QUEUE), queueOnly.supportedFollowUps)
+        assertEquals(FollowUpMode.QUEUE, queueOnly.effectiveFollowUpMode)
+        assertEquals(FollowUpMode.STEER, queueOnly.followUpMode)
+
+        val steerOnly = state(
+            capabilities = TestCapabilities.full.copy(queue = false),
+            followUpMode = FollowUpMode.QUEUE,
+        )
+        assertEquals(listOf(FollowUpMode.STEER), steerOnly.supportedFollowUps)
+        assertEquals(FollowUpMode.STEER, steerOnly.effectiveFollowUpMode)
+        assertEquals(FollowUpMode.QUEUE, steerOnly.followUpMode)
+
+        val legacy = state(
+            capabilities = TestCapabilities.full.copy(queue = false, steer = false),
+            followUpMode = FollowUpMode.QUEUE,
+        )
+        assertTrue(legacy.supportedFollowUps.isEmpty())
+        assertNull(legacy.effectiveFollowUpMode)
+    }
+
+    @Test
+    fun foldedRepliesDefaultsToFinalAnswerOnlyAndCanBeChanged() {
+        assertEquals(FoldedReplies.FINAL, state().foldedReplies)
+        assertEquals(FoldedReplies.ALL, state(foldedReplies = FoldedReplies.ALL).foldedReplies)
+    }
 
     @Test
     fun deliveryMergesKeepTheStrongestStateAndNeverDowngrade() {

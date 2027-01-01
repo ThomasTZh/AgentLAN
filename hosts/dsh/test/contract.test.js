@@ -84,7 +84,9 @@ test('plugin entry exports the Cordis contract and binds the real DSH services',
     "'session/event'",
     "'agent/assistant-stream'",
     "'agent/status'",
-    'mode: \'queue\'',
+    'mode = \'queue\'',
+    'requestId, sessionId, mode, content',
+    'agent.inbox.clear()',
     '.readSession(',
     '.listSessions(',
     '.readTitleSnapshots(',
@@ -187,7 +189,7 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'hostSandboxPolicy',
     'sessionSandboxPolicy',
     'src/sandbox.js',
-    'No queue or steer',
+    'Queue and steer',
     'DSH keeps its web UI',
     'dsh-launch-diag.mjs',
     'cordis.patch.yml.bak-agentlan-<timestamp>',
@@ -210,6 +212,7 @@ test('README documents the DSH helper install, configuration, pairing and limita
     '| `fileDownload` | `true` |',
     '| `questionCustomAnswers` | `true` |',
     '| `agentTeams` | `true` when DSH 0.4\'s built-in `agentTeams` service and `sessionQuery` are mounted |',
+    '| `queue`, `steer` | `true` |',
   ]) {
     assert.ok(readme.includes(row), `README must document capability row ${row}`);
   }
@@ -261,4 +264,6 @@ test('DSH capability defaults cover every shared capability key', () => {
   assert.equal(DSH_DEFAULT_CAPABILITIES.rename, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.pin, true);
   assert.equal(DSH_DEFAULT_CAPABILITIES.archive, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.queue, true);
+  assert.equal(DSH_DEFAULT_CAPABILITIES.steer, true);
 });

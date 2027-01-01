@@ -2,6 +2,8 @@ package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CachedTranscript
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.net.AgentLanHttp
@@ -166,8 +168,23 @@ class ChatController(
      * Applies the device-local Work details and collapse-timing settings to the
      * open chat without recreating the controller or restarting the connection.
      */
-    fun updateDisplaySettings(mode: WorkDetailsMode, timing: CollapseTiming) {
-        _state.update { it.copy(workDetailsMode = mode, collapseTiming = timing) }
+    fun updateDisplaySettings(
+        mode: WorkDetailsMode,
+        timing: CollapseTiming,
+        foldedReplies: FoldedReplies? = null,
+    ) {
+        _state.update {
+            it.copy(
+                workDetailsMode = mode,
+                collapseTiming = timing,
+                foldedReplies = foldedReplies ?: it.foldedReplies,
+            )
+        }
+    }
+
+    /** Applies the device-local Send while working mode to the open chat live. */
+    fun updateFollowUpMode(mode: FollowUpMode) {
+        _state.update { it.copy(followUpMode = mode) }
     }
 
     /**
@@ -859,21 +876,51 @@ class ChatController(
 
     // ---- Sending, stopping, editing, retrying ---------------------------
 
-    /** Sends the composer (or the edit). Returns null on success or a user-facing message. */
-    suspend fun send(): String? {
+    /**
+     * Sends the composer (or the edit). Returns null on success or a user-facing
+     * message.
+     *
+     * [followUpMode] null is the normal Send: while a run is active it resolves
+     * the effective mode from the saved setting and host capabilities; when
+     * idle it sends the ordinary prompt without a `delivery` field. An explicit
+     * non-null mode is used only by the long-press Queue/Steer menu rows and is
+     * ignored when idle. Follow-up user items are never invented locally; the
+     * host publishes them later with the returned `userItemId`.
+     */
+    suspend fun send(followUpMode: FollowUpMode? = null): String? {
         val current = _state.value
         if (!current.online) return "Connect to the host to send messages."
         if (current.sessionDeleted) return "This chat was deleted."
-        if (current.activeRun != null) return "The chat is already working. Stop it before sending again."
         if (current.composer.sending) return null
-        if (current.hasUploadingAttachment) return "Wait for attachments to finish uploading."
-        if (current.hasFailedAttachment) return "Retry or remove the failed attachment before sending."
         val readyIds = current.readyAttachmentIds
         val text = current.composer.text
-        if (text.isBlank() && readyIds.isEmpty()) return "Type a message or add an attachment."
-        if (text.length > 200_000) return "That message is too long (200,000 characters max)."
+        val running = current.activeRun != null
         val editId = current.composer.editing?.messageId
         val trimmed = text.trim()
+        val effectiveMode: FollowUpMode?
+        if (running) {
+            if (current.hasUploadingAttachment) return "Wait for attachments to finish uploading."
+            if (current.hasFailedAttachment) return "Retry or remove the failed attachment before sending."
+            if (current.composer.editing != null) return "Stop the running reply before editing a message."
+            if (text.isBlank() && readyIds.isEmpty()) return "Type a message or add an attachment."
+            if (text.length > 200_000) return "That message is too long (200,000 characters max)."
+            if (followUpMode != null && followUpMode !in current.supportedFollowUps) {
+                return when (followUpMode) {
+                    FollowUpMode.QUEUE -> "Not supported yet: queueing messages."
+                    FollowUpMode.STEER -> "Not supported yet: steering the running reply."
+                }
+            }
+            effectiveMode = followUpMode ?: current.effectiveFollowUpMode
+            if (effectiveMode == null) {
+                return "The chat is already working. Stop it before sending again."
+            }
+        } else {
+            if (current.hasUploadingAttachment) return "Wait for attachments to finish uploading."
+            if (current.hasFailedAttachment) return "Retry or remove the failed attachment before sending."
+            if (text.isBlank() && readyIds.isEmpty()) return "Type a message or add an attachment."
+            if (text.length > 200_000) return "That message is too long (200,000 characters max)."
+            effectiveMode = null
+        }
 
         _state.update { it.copy(composer = it.composer.copy(sending = true), notice = null, runError = null) }
 
@@ -932,12 +979,39 @@ class ChatController(
             text = text.takeIf { it.isNotBlank() },
             attachments = readyIds,
             editOf = editId,
+            delivery = effectiveMode?.wire,
         )) {
             is HostResult.Ok -> {
                 val restoredText = if (editId != null) current.composer.editDraft else ""
+                val queued = result.value.queued
+                val deliveryNotice = when {
+                    !queued -> null
+                    effectiveMode == FollowUpMode.QUEUE -> "Queued for after the current reply."
+                    effectiveMode == FollowUpMode.STEER -> "Sent to steer the running reply."
+                    else -> null
+                }
                 _state.update { state ->
+                    val nextActiveRun = when {
+                        // A queued follow-up is accepted into the active run's
+                        // pending input: keep that run unchanged and ignore runId.
+                        queued -> state.activeRun
+                        // A follow-up handled immediately or started as a new run:
+                        // keep the same run, or adopt the new run id.
+                        running -> {
+                            val newRunId = result.value.runId
+                            if (
+                                newRunId.isNotBlank() &&
+                                (state.activeRun == null || state.activeRun.runId != newRunId)
+                            ) {
+                                ActiveRun(newRunId, now())
+                            } else {
+                                state.activeRun
+                            }
+                        }
+                        else -> state.activeRun ?: ActiveRun(result.value.runId, now())
+                    }
                     state.copy(
-                        activeRun = state.activeRun ?: ActiveRun(result.value.runId, now()),
+                        activeRun = nextActiveRun,
                         composer = state.composer.copy(
                             text = restoredText,
                             attachments = emptyList(),
@@ -946,7 +1020,7 @@ class ChatController(
                             sending = false,
                             draftLoaded = true,
                         ),
-                        notice = null,
+                        notice = deliveryNotice,
                         runError = null,
                         promptSubmitCount = state.promptSubmitCount + 1,
                     )

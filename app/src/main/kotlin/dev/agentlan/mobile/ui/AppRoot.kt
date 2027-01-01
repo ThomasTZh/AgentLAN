@@ -350,9 +350,10 @@ fun AppRoot(graph: AppGraph) {
                                 connection = active.connection,
                                 connections = connectionsFile,
                                 cache = graph.cache,
-                                themeMode = settings.themeMode,
                                 workDetailsMode = settings.workDetails,
                                 collapseTiming = settings.collapseTiming,
+                                sendWhileWorking = settings.sendWhileWorking,
+                                foldedReplies = settings.foldedReplies,
                                 onSwitchConnection = { id ->
                                     scope.launch { graph.connectionStore.select(id) }
                                 },
@@ -366,9 +367,6 @@ fun AppRoot(graph: AppGraph) {
                                     route = AppRoute.Connect.name
                                 },
                                 onReconnect = { graph.reconnectActive() },
-                                onThemeChange = { mode ->
-                                    scope.launch { graph.settingsStore.setThemeMode(mode) }
-                                },
                                 onOpenSettings = { openSettings() },
                                 deepLink = chatTarget,
                                 onDeepLinkConsumed = { chatTarget = null },

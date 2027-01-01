@@ -14,6 +14,51 @@ class ProtocolTest {
         ProtocolJson.decodeFromString(Capabilities.serializer(), json)
 
     @Test
+    fun v161QueueAndSteerCapabilitiesAreAdditiveAndDefaultFalse() {
+        val full = decodeCapabilities(
+            """{"agentTeams":true,"queue":true,"steer":true,"futureThing":true}""",
+        )
+        assertTrue(full.queue)
+        assertTrue(full.steer)
+        assertTrue(full.agentTeams)
+
+        val old = decodeCapabilities("""{"agentTeams":true}""")
+        assertTrue(old.agentTeams)
+        assertFalse(old.queue)
+        assertFalse(old.steer)
+        assertFalse(Capabilities().queue)
+        assertFalse(Capabilities().steer)
+    }
+
+    @Test
+    fun v161PromptResultAdditiveQueuedAndDeliveryDecodeWithDefaults() {
+        val old = ProtocolJson.decodeFromString(
+            PromptResult.serializer(),
+            """{"sessionId":"s1","runId":"r1","userItemId":"u1"}""",
+        )
+        assertEquals("s1", old.sessionId)
+        assertEquals("r1", old.runId)
+        assertEquals("u1", old.userItemId)
+        assertFalse(old.queued)
+        assertNull(old.delivery)
+
+        val queued = ProtocolJson.decodeFromString(
+            PromptResult.serializer(),
+            """{"sessionId":"s1","runId":"r1","userItemId":"u2","queued":true,"delivery":"queue","future":1}""",
+        )
+        assertTrue(queued.queued)
+        assertEquals("queue", queued.delivery)
+        assertEquals("u2", queued.userItemId)
+
+        val steer = ProtocolJson.decodeFromString(
+            PromptResult.serializer(),
+            """{"sessionId":"s1","runId":"r1","userItemId":"u3","queued":false,"delivery":"steer"}""",
+        )
+        assertFalse(steer.queued)
+        assertEquals("steer", steer.delivery)
+    }
+
+    @Test
     fun constantsMatchTheFrozenV1Contract() {
         assertEquals("1", Protocol.VERSION.toString())
         assertEquals("_agentlan._tcp.", Protocol.SERVICE_TYPE)
@@ -30,8 +75,8 @@ class ProtocolTest {
         )
         assertEquals(18, Protocol.COMMANDS.size)
         assertEquals(18, Protocol.COMMANDS.toSet().size)
-        assertEquals(25, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(25, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(27, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(27, Protocol.CAPABILITY_KEYS.toSet().size)
         assertTrue(Protocol.COMMANDS.contains("session.autocomplete"))
         assertTrue(Protocol.COMMANDS.contains("session.command"))
         assertEquals("session.command", Protocol.COMMANDS.last())
@@ -42,7 +87,13 @@ class ProtocolTest {
         assertTrue(Protocol.CAPABILITY_KEYS.contains("autocomplete"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("hostCommands"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("agentTeams"))
-        assertEquals("agentTeams", Protocol.CAPABILITY_KEYS.last())
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("queue"))
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("steer"))
+        assertEquals("steer", Protocol.CAPABILITY_KEYS.last())
+        assertEquals(
+            listOf("agentTeams", "queue", "steer"),
+            Protocol.CAPABILITY_KEYS.takeLast(3),
+        )
         assertEquals("/agentlan/v1/download", Protocol.DOWNLOAD_PATH)
     }
 

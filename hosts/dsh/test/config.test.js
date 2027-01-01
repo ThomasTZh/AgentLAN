@@ -128,6 +128,8 @@ test('DSH default capabilities match the implemented core and the shared key set
   assert.equal(caps.agentUpdates, true);
   assert.equal(caps.autocomplete, true);
   assert.equal(caps.hostCommands, true);
+  assert.equal(caps.queue, true);
+  assert.equal(caps.steer, true);
   for (const value of Object.values(caps)) assert.equal(typeof value, 'boolean');
 });
 
@@ -146,6 +148,8 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(all.agentUpdates, true);
   assert.equal(all.autocomplete, true);
   assert.equal(all.hostCommands, true);
+  assert.equal(all.queue, true);
+  assert.equal(all.steer, true);
 
   const limited = computeDshCapabilities({
     available: { rename: false, workspace: false, browse: false, files: false, images: false, search: false, interactions: false, sandbox: false, autocomplete: false, hostCommands: false },
@@ -167,10 +171,12 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(limited.sandboxPolicy, false);
   assert.equal(limited.autocomplete, false);
   assert.equal(limited.hostCommands, false);
+  assert.equal(limited.queue, true);
+  assert.equal(limited.steer, true);
 
   const overridden = computeDshCapabilities({
     available: {},
-    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, sandboxPolicy: false, agentUpdates: false, autocomplete: false, hostCommands: false, unknownFlag: true },
+    capabilities: { delete: true, rename: false, deliveryTicks: true, modelPicker: true, sandboxPolicy: false, agentUpdates: false, autocomplete: false, hostCommands: false, queue: false, steer: false, unknownFlag: true },
     models: [],
     thinking: [{ id: 'low', label: 'Low' }],
   });
@@ -180,6 +186,8 @@ test('computed capabilities follow service availability, catalog and overrides',
   assert.equal(overridden.modelPicker, false);
   assert.equal(overridden.thinkingPicker, true);
   assert.equal(overridden.sandboxPolicy, false, 'explicit config can disable the sandbox policy capability');
+  assert.equal(overridden.queue, false, 'explicit config can disable queueing');
+  assert.equal(overridden.steer, false, 'explicit config can disable steering');
   assert.equal(overridden.agentUpdates, false, 'explicit config can disable agent updates');
   assert.equal(overridden.autocomplete, false, 'explicit config can disable skill autocomplete');
   assert.equal(overridden.hostCommands, false, 'explicit config can disable host commands');

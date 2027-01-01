@@ -61,6 +61,11 @@ export const DSH_SESSION_CREATE_TIMEOUT_MS = 18_000;
  *   0.4 Agent Teams state (`sessions.open.team` and the `team` event) from the
  *   `agentTeam`/`subagentCatalog` projections. `available.agentTeams === false`
  *   disables it when DSH's agent-team service or session query is not mounted.
+ * - `queue` and `steer` are true (v1.6.1, additive): `session.prompt` with
+ *   `delivery: "queue"` maps to DSH's `mode: "queue"` follow-up inbox and
+ *   `delivery: "steer"` maps to `mode: "steer"` next-step input. Both rely on
+ *   the DSH 0.4 session-controller prompt mode; explicit capability overrides
+ *   still apply.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -88,6 +93,8 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   autocomplete: true,
   hostCommands: true,
   agentTeams: true,
+  queue: true,
+  steer: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */

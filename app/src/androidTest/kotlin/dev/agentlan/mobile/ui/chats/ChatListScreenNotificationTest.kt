@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -13,7 +16,6 @@ import dev.agentlan.mobile.data.CachedTranscript
 import dev.agentlan.mobile.data.ConnectionsFile
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.SavedConnection
-import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.net.AgentLanHttp
 import dev.agentlan.mobile.proto.SessionSummary
 import dev.agentlan.mobile.session.HostConnection
@@ -103,13 +105,11 @@ class ChatListScreenNotificationTest {
                 connection = connection,
                 connections = connections,
                 cache = cache,
-                themeMode = ThemeMode.SYSTEM,
                 onSwitchConnection = {},
                 onEditConnection = {},
                 onRemoveConnection = {},
                 onAddConnection = {},
                 onReconnect = {},
-                onThemeChange = {},
                 onChatViewed = { connectionId, sessionId -> viewed.add(connectionId to sessionId) },
                 onChatLeft = { connectionId, sessionId -> left.add(connectionId to sessionId) },
             )
@@ -139,13 +139,11 @@ class ChatListScreenNotificationTest {
                 connection = connection,
                 connections = connections,
                 cache = cache,
-                themeMode = ThemeMode.SYSTEM,
                 onSwitchConnection = {},
                 onEditConnection = {},
                 onRemoveConnection = {},
                 onAddConnection = {},
                 onReconnect = {},
-                onThemeChange = {},
                 deepLink = deepLink.value,
                 onDeepLinkConsumed = {
                     consumed += 1
@@ -161,5 +159,40 @@ class ChatListScreenNotificationTest {
         assertTrue(consumed >= 1)
         assertTrue(viewed.none { it.second == "s1" })
         assertTrue(left.isEmpty())
+    }
+
+    @Test
+    fun connectionsSheetHasNoThemeControlAndStillOpensSettings() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = cacheWithSessions(context)
+        val runtime = idleRuntime()
+        var settingsOpened = 0
+        rule.setContent {
+            ChatListScreen(
+                runtime = runtime,
+                connection = connection,
+                connections = connections,
+                cache = cache,
+                onSwitchConnection = {},
+                onEditConnection = {},
+                onRemoveConnection = {},
+                onAddConnection = {},
+                onReconnect = {},
+                onOpenSettings = { settingsOpened += 1 },
+            )
+        }
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithTag("chat-row-s1").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("connection-chip").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Connections").assertExists()
+        rule.onAllNodesWithText("Theme").assertCountEquals(0)
+        for (wire in listOf("system", "light", "dark")) {
+            rule.onAllNodesWithTag("theme-$wire").assertCountEquals(0)
+        }
+        rule.onNodeWithTag("open-settings").assertExists().performClick()
+        rule.waitForIdle()
+        assertEquals(1, settingsOpened)
     }
 }

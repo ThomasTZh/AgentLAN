@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.TranscriptItem
@@ -23,18 +24,59 @@ data class WorkDetailsGroup(
      * user message. Its optional `turn` block carries real host turn timing.
      */
     val userItem: TranscriptItem? = null,
+    /**
+     * True for the last split work group of its assistant turn in item order;
+     * only this group shows the turn's `Completed in <duration>` (earlier
+     * split groups show plain `Completed`).
+     */
+    val isLastGroupInTurn: Boolean = true,
 )
 
-/** Top-level transcript entries after work items are folded into their turn group. */
+/** Top-level transcript entries after adjacent work items are folded into groups. */
 sealed interface TranscriptEntry {
-    data class Item(val item: TranscriptItem) : TranscriptEntry
+    data class Item(
+        val item: TranscriptItem,
+        /** For a visible assistant reply: nearest adjacent Work group in its exchange. */
+        val foldOwnerGroupKey: String? = null,
+        /** True for a visible assistant reply that is not the exchange's final answer. */
+        val isTemporaryReply: Boolean = false,
+        /** Exchange this top-level item belongs to (run span or turn fallback). */
+        val exchangeKey: String? = null,
+    ) : TranscriptEntry
     data class WorkGroup(val group: WorkDetailsGroup) : TranscriptEntry
 }
+
+/**
+ * Contiguous run/turn span used for final-answer, temporary-reply and folding
+ * decisions (v1.6.1 section 4.1/4.4). Items sharing a non-blank runId form the
+ * span; items without a runId fall back to their assistant-turn span.
+ */
+data class WorkExchange(
+    val key: String,
+    val runId: String? = null,
+    val firstItemIndex: Int = 0,
+    val lastItemIndex: Int = -1,
+    /** A user message appears after process evidence in this exchange. */
+    val interleavedInput: Boolean = false,
+    /** Work group keys in this exchange, in chronological order. */
+    val groupKeys: List<String> = emptyList(),
+    /** Last visible assistant reply when settled and no work item follows it. */
+    val finalAnswerId: String? = null,
+    /** Visible assistant replies other than [finalAnswerId]. */
+    val temporaryReplyIds: List<String> = emptyList(),
+    val visibleReplyIds: List<String> = emptyList(),
+    val workAfterLastReply: Boolean = false,
+    val lastTurnIndex: Int = 0,
+    val hasRunningMarker: Boolean = false,
+    val hasStoppedOrFailedMarker: Boolean = false,
+)
 
 data class WorkDetailsLayout(
     val entries: List<TranscriptEntry>,
     val groups: List<WorkDetailsGroup>,
     val currentTurnIndex: Int,
+    val exchanges: List<WorkExchange> = emptyList(),
+    val exchangeByKey: Map<String, WorkExchange> = emptyMap(),
 )
 
 /**
@@ -61,6 +103,33 @@ object WorkDetailsBuilder {
      */
     fun isWorkItem(item: TranscriptItem): Boolean =
         item.kind == "thinking" || (item.kind == "tool" && PlanMarkdown.planOf(item) == null)
+
+    /** Any thinking/tool item, including a complete plan row, is process evidence. */
+    private fun isWorkEvidence(item: TranscriptItem): Boolean =
+        item.kind == "thinking" || item.kind == "tool"
+
+    /** Non-blank assistant text or an attachment-bearing assistant message. */
+    private fun isVisibleAssistantReply(item: TranscriptItem): Boolean =
+        item.role == "assistant" &&
+            item.kind == "message" &&
+            (item.text.isNotBlank() || item.attachments.isNotEmpty())
+
+    private fun isSettledReply(item: TranscriptItem): Boolean =
+        item.status != "streaming" && item.status != "running"
+
+    private data class GroupBuilder(
+        val key: String,
+        val turnIndex: Int,
+        val firstIndex: Int,
+        val items: MutableList<TranscriptItem> = mutableListOf(),
+    )
+
+    private data class ExchangeBuilder(
+        val key: String,
+        val runId: String?,
+        val indices: MutableList<Int> = mutableListOf(),
+        val turnIndices: MutableSet<Int> = mutableSetOf(),
+    )
 
     fun build(items: List<TranscriptItem>): WorkDetailsLayout {
         var turn = 0
@@ -93,39 +162,170 @@ object WorkDetailsBuilder {
         }
         val currentTurnIndex = turn
 
-        val workByTurn = LinkedHashMap<Int, MutableList<TranscriptItem>>()
+        // Run id observed in each assistant turn (for items that omit runId).
+        val runIdOfTurn = HashMap<Int, String>()
+        for (index in items.indices) {
+            val runId = items[index].runId?.takeIf { it.isNotBlank() } ?: continue
+            runIdOfTurn.putIfAbsent(turnOf[index], runId)
+        }
+        fun effectiveRunIdOf(index: Int): String? =
+            items[index].runId?.takeIf { it.isNotBlank() } ?: runIdOfTurn[turnOf[index]]
+
+        // Exchanges: contiguous spans sharing a non-blank runId, else assistant-turn span.
+        val exchangeBuilders = mutableListOf<ExchangeBuilder>()
+        val exchangeKeyOfIndex = arrayOfNulls<String>(items.size)
+        for (index in items.indices) {
+            val runId = effectiveRunIdOf(index)
+            val key = if (runId != null) "run:$runId" else "turn:${turnOf[index]}"
+            val latest = exchangeBuilders.lastOrNull()
+            if (latest != null && latest.key == key) {
+                latest.indices.add(index)
+                latest.turnIndices.add(turnOf[index])
+            } else {
+                exchangeBuilders.add(
+                    ExchangeBuilder(key = key, runId = runId).apply {
+                        indices.add(index)
+                        turnIndices.add(turnOf[index])
+                    },
+                )
+            }
+            exchangeKeyOfIndex[index] = key
+        }
+
+        // Split groups: maximal adjacent runs of work items within one assistant turn.
+        val groupBuilders = mutableListOf<GroupBuilder>()
+        val groupKeyOfIndex = arrayOfNulls<String>(items.size)
+        var currentGroup: GroupBuilder? = null
         for (index in items.indices) {
             val item = items[index]
-            if (isWorkItem(item)) {
-                workByTurn.getOrPut(turnOf[index]) { mutableListOf() }.add(item)
+            if (!isWorkItem(item)) {
+                currentGroup = null
+                continue
             }
+            val itemTurn = turnOf[index]
+            var group = currentGroup
+            if (group == null || group.turnIndex != itemTurn) {
+                group = GroupBuilder(key = item.id, turnIndex = itemTurn, firstIndex = index)
+                groupBuilders.add(group)
+                currentGroup = group
+            }
+            group.items.add(item)
+            groupKeyOfIndex[index] = group.key
         }
-        val groupsByTurn = workByTurn.mapValues { (turnIndex, list) ->
+
+        val lastGroupOfTurn = HashMap<Int, String>()
+        for (builder in groupBuilders) lastGroupOfTurn[builder.turnIndex] = builder.key
+        val groups = groupBuilders.map { builder ->
             WorkDetailsGroup(
-                key = list.first().id,
-                items = list,
-                turnIndex = turnIndex,
-                userItem = userOfTurn[turnIndex],
+                key = builder.key,
+                items = builder.items.toList(),
+                turnIndex = builder.turnIndex,
+                userItem = userOfTurn[builder.turnIndex],
+                isLastGroupInTurn = lastGroupOfTurn[builder.turnIndex] == builder.key,
+            )
+        }
+        val groupByKey = groups.associateBy { it.key }
+        val firstIndexByGroup = groupBuilders.associate { it.key to it.firstIndex }
+
+        // Exchange metadata: evidence, interleaving input, visible replies and final answer.
+        val ownerByReplyIndex = HashMap<Int, String?>()
+        val exchanges = exchangeBuilders.map { builder ->
+            var sawEvidence = false
+            var interleaved = false
+            var hasRunningMarker = false
+            var hasStoppedOrFailed = false
+            val groupKeys = mutableListOf<String>()
+            val visibleReplyIndices = mutableListOf<Int>()
+            for (index in builder.indices) {
+                val item = items[index]
+                if (item.status == "streaming" || item.status == "running" ||
+                    (item.kind == "tool" && item.tool?.status == "running")
+                ) {
+                    hasRunningMarker = true
+                }
+                if (item.status == "failed" || item.status == "stopped" ||
+                    (item.role == "user" && item.kind == "message" &&
+                        (item.turn?.status == "stopped" || item.turn?.status == "error"))
+                ) {
+                    hasStoppedOrFailed = true
+                }
+                if (item.role == "user" && item.kind == "message" && item.turn?.status == "running") {
+                    hasRunningMarker = true
+                }
+                if (isWorkEvidence(item) || isVisibleAssistantReply(item)) sawEvidence = true
+                if (item.role == "user" && item.kind == "message" && sawEvidence) interleaved = true
+                val key = groupKeyOfIndex[index]
+                if (key != null && groupKeys.lastOrNull() != key) groupKeys.add(key)
+                if (isVisibleAssistantReply(item)) visibleReplyIndices.add(index)
+            }
+            val exchangeGroupKeys = groupKeys.filter { it in groupByKey }
+            val lastReplyIndex = visibleReplyIndices.lastOrNull()
+            val workAfterLastReply = if (lastReplyIndex == null) {
+                false
+            } else {
+                builder.indices.any { index -> index > lastReplyIndex && isWorkEvidence(items[index]) }
+            }
+            val finalAnswerId: String? = lastReplyIndex?.let { index ->
+                val reply = items[index]
+                if (isSettledReply(reply) && !workAfterLastReply) reply.id else null
+            }
+            val visibleReplyIds = visibleReplyIndices.map { items[it].id }
+            val temporaryReplyIds = visibleReplyIds.filter { it != finalAnswerId }
+            for (replyIndex in visibleReplyIndices) {
+                val preceding = exchangeGroupKeys.lastOrNull { key ->
+                    (firstIndexByGroup[key] ?: Int.MAX_VALUE) < replyIndex
+                }
+                val owner = preceding ?: exchangeGroupKeys.firstOrNull { key ->
+                    (firstIndexByGroup[key] ?: -1) > replyIndex
+                }
+                ownerByReplyIndex[replyIndex] = owner
+            }
+            WorkExchange(
+                key = builder.key,
+                runId = builder.runId,
+                firstItemIndex = builder.indices.firstOrNull() ?: 0,
+                lastItemIndex = builder.indices.lastOrNull() ?: -1,
+                interleavedInput = interleaved,
+                groupKeys = exchangeGroupKeys,
+                finalAnswerId = finalAnswerId,
+                temporaryReplyIds = temporaryReplyIds,
+                visibleReplyIds = visibleReplyIds,
+                workAfterLastReply = workAfterLastReply,
+                lastTurnIndex = builder.turnIndices.maxOrNull() ?: 0,
+                hasRunningMarker = hasRunningMarker,
+                hasStoppedOrFailedMarker = hasStoppedOrFailed,
             )
         }
 
+        val exchangeByKey = exchanges.associateBy { it.key }
         val entries = ArrayList<TranscriptEntry>(items.size)
-        val emittedTurns = HashSet<Int>()
+        val emittedGroups = HashSet<String>()
         for (index in items.indices) {
             val item = items[index]
-            if (isWorkItem(item)) {
-                val itemTurn = turnOf[index]
-                if (emittedTurns.add(itemTurn)) {
-                    entries.add(TranscriptEntry.WorkGroup(groupsByTurn.getValue(itemTurn)))
+            val groupKey = groupKeyOfIndex[index]
+            if (groupKey != null) {
+                if (emittedGroups.add(groupKey)) {
+                    entries.add(TranscriptEntry.WorkGroup(groupByKey.getValue(groupKey)))
                 }
             } else {
-                entries.add(TranscriptEntry.Item(item))
+                val visibleReply = isVisibleAssistantReply(item)
+                val exchange = exchangeKeyOfIndex[index]?.let { exchangeByKey[it] }
+                entries.add(
+                    TranscriptEntry.Item(
+                        item = item,
+                        foldOwnerGroupKey = if (visibleReply) ownerByReplyIndex[index] else null,
+                        isTemporaryReply = visibleReply && exchange?.finalAnswerId != item.id,
+                        exchangeKey = exchangeKeyOfIndex[index],
+                    ),
+                )
             }
         }
         return WorkDetailsLayout(
             entries = entries,
-            groups = groupsByTurn.values.toList(),
+            groups = groups,
             currentTurnIndex = currentTurnIndex,
+            exchanges = exchanges,
+            exchangeByKey = exchangeByKey,
         )
     }
 
@@ -183,6 +383,111 @@ object WorkDetailsBuilder {
         item.status == "streaming" ||
             item.status == "running" ||
             (item.kind == "tool" && item.tool?.status == "running")
+}
+
+/**
+ * Pure fold plan for "Replies After Collapse" (v1.6.1 section 4.4).
+ *
+ * A temporary assistant reply is hidden only when its exchange is eligible
+ * (Final answer only, not Verbose, finished normally, not running, no
+ * interleaved user input, the collapse-timing gate arrived) and its owning
+ * Work details group is collapsed. The reply stays at its chronological
+ * top-level position and is revealed by expanding the owning group; it never
+ * becomes a group member. Exchanges without a Work details group never hide
+ * replies.
+ */
+object WorkDetailsFold {
+    data class Plan(
+        val finalAnswerIds: Set<String> = emptySet(),
+        val temporaryReplyIds: Set<String> = emptySet(),
+        val eligibleExchangeKeys: Set<String> = emptySet(),
+        /** Entry keys (item ids) of temporary replies omitted from the transcript. */
+        val hiddenEntryKeys: Set<String> = emptySet(),
+    )
+
+    fun plan(
+        layout: WorkDetailsLayout,
+        foldedReplies: FoldedReplies,
+        mode: WorkDetailsMode,
+        timing: CollapseTiming,
+        activeRun: ActiveRun?,
+        runOutcomes: Map<String, String>,
+        expandedGroupKeys: Set<String>,
+    ): Plan {
+        val entries = layout.entries.filterIsInstance<TranscriptEntry.Item>()
+        val latestExchangeKey = layout.exchanges.lastOrNull()?.key
+        val finalAnswerIds = mutableSetOf<String>()
+        val temporaryReplyIds = mutableSetOf<String>()
+        val eligibleExchangeKeys = mutableSetOf<String>()
+        val hiddenEntryKeys = mutableSetOf<String>()
+        val allowFold = foldedReplies == FoldedReplies.FINAL && mode != WorkDetailsMode.VERBOSE
+
+        for (exchange in layout.exchanges) {
+            val running = exchangeHasRunningMarker(exchange, layout, activeRun)
+            if (running) {
+                // While running the final answer is not fixed; no reply is hidden.
+                exchange.visibleReplyIds.forEach { temporaryReplyIds.add(it) }
+                continue
+            }
+            exchange.finalAnswerId?.let { finalAnswerIds.add(it) }
+            exchange.temporaryReplyIds.forEach { temporaryReplyIds.add(it) }
+            if (!allowFold) continue
+            if (exchange.interleavedInput) continue
+            if (!exchangeFinishedNormally(exchange, layout, activeRun, runOutcomes)) continue
+            if (timing == CollapseTiming.ON_NEXT_MESSAGE && exchange.key == latestExchangeKey) continue
+            val ownedTemporary = entries.any { entry ->
+                entry.exchangeKey == exchange.key &&
+                    entry.isTemporaryReply &&
+                    entry.foldOwnerGroupKey != null
+            }
+            if (!ownedTemporary) continue
+            eligibleExchangeKeys.add(exchange.key)
+            for (entry in entries) {
+                if (entry.exchangeKey != exchange.key) continue
+                if (!entry.isTemporaryReply) continue
+                val owner = entry.foldOwnerGroupKey ?: continue
+                if (owner !in expandedGroupKeys) hiddenEntryKeys.add(entry.item.id)
+            }
+        }
+        return Plan(
+            finalAnswerIds = finalAnswerIds,
+            temporaryReplyIds = temporaryReplyIds,
+            eligibleExchangeKeys = eligibleExchangeKeys,
+            hiddenEntryKeys = hiddenEntryKeys,
+        )
+    }
+
+    private fun exchangeHasRunningMarker(
+        exchange: WorkExchange,
+        layout: WorkDetailsLayout,
+        activeRun: ActiveRun?,
+    ): Boolean {
+        if (exchange.hasRunningMarker) return true
+        if (activeRun == null) return false
+        if (exchange.runId != null && exchange.runId == activeRun.runId) return true
+        // A run-id-less leading/current exchange is active while the current
+        // turn still matches and no other exchange carries the active run.
+        if (
+            exchange.runId == null &&
+            exchange.lastTurnIndex == layout.currentTurnIndex &&
+            layout.exchanges.none { it.runId == activeRun.runId }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun exchangeFinishedNormally(
+        exchange: WorkExchange,
+        layout: WorkDetailsLayout,
+        activeRun: ActiveRun?,
+        runOutcomes: Map<String, String>,
+    ): Boolean {
+        if (exchangeHasRunningMarker(exchange, layout, activeRun)) return false
+        val outcome = exchange.runId?.let { runOutcomes[it] }
+        if (outcome != null) return outcome == "finished"
+        return !exchange.hasStoppedOrFailedMarker
+    }
 }
 
 /**
@@ -282,6 +587,9 @@ object WorkDetailsHeader {
         runOutcomes: Map<String, String>,
         runTimings: Map<String, RunTiming>,
     ): String {
+        // Only the final split group of a turn owns the turn duration; earlier
+        // split groups show plain "Completed".
+        if (!group.isLastGroupInTurn) return "Completed"
         val turn = group.userItem?.turn
         val runIds = group.items.mapNotNull { it.runId?.takeIf(String::isNotBlank) }.distinct()
         val finishedRunId = runIds.firstOrNull { runOutcomes[it] == "finished" }

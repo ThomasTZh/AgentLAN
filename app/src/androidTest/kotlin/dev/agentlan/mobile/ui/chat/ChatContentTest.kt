@@ -587,7 +587,7 @@ class ChatContentTest {
     }
 
     @Test
-    fun sendAndStopReplaceEachOtherAndInvokeCallbacks() {
+    fun sendAndStopFollowTheRunningDraftMatrixAndInvokeCallbacks() {
         var sends = 0
         var stops = 0
         val holder = mutableStateOf(ChatFixtures.state(composer = ComposerState(text = "hello")))
@@ -601,14 +601,43 @@ class ChatContentTest {
         rule.onNodeWithTag("stop-button").assertDoesNotExist()
         assertEquals(1, sends)
 
+        // Running with a non-empty draft: Send stays (follow-up mode resolved by
+        // the controller from the host capabilities/setting), never Stop.
         holder.value = ChatFixtures.state(
             composer = ComposerState(text = "hello"),
             activeRun = ActiveRun("r1", 1),
         )
         rule.waitForIdle()
-        rule.onNodeWithTag("stop-button").assertIsEnabled().performClick()
+        rule.onNodeWithTag("stop-button").assertDoesNotExist()
+        rule.onNodeWithTag("send-button")
+            .assertIsEnabled()
+            .assertContentDescriptionEquals("Send, queue for after the current reply")
+            .performClick()
+        assertEquals(2, sends)
+        assertEquals(0, stops)
+
+        // Running with an empty draft: Stop replaces Send on follow-up hosts.
+        holder.value = ChatFixtures.state(
+            composer = ComposerState(text = ""),
+            activeRun = ActiveRun("r1", 1),
+        )
+        rule.waitForIdle()
         rule.onNodeWithTag("send-button").assertDoesNotExist()
+        rule.onNodeWithTag("stop-button").assertIsEnabled()
+            .assertContentDescriptionEquals("Stop response")
+            .performClick()
         assertEquals(1, stops)
+
+        // Legacy hosts without queue/steer keep Stop replacing Send while running.
+        holder.value = ChatFixtures.state(
+            capabilities = dev.agentlan.mobile.ui.UiFixtures.full.copy(queue = false, steer = false),
+            composer = ComposerState(text = "hello"),
+            activeRun = ActiveRun("r1", 1),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-button").assertDoesNotExist()
+        rule.onNodeWithTag("stop-button").assertIsEnabled().performClick()
+        assertEquals(2, stops)
     }
 
     @Test

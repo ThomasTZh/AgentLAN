@@ -4,8 +4,9 @@ This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
 the Android app, how to pair a phone (including the first-run local-network
 and nearby-device permissions), and how to stop and uninstall each part. The
-current app release described here is **1.6.0** (`versionCode` 10, targetSdk
-37). The previous release is v1.5.2.
+latest public app release is **1.6.1** (`versionCode` 11, targetSdk 37); the
+previous release is v1.6.0. This guide describes the v1.6.1 release; v1.6.0 and
+earlier behavior is kept below where it differs.
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -14,14 +15,14 @@ installs a plugin, edits your Pi configuration or loads a language model.
 ## 1. Reproduction environment
 
 What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4, v1.5, v1.5.1,
-v1.5.2 and v1.6.0:
+v1.5.2, v1.6.0 and v1.6.1:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
 | Hosts (shared, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
 | DSH host | Node.js `^24.22.3 || >=26.13.1` for DSH 0.4; no third-party npm dependencies | DSH 0.4.0-rc.2 runtime; host suites also exercised with Node.js 22.22.2 fixtures |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.6.0 and for v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.6.1, v1.6.0, v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
 | DSH host | Installed DSH **0.4.0-rc.2** with the `web` profile (Node `^24.22.3 || >=26.13.1`); the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
@@ -506,7 +507,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.6.0`, versionCode 10,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.6.1`, versionCode 11,
 minSdk 29, targetSdk 37).
 
 ### Install and uninstall
@@ -533,20 +534,22 @@ lose access permanently.
 
 ### Release build
 
-The current release is **1.6.0** (`versionCode` 10, targetSdk 37). Its GitHub
-Release publishes a signed APK named `AgentLAN-v1.6.0.apk` with an
-`AgentLAN-v1.6.0.apk.sha256` checksum file; the v1.5.2, v1.5.1, v1.5, v1.4,
-v1.3, v1.2, v1.1 and v1.0 releases and their artifacts remain available and
-unchanged. All releases are signed with the same release key, so v1.6.0
-installs as an update over v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 or
-v1.0. The official v1.5.2 release to v1.6.0 release update was checked on the
-ASUS Android 15 testing phone: `adb install -r` succeeded with the original
-`firstInstallTime`, and the saved connection with its sealed PIN, the changed
-Dark appearance setting and the new Team chip/sheet were preserved. The
-v1.6.0 release APK is 32,954,070 bytes, SHA-256
-`1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`, signed
+The latest public release is **1.6.1** (`versionCode` 11, targetSdk 37). Its
+GitHub Release publishes a signed APK named `AgentLAN-v1.6.1.apk` with an
+`AgentLAN-v1.6.1.apk.sha256` checksum file; the v1.6.0, v1.5.2, v1.5.1, v1.5,
+v1.4, v1.3, v1.2, v1.1 and v1.0 releases and their artifacts remain available
+and unchanged. All releases are signed with the same release key, so v1.6.1
+installs as an update over v1.6.0, v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2,
+v1.1 or v1.0. The official v1.5.2 release to v1.6.0 release update was checked
+on the ASUS Android 15 testing phone: `adb install -r` succeeded with the
+original `firstInstallTime`, and the saved connection with its sealed PIN, the
+changed Dark appearance setting and the new Team chip/sheet were preserved. The
+v1.6.1 release APK is 33,035,990 bytes, SHA-256
+`1f238410d1491ac322998b2f54b247f2d2bfcfc78d9b173d5fbebe0797b245d3`, signed
 with release certificate `ff761f60...ee63` (APK Signature Scheme v2) and
-`zipalign`-verified. Build it from source with:
+`zipalign`-verified; it was byte-identical across three independent clean builds.
+No v1.6.0 release to v1.6.1 release in-place update was run. Build a release
+APK from source with:
 
 ```sh
 source scripts/env.sh
@@ -575,28 +578,75 @@ The debug APK is the artifact exercised by the automated suites; the release
 APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
-clean builds of the same source produce the same release APK
-(32,954,070 bytes; SHA-256
-`1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`). The
-release asset is built from a clean export without `.git` (the v1.5.1, v1.5.2
-and v1.6.0 assets record `NO_SUPPORTED_VCS_FOUND` in
-`META-INF/version-control-info.textproto`); a build inside a git checkout
-embeds the checkout revision in that entry and has a different APK hash.
+clean builds of the same source produce the same release APK. The published
+v1.6.1 source produced 33,035,990 bytes, SHA-256
+`1f238410d1491ac322998b2f54b247f2d2bfcfc78d9b173d5fbebe0797b245d3`, identical
+across three independent clean builds; the published v1.6.0 source produced
+32,954,070 bytes, SHA-256
+`1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`. Release
+assets are built from a clean export without
+`.git` (the v1.5.1, v1.5.2, v1.6.0 and v1.6.1 assets record
+`NO_SUPPORTED_VCS_FOUND` in `META-INF/version-control-info.textproto`); a
+build inside a git checkout embeds the checkout revision in that entry and has
+a different APK hash.
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
 the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.6.0 app uses the v1.1 theme
+switch app icons with the system theme. The v1.6.1 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
 section 2 with the v1.2, v1.3, v1.4, v1.5 and v1.5.1 element mappings in
-[theme.md](theme.md) sections 7-11 and the v1.5.2 and v1.6 control reuse in
-sections 12-13 (v1.0 record is sections 1-6 of [theme.md](theme.md)); the
+[theme.md](theme.md) sections 7-11 and the v1.5.2-v1.6.1 control reuse in
+sections 12-14 (v1.0 record is sections 1-6 of [theme.md](theme.md)); the
 launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md).
-v1.5.2 and v1.6.0 add no colour tokens.
+v1.5.2, v1.6.0 and v1.6.1 add no colour tokens.
 
-### App behaviour (v1.6.0 current release; v1.5.2 and earlier kept)
+### App behaviour (v1.6.1 current release; v1.6.0 and earlier kept)
 
+- **Composer while working (v1.6.1):** with a run active, an empty
+  draft shows **Stop** and a ready non-empty draft shows **Send**. Normal Send
+  uses the new device-local `Send while working` setting (`Queue` default,
+  or `Steer`); if only one mode is advertised the action uses that mode
+  without changing the saved preference. On hosts with `queue`/`steer`, a
+  long-press opens a small menu above and end-aligned to the primary button
+  with **Queue**, **Steer**, **Stop** in that order (unsupported rows hidden;
+  Queue/Steer disabled unless the draft is ready; Stop disabled while
+  stopping). A menu choice applies to that one message without changing the
+  setting. Queue sends after the current reply, Steer redirects the running
+  reply; the app adds no optimistic bubble and waits for the host-published
+  user item, showing `Queued for after the current reply.` or `Sent to steer
+  the running reply.` on acceptance. Errors keep the draft and attachments.
+  Stop discards pending follow-ups on DSH (clears DSH's pending inbox) and Pi
+  (`clear_queue` before abort). Legacy hosts without queue/steer keep
+  Stop-replacing-Send with no long-press menu. Voice remains unsupported.
+- **Chat-list refresh (v1.6.1):** pulling down at the top of the
+  online, non-search chat list (populated or empty) refreshes from the host;
+  pull-to-refresh shares the top-right Refresh arrow's single-flight refresh
+  and has a 500 ms cooldown, so a second gesture, arrow, focus or reconnect
+  refresh while one is in flight makes no duplicate request. The arrow rotates
+  once per 800 ms while loading or refreshing and announces `Refreshing chats`
+  (otherwise `Refresh chats`). Search, offline and connecting states do not
+  attach the pull gesture. A failed refresh keeps the previous list and shows
+  the existing error/Retry row.
+- **Server menu (v1.6.1):** the Connections sheet opened from the
+  top-left server name no longer has a Theme row. Theme is changed only in
+  Settings > Appearance, unchanged.
+- **Chronological Work details and Replies After Collapse (v1.6.1):**
+  thinking/tool items form groups only while adjacent, so
+  assistant replies, user/steering messages, whole-plan rows, notices/errors
+  and agent updates interleave with work in transcript order and split groups.
+  Only the final split group of a finished turn shows `Completed in
+  <duration>`; earlier groups show `Completed`; running groups keep their own
+  live activity title. Settings > Chat display adds `Replies After Collapse`
+  (All replies or Final answer only; default **Final answer only**, hidden in
+  Verbose). With Final answer only, temporary replies fold when the normally
+  finished exchange has no interleaved user input and it reaches the existing
+  collapse timing; they are hidden only while their nearest preceding (else
+  following) Work details group is collapsed, and expanding that group reveals
+  them at their chronological positions. Stopped, failed and steered
+  exchanges, Verbose, and exchanges with no work group keep all replies
+  visible. History, reconnect and offline cache use the same rules.
 - **DSH 0.4 built-in Agent Teams (v1.6, read-only):** on a DSH 0.4 root chat
   whose host advertises `agentTeams`, the top bar shows a `Team` chip. It opens
   a modal sheet with Team mode On/Off status (no switch), any board failure,
@@ -757,7 +807,7 @@ v1.5.2 and v1.6.0 add no colour tokens.
   gray off / Error red failed. From v1.2 assistant prose is unlabelled
   Markdown in Body colours (`#202124` light / `#E8EAED` dark), not Success.
   Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md); current
-  mappings: [theme.md](theme.md) sections 7-13 (v1.5.2 and v1.6.0 add no
+  mappings: [theme.md](theme.md) sections 7-14 (v1.5.2, v1.6.0 and v1.6.1 add no
   tokens).
 - **Whole-app text size (v1.4):** Settings > Appearance has a `Text size`
   section with `Small` (the current default), `Normal` and `Large` radio rows
@@ -786,11 +836,21 @@ v1.5.2 and v1.6.0 add no colour tokens.
   answering output. Ticks never downgrade; each run has at most one of each;
   a restored transcript only shows delivery state the host can reconstruct.
 - **Chat display:** Settings > Chat display has `Work details` (Compact,
-  Standard, Detailed, Verbose; default Detailed) and `When to Collapse Work
-  Details` (On completion, On next message; default On completion). Each
-  assistant turn's thinking/tool items are one collapsible, box-less
-  `Work details` group; member rows appear only inside an expanded group.
-  The group header is DSH-style: while running it shows a live activity title
+  Standard, Detailed, Verbose; default Detailed), `When to Collapse Work
+  Details` (On completion, On next message; default On completion) and, from
+  v1.6.1, `Replies After Collapse` (All replies, Final answer only; default
+  Final answer only, hidden while Work details is Verbose). From v1.6.1
+  thinking/tool items form chronological maximal adjacent groups, interleaved
+  with assistant replies and split by user/steering messages, plan rows,
+  notices/errors, agent updates and turn/run boundaries. Only the final split
+  group of a finished turn shows the turn's duration; earlier split groups
+  show `Completed`. With Final answer only, temporary replies in a normally
+  finished exchange with no interleaved user input fold when their owning
+  group collapses, and expanding that group reveals them at their original
+  transcript positions; stopped, failed and steered exchanges, Verbose and
+  exchanges without a work group keep all replies. See
+  [product-brief.md](product-brief.md) section 26. Member rows appear only
+  inside an expanded group. The group header is DSH-style: while running it shows a live activity title
   derived from the thinking/tool events (`Analyzing the request`, `Running
   commands`, `Calling tools`, ...); when finished it shows
   `Completed in <duration>` from real host turn timing (live run boundaries or
@@ -970,7 +1030,10 @@ QR pairing do not. After updating host code, run
 validates the profile and links both packages without restarting DSH); restart
 `dsh web` once only if the helper does not return (that ends active DSH
 sessions); for Pi run `hosts/pi/scripts/stop.sh` and `serve.sh` only if you
-updated the Pi host (unchanged in v1.6.0). The v1.6 DSH 0.4 changes (model
+updated the Pi host (updated in v1.6.1 for queue/steer follow-ups). The v1.6.1
+host changes (queue/steer capabilities and validation, follow-up prompts that
+keep the run active, and Stop discarding pending follow-ups on DSH and Pi) load
+only after that reload/restart. The v1.6 DSH 0.4 changes (model
 catalog, session search, workspace environments, session-local model/thinking
 selection, read-only built-in Agent Teams, generic tool result enrichment,
 DSH 0.4 installer/diagnostic and Node `^24.22.3 || >=26.13.1` requirement;
@@ -1063,7 +1126,8 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5.12 for the v1.6.0 record,
+  [docs/testing.md](testing.md) section 5.13 for the v1.6.1 release record,
+  section 5.12 for the v1.6.0 release record,
   section 5.11 for the v1.5.2 record and
   release checks, section 5.10 for the v1.5.1 record, section 5.9 for v1.5,
   section 5.1 for v1.4, section 5.2 for v1.3 and sections 5.3, 5.4 and 5.5
@@ -1126,6 +1190,28 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   rendered as Markdown. The Android 17 local-network path is unchanged from
   v1.5 and was not re-run on a device. See [testing.md](testing.md) section
   5.11 and [verification/README.md](verification/README.md).
+- The v1.6.1 release was verified on the ASUS Android 15 testing phone
+  with a current-source fixture host over the fake DSH services seam and no
+  live host or model. The debug/test APKs are 1.6.1/11; the raw instrumented
+  suite passed `OK (321 tests)` in 34 classes (Time 285.206 s); host suites
+  passed shared 137, DSH 181, Pi 104, conformance 32 and root 454/454 under
+  Node 24.22.3; Android JVM 833/69 and lint 0 errors. Manual checks covered
+  the Send/Stop matrix, persisted `Send while working`, one-shot Queue/Steer/
+  Stop long-press menu and dismissal, queue/steer delivery, Stop discarding
+  pending follow-ups, pull-to-refresh/arrow syncing, server-menu Theme removal,
+  chronological Work details, all `Replies After Collapse` modes and reveal
+  rules, stopped/failed/steered turns, plan/agent-update rows and
+  history/offline/reconnect. The signed release APK (33,035,990 bytes, SHA-256
+  `1f2384...245d3`, release certificate `ff761f60...`) was built from clean
+  exports and byte-identical across three independent clean builds, and passed
+  signature, `zipalign`, badging and `NO_SUPPORTED_VCS_FOUND` checks; no
+  v1.6.0 to v1.6.1 release-key update was run, and the live DSH profile was not
+  reloaded (it remains on the v1.6.0 helper). The legacy-host fallback
+  and custom accessibility actions are covered by automated tests, not a
+  separate device run. The debug build was installed fresh after uninstalling
+  the v1.6.0 release app because the signing keys differ. Six public-safe
+  v1.6.1 screenshots are in [verification/README.md](verification/README.md).
+  Full record and limits: [testing.md](testing.md) section 5.13.
 - The v1.6.0 release was verified on the ASUS Android 15 testing phone with
   the 1.6.0/10 debug/test APKs and a current-source fixture host: the raw
   instrumented suite passed `OK (296 tests)` (Time 260.995 s); the read-only
@@ -1154,8 +1240,9 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   whole-plan Markdown. Full limits are in [testing.md](testing.md) section
   5.12.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.6.0/10, targetSdk 37), the release signing variables and
+  (1.6.1/11 current release; the previous release is 1.6.0/10; targetSdk 37),
+  the release signing variables and
   `android.includeDependencyInfoInApks=false`. The current public release is
-  v1.6.0; the release APK named in section 6 is that v1.6.0 artifact. The
+  v1.6.1; the release APK named in section 6 is that v1.6.1 artifact. The
   v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0 records are in their
   releases and in repository history.

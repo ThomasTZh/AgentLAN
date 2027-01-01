@@ -212,6 +212,8 @@ test('real DSH 0.4 isolated host: DSH 0.4 service migrations and v1.6 protocol',
   assert.equal(info.body.capabilities.agentTeams, true);
   assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal(info.body.capabilities.hostCommands, true);
+  assert.equal(info.body.capabilities.queue, true);
+  assert.equal(info.body.capabilities.steer, true);
 
   const auth = await login(baseUrl, helper.pin);
   assert.equal(auth.status, 200);
@@ -219,6 +221,8 @@ test('real DSH 0.4 isolated host: DSH 0.4 service migrations and v1.6 protocol',
   t.after(() => ws.close());
   const hello = await ws.waitFor((message) => message.type === 'hello');
   assert.equal(hello.capabilities.agentTeams, true);
+  assert.equal(hello.capabilities.queue, true);
+  assert.equal(hello.capabilities.steer, true);
   assert.ok(hello.models.some((model) => model.id === 'strata/test-model'), 'modelController catalog reached hello');
   assert.ok(hello.models.some((model) => model.thinking.length > 0), 'per-model thinking levels reached hello');
 

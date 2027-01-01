@@ -274,15 +274,30 @@ test('session search, creation, history, prompts, stop and model commands map DS
   const result = await services.prompt('dsh_s1', { requestId: 'req_1', content: [{ type: 'text', text: 'Hello' }] });
   assert.deepEqual(result, { accepted: true });
   assert.deepEqual(fixture.calls.prompt.at(-1), { requestId: 'req_1', sessionId: 'dsh_s1', mode: 'queue', content: [{ type: 'text', text: 'Hello' }] });
+  assert.deepEqual(
+    await services.prompt('dsh_s1', { requestId: 'req_steer', mode: 'steer', content: [{ type: 'text', text: 'Steer now' }] }),
+    { accepted: true },
+  );
+  assert.deepEqual(fixture.calls.prompt.at(-1), {
+    requestId: 'req_steer',
+    sessionId: 'dsh_s1',
+    mode: 'steer',
+    content: [{ type: 'text', text: 'Steer now' }],
+  });
   await assert.rejects(
     () => services.prompt('missing', { requestId: 'req_2', content: [{ type: 'text', text: 'x' }] }),
     (error) => error instanceof HostError && error.code === 'not-found',
   );
 
-  // Cancel only reports stopped when the DSH agent is running.
+  // Cancel only reports stopped when the DSH agent is running; pending inbox
+  // input is discarded in both the idle and running cases.
+  fixture.setPendingInput('dsh_s1', { nextTurn: ['queued later'], nextStep: ['steer now'] });
   assert.deepEqual(await services.cancel('dsh_s1'), { stopped: false });
+  assert.deepEqual(fixture.inboxOf('dsh_s1'), { nextTurn: [], nextStep: [], hasPending: false });
   fixture.setRunning('dsh_s1', true);
+  fixture.setPendingInput('dsh_s1', { nextTurn: ['queued later'] });
   assert.deepEqual(await services.cancel('dsh_s1'), { stopped: true });
+  assert.deepEqual(fixture.inboxOf('dsh_s1'), { nextTurn: [], nextStep: [], hasPending: false });
   assert.equal(fixture.calls.cancel.at(-1), 'dsh_s1');
   assert.deepEqual(await services.cancel('missing'), { stopped: false });
 

@@ -196,6 +196,10 @@ export class PiHost {
       // `session.command` runs it and `session.autocomplete` offers it when
       // `include: ["commands"]` is requested.
       hostCommands: true,
+      // v1.6.1: prompt `streamingBehavior` followUp/steer while a Pi run is
+      // active; the host maps dispositions and discards the queue on stop.
+      queue: true,
+      steer: true,
     };
 
     this.runtimeDir = typeof options.runtimeDir === 'string' && options.runtimeDir.length > 0
@@ -215,6 +219,7 @@ export class PiHost {
     this.stopping = false;
     this.runSeq = 0;
     this.interactionSeq = 0;
+    this.followUpLocks = new Map();
   }
 
   /** Close one Pi child while tracking the promise so stop() can await it. */
@@ -1123,9 +1128,41 @@ export class PiHost {
     return { attachments, images, files };
   }
 
+  /** Remove uploads consumed by an accepted follow-up prompt. */
+  consumePromptUploads(runtime, refs = []) {
+    const uploadMap = this.uploads.get(runtime.id);
+    if (!uploadMap) return;
+    for (const ref of refs) {
+      if (ref && typeof ref.uploadId === 'string') uploadMap.delete(ref.uploadId);
+    }
+    if (uploadMap.size === 0) this.uploads.delete(runtime.id);
+  }
+
+  /** Serialize follow-up attempts on one runtime so their event gates do not nest. */
+  async withFollowUpLock(runtime, task) {
+    const previous = this.followUpLocks.get(runtime.id) ?? Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => gate);
+    this.followUpLocks.set(runtime.id, tail);
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.followUpLocks.get(runtime.id) === tail) this.followUpLocks.delete(runtime.id);
+    }
+  }
+
   async sessionPrompt(params) {
     const runtime = await this.getRuntime(params.sessionId);
     if (!runtime) throw new HostError('not-found', 'Chat not found.');
+    const delivery = params.delivery;
+    if (delivery !== undefined && runtime.busy()) {
+      return this.withFollowUpLock(runtime, () => this.sessionPromptFollowUp(runtime, params));
+    }
     if (runtime.busy()) throw new HostError('busy', 'The chat is already working.');
     runtime.promptReservation = true;
     try {
@@ -1164,9 +1201,102 @@ export class PiHost {
         throw new HostError('busy', 'The chat is already working.');
       }
       runtime.activateRun(run, { handled: disposition === 'handled' });
-      return { sessionId: runtime.id, runId: prepared.runId, userItemId: prepared.userItemId };
+      return {
+        sessionId: runtime.id,
+        runId: prepared.runId,
+        userItemId: prepared.userItemId,
+        ...(delivery !== undefined ? { queued: false, delivery } : {}),
+      };
     } finally {
       runtime.promptReservation = false;
+      if (!runtime.busy() && runtime.hasLiveChild()) this.scheduleIdle(runtime);
+    }
+  }
+
+  /**
+   * v1.6.1 follow-up while a Pi run (or prompt admission) is active: send one
+   * `prompt` with `streamingBehavior: followUp` or `steer`, gate Pi events
+   * while the command is outstanding, and map `queued` / `handled` / `started`.
+   */
+  async sessionPromptFollowUp(runtime, params) {
+    const delivery = params.delivery;
+    const behavior = delivery === 'queue' ? 'followUp' : 'steer';
+    const resolved = await this.resolvePromptAttachments(runtime, params.attachments ?? []);
+    const finalText = composePromptText(params.text ?? '', resolved.files);
+    const client = await this.ensureChild(runtime);
+    const userItemId = runtime.nextLocalItemId('u');
+    runtime.beginEventGate();
+    try {
+      let response;
+      try {
+        const fields = { message: finalText, streamingBehavior: behavior };
+        if (resolved.images.length > 0) fields.images = resolved.images;
+        response = await client.sendCommand('prompt', fields, { timeoutMs: this.promptTimeoutMs });
+      } catch (error) {
+        if (error?.code === 'pi-not-running' || error?.code === 'pi-exited') {
+          throw new HostError('bad-request', 'The Pi process is not running.');
+        }
+        const message = typeof error?.message === 'string' && error.message.length > 0 ? error.message : 'Pi rejected the prompt.';
+        if (/already processing|streaming|busy/i.test(message)) {
+          throw new HostError('busy', 'The chat is already working.');
+        }
+        throw new HostError('bad-request', message.startsWith('Pi ') ? message : `Pi rejected the prompt: ${message}`);
+      }
+      const disposition = response && typeof response === 'object' ? response.disposition : undefined;
+      if (disposition === 'queued') {
+        runtime.recordPendingFollowUp({ mode: behavior, userItemId, text: finalText });
+        this.consumePromptUploads(runtime, params.attachments ?? []);
+        runtime.touch();
+        return {
+          sessionId: runtime.id,
+          runId: runtime.activeRun?.runId ?? '',
+          userItemId,
+          queued: true,
+          delivery,
+        };
+      }
+      if (disposition === 'handled') {
+        this.consumePromptUploads(runtime, params.attachments ?? []);
+        runtime.touch();
+        return {
+          sessionId: runtime.id,
+          runId: runtime.activeRun?.runId ?? '',
+          userItemId: '',
+          queued: false,
+          delivery,
+        };
+      }
+      if (disposition === 'started') {
+        // Pi ended the previous run between the busy check and the command.
+        // Settle the old AgentLAN run from buffered events, then adopt this
+        // prompt as a new run with the already-minted user item identity.
+        runtime.flushSettlingEvents();
+        if (runtime.activeRun !== null) runtime.finishRun('stopped');
+        const runId = this.nextRunId();
+        runtime.preparePrompt({ runId, text: finalText, attachments: resolved.attachments, userItemId });
+        runtime.activateRun(runtime.activeRun);
+        this.consumePromptUploads(runtime, params.attachments ?? []);
+        return {
+          sessionId: runtime.id,
+          runId,
+          userItemId,
+          queued: false,
+          delivery,
+        };
+      }
+      // Unknown successful disposition: keep the active run and report no
+      // user item, matching Pi's handled/extension-command semantics.
+      this.consumePromptUploads(runtime, params.attachments ?? []);
+      runtime.touch();
+      return {
+        sessionId: runtime.id,
+        runId: runtime.activeRun?.runId ?? '',
+        userItemId: '',
+        queued: false,
+        delivery,
+      };
+    } finally {
+      runtime.endEventGate();
       if (!runtime.busy() && runtime.hasLiveChild()) this.scheduleIdle(runtime);
     }
   }

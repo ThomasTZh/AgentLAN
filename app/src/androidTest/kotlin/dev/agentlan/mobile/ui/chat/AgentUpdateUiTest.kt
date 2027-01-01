@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.proto.AgentUpdate
@@ -358,15 +359,21 @@ class AgentUpdateUiTest {
         rule.onNodeWithTag("work-details-toggle-th1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("item-th1").assertExists()
-        rule.onNodeWithTag("item-t1").assertExists()
+        // The agent update split the work: t1 lives in its own group, not th1.
+        rule.onNodeWithTag("item-t1").assertDoesNotExist()
         rule.onNodeWithTag("agent-update-body-update_1").assertExists()
         rule.onNodeWithTag("copy-thinking-th1").assertDoesNotExist()
-        rule.onNodeWithTag("copy-tool-t1").assertDoesNotExist()
 
         rule.onNodeWithTag("thinking-toggle-th1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("copy-thinking-th1").assertExists()
         rule.onNodeWithTag("copy-update_1").assertExists()
+
+        // The split t1 group expands on its own; its member row stays collapsed.
+        rule.onNodeWithTag("work-details-toggle-t1").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("item-t1").assertExists()
+        rule.onNodeWithTag("copy-tool-t1").assertDoesNotExist()
     }
 
     @Test

@@ -905,4 +905,38 @@ class ChatListControllerTest {
         assertFalse(controller.state.value.sessions.single().running)
         assertFalse(cache.loadSessionList("c1")!!.sessions.single().running)
     }
+
+    @Test
+    fun concurrentRefreshCallsShareOneInFlightRequest() = runBlocking {
+        val gate = CompletableDeferred<HostResult<JsonObject>>()
+        transport.responder = { command, _ ->
+            if (command == "sessions.list") {
+                gate.await()
+            } else {
+                HostResult.Err("bad-request", "Unexpected: $command")
+            }
+        }
+        val controller = controller()
+        controller.setCapabilities(TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Online)
+        val first = async(Dispatchers.Default) { controller.refresh() }
+        withTimeout(2_000) {
+            while (transport.calls.count { it.command == "sessions.list" } < 1) delay(5)
+        }
+        assertTrue(controller.state.value.refreshing)
+
+        // A second trigger while the request is in flight returns immediately
+        // and does not start another network call.
+        val second = async(Dispatchers.Default) { controller.refresh() }
+        second.await()
+        assertEquals(1, transport.calls.count { it.command == "sessions.list" })
+
+        gate.complete(sessionsOk(session("s1", "Fresh chat")))
+        first.await()
+        val state = controller.state.value
+        assertEquals(listOf("s1"), state.sessions.map { it.id })
+        assertFalse(state.refreshing)
+        assertNull(state.error)
+        assertEquals(1, transport.calls.count { it.command == "sessions.list" })
+    }
 }

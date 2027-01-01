@@ -4,8 +4,9 @@ Status: **settled**. This brief records the product decisions that AgentLAN v1
 implements, followed by the settled **v1.1 additions** in section 18, the
 **v1.2 additions** in section 19, the **v1.3 additions** in section 20, the
 **v1.4 additions** in section 21, the **v1.5 additions** in section 22, the
-**v1.5.1 additions** in section 23, the **v1.5.2 additions** in section 24, and the
-**v1.6 DSH 0.4 additions** in section 25. The wire
+**v1.5.1 additions** in section 23, the **v1.5.2 additions** in section 24, the
+**v1.6 DSH 0.4 additions** in section 25, and the **v1.6.1 additions**
+in section 26. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -59,8 +60,10 @@ Pi.
   shell. Desktop power features (plugins, fleet, terminal, trajectory/context
   tabs, background job screens, downloads, browser-only features) stay on the
   desktop.
-- No message queue, steer or follow-up while a run is active, and no voice
-  input or voice chat. Stop before Send.
+- No message queue, steer or follow-up while a run is active in v1, and no voice
+  input or voice chat. Stop before Send. (v1.6.1 adds opt-in, capability-gated
+  queue/steer follow-ups and changes the Send/Stop composer matrix; see
+  section 26. Voice remains out of scope.)
 - No local language model on the phone. The phone only chats with harnesses
   running on the computer.
 - No iOS client and no multi-connection chat merge in v1.
@@ -212,7 +215,12 @@ the protocol:
   events (`Analyzing the request`, `Running commands`, `Calling tools`, and
   similar), and when the turn finishes it shows `Completed in <duration>` from
   the host's real turn timing. Stopped and failed turns show `Stopped` or
-  `Failed` with no duration. Notices and errors are system items.
+  `Failed` with no duration. Notices and errors are system items. v1.6.1
+  revises the grouping: work items of a turn form multiple chronological groups
+  split at every assistant reply, user/steering message, plan, notice, agent
+  update or turn/run boundary, and temporary replies can fold with their
+  adjacent group under `Replies After Collapse`; only the final split group
+  shows the turn duration. See section 26.
   From v1.3 the transcript **opens at the newest message and follows
   ChatGPT/Gemini scroll behaviour**; v1.4 makes the bottom pinning positional
   and layout-observed. While the reader is at the bottom, appended or streamed
@@ -242,13 +250,15 @@ the protocol:
   separator, action-row timestamps and the `Think` label) and the v1.5.1
   additions in section 23 (per-line code numbers, composer autocomplete and
   long-input expansion).
-- **Two chat-display settings** (device-local JSON, global across chats,
+- **Chat-display settings** (device-local JSON, global across chats,
   defaults Detailed + On completion): `Work details` (Compact, Standard,
   Detailed, Verbose) and `When to Collapse Work Details` (On completion, On
   next message). Detailed/Standard/Compact control briefs and tool
   Arguments/Output; Verbose starts all groups and rows expanded and its header
   does not toggle. The group is the primary auto-collapse unit; collapsing it
-  hides and resets its member rows.
+  hides and resets its member rows. v1.6.1 adds a third setting, `Replies
+  After Collapse` (All replies, Final answer only; default Final answer only),
+  hidden in Verbose; see section 26.
 - Streaming items update live as `assistant`, `thinking` and `tool` events
   arrive. History is the host's shared desktop history; opening a chat loads
   the transcript snapshot and subscribes to live events. Multiple devices
@@ -319,8 +329,9 @@ the protocol:
 
 ### Composer
 
-- One minimal floating input field, with a compact toolbar. No queue, no steer
-  and no voice input. From v1.5 the Add and Send/Stop symbols share the exact
+- One minimal floating input field, with a compact toolbar. v1 has no queue, no
+  steer and no voice input; v1.6.1 adds capability-gated queue/steer follow-ups
+  while keeping voice out of scope (section 26). From v1.5 the Add and Send/Stop symbols share the exact
   vertical centre of the composer box and the message input, with their 48dp
   touch targets and text-sized glyph rules unchanged. From v1.5.1 the empty
   composer has no placeholder and long drafts (more than five visual rows) get
@@ -347,9 +358,13 @@ the protocol:
   default; Pi's saved per-model/global default clamped to the chosen model's
   levels), matching the DSH web/TUI and Pi TUI, and never inherits a level
   from another chat.
-- **Send** sends the prompt. While the assistant is working, **Stop** replaces
-  Send; the user stops before sending anything else. There is no message
-  queueing or steering. Send returns once the run is stopped or finished.
+- **Send** sends the prompt. In v1, while the assistant is working, **Stop**
+  replaces Send; the user stops before sending anything else and there is no
+  message queueing or steering. v1.6.1 supersedes that matrix on hosts that
+  advertise queue/steer: an empty draft shows Stop, a non-empty ready draft
+  shows Send, and long-press offers Queue/Steer/Stop (section 26). Hosts without
+  those capabilities keep the v1 behaviour. Send returns once the run is
+  stopped or finished.
 - Drafts persist per chat on the device.
 
 ### Delivery ticks
@@ -731,7 +746,7 @@ the protocol:
 | New chat | Always asks for a workspace; can browse computer folders |
 | Model / thinking | Compact picker near the composer, from host catalog, capability-gated; v1.1: per-model thinking levels with fallback and a hidden chip for no-level models; v1.2: fully model-driven from each model's runtime-advertised levels, arbitrary ids/labels/order preserved, live `catalog` refresh, no hardcoded sets (DS Flash's Off/Low/High/Max follows from the mechanism) |
 | Attachments | Images (gallery/camera) and files on both; Pi general files go into the chosen workspace |
-| While working | Stop replaces Send; no queue/steer; no voice |
+| While working | v1: Stop replaces Send; no queue/steer; no voice. v1.6.1 changes the composer matrix and adds capability-gated queue/steer follow-ups (section 26); voice remains out of scope |
 | Keyboard resume and lift (v1.3, v1.4) | The keyboard opens only on user request: ON_PAUSE/ON_STOP and ON_START/ON_RESUME clear text-entry focus and hide the IME in the app root and dialog/sheet windows, including the first resume of a recreated activity; draft, edit state and chat-list search survive; tapping a field reopens the keyboard. v1.4: at the bottom the transcript, composer and newest content lift above the open keyboard, a tall newest reply showing its end above the composer; relies on the platform's IME inset (floating/hardware keyboards that report none leave the layout in place); a window resize still pins the bottom |
 | Chat scrolling and Jump to latest (v1.3, revised v1.4) | ChatGPT/Gemini behaviour: open at the bottom; v1.4 pinning is positional and layout-observed while at the bottom (appends, streaming, thinking/tool/Work details growth, row heights, active-run/outcome changes, IME/viewport changes, rotation, reconnect); scrolled-up content and bounds never move when new content arrives; icon-only 48dp circular `Jump to latest` button (24dp Accent down arrow, accessible label `Jump to latest`, no visible text) shown when at least roughly half a visible viewport from the bottom regardless of new content (56dp estimate for never-composed rows); hidden closer than half, at the bottom, pinned or empty; tap scrolls to latest and pins new content; prompt submit always jumps to the latest; reconnect keeps the place or pins; the v1.3 pill record is in section 20 |
 | Chat action sizing (v1.3, v1.4) | Content glyphs 16dp (Copy message/response/code/thought/tool/notice/error, Edit, Retry); composer glyphs 18dp (Add attachment, Send, Stop, Remove attachment); 48dp touch targets, alignment, gating and labels unchanged; v1.4 sizes follow the text-size preset (16dp/18dp at Small, 18.4dp/20.7dp at Normal, 20.8dp/23.4dp at Large) |
@@ -740,7 +755,7 @@ the protocol:
 | Sandbox permissions (v1.3) | Read-only Settings section for the active host: `Host default for new chats on <name>`, Mode, Approval, Preset, Workspace root and host labels/ids verbatim; `Not supported by this host` for hosts without the capability (Pi); unavailable/offline/connecting states; updates live from `hello`/`catalog` without reconnect; no edit control in any state; `/info` carries only the flag |
 | Agent updates (v1.3) | DSH subagent and Agent Teams updates as collapsed expandable inline rows when `agentUpdates` is advertised: title, `label · summary`, status; tap expands full durable text plus Members/Tasks and Copy notice only while expanded; top-level transcript items, never Work details members; start collapsed on history/reconnect; live rows arrive collapsed; Pi and plain-notice fallback |
 | Message actions | v1.1: symbol-only with accessibility labels; Copy message/response, Copy code, Copy thought/tool/notice/error, Edit message/Retry response only where supported, composer Stop response; no actions on collapsed groups, collapsed member rows or streaming content; code-block copy; long-press = Android text selection; v1.3: content glyphs 16dp, composer glyphs 18dp, 48dp touch targets kept; v1.4: glyph sizes follow the text-size preset (20.8dp/23.4dp at Large) |
-| Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled assistant Markdown (Success in v1.1, Body from v1.2; complete Markdown from v1.2); one collapsible no-box `Work details` group per assistant turn; two chat-display settings (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion) |
+| Chat presentation (v1.1) | DSH style: user right-aligned bubble; unlabelled assistant Markdown (Success in v1.1, Body from v1.2; complete Markdown from v1.2); v1.1 had one collapsible no-box `Work details` group per assistant turn (v1.6.1 splits groups chronologically, section 26); two chat-display settings in v1.1 (Work details Compact/Standard/Detailed/Verbose, default Detailed; When to Collapse Work Details On completion/On next message, default On completion); v1.6.1 adds the third `Replies After Collapse` setting (section 26) |
 | Markdown and assistant text (v1.2) | Complete Markdown: ATX/setext headings, ordered/unordered/nested/task lists, blockquotes, GFM tables with column alignment (horizontal scroll), horizontal rules, fenced code with gutter + syntax colours + Copy code, inline code, bold/italic/strikethrough, links/autolinks; assistant prose uses Body `#202124`/`#E8EAED`; Success stays for real status markers |
 | Work details timing (v1.2) | DSH-style header: live activity title while running, `Completed in <duration>` when finished (from real host timing), `Stopped`/`Failed` without duration otherwise; live timing from exact `run` startedAt/endedAt plus the user item's turn start, reconnect/history from the additive `turn: {startedAt, endedAt?, status}` block on the user item; hosts omit unknown timing instead of faking it; no new host activity field (title derived from live thinking/tool events). Running header uses Accent; completed/stopped/failed headers are neutral Subtle |
 | Connection reliability (v1.2) | DSH live reload must replace the helper and its shared toolkit together: the installer links both `@agentlan/host-shared` and `@agentlan/dsh-host`, refreshes shared mtimes and touches a profile marker; it never restarts DSH. The agent never restarts user hosts. Refused connection means nothing is listening: start/repair the AgentLAN host (old dsh-mobile/pi-mobile servers are separate), then Retry. Host-side v1.2 changes load after a reload/restart |
@@ -751,7 +766,7 @@ the protocol:
 | Approvals/questions | Thumb-height sheets; any client may answer; first accepted answer settles; pending resync |
 | Notifications | Every alert-enabled connection; connection + chat + event kind + short preview; tap opens the exact chat with the decision ready; v1.1 adds the ongoing `Stop AgentLAN` action and complete withdrawal on stop |
 | Offline | Last opened chats readable; drafts persist; Send disabled; nothing auto-sends |
-| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.5: green user bubble `#DCF2E0`/`#1E3A2B`, Sent/Read ticks Accent blue on and Subtle gray off with Error red failure, black/white user-navigation arrows with no background, 1dp `outlineVariant` Work details separator, Subtle action-row times (mappings in theme.md section 10); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md; v1.5.1 adds no tokens: the autocomplete menu, `Expand`/`Collapse` and per-line code rows reuse `surface`, `outlineVariant`, `onSurface`, `onSurfaceVariant`, `primary` and `muted` (mappings in theme.md section 11) |
+| Theme | Follows system with manual override; v1.1 exact dual-mode palette: light page `#FFFFFF` with near-white surfaces and Body `#202124`, Accent `#1967D2`, Success `#188038`; dark pure black `#000000` with Body `#E8EAED`, Accent `#8AB4F8`, Success `#81C995`; all Material 3 roles defined; Body at AAA; v1.2: assistant prose uses Body (not Success), ticks use Subtle/Success/Error inside the bubble, Work details header Accent only while running and neutral Subtle otherwise; v1.3 adds no tokens: agent update rows use Body/Subtle with Accent/Success/Error/Subtle status tones and the Jump to latest pill uses `surface` with a 3dp primary tonal elevation; v1.4 adds no tokens either: the Jump to latest control is an icon-only 48dp circular `surface` button with a 3dp primary tonal elevation and an Accent 24dp down arrow, the text-size preview card uses `surface` with Accent/Body/Subtle, and text sizes scale the existing Material typography (mappings in theme.md sections 7, 8 and 9); v1.5: green user bubble `#DCF2E0`/`#1E3A2B`, Sent/Read ticks Accent blue on and Subtle gray off with Error red failure, black/white user-navigation arrows with no background, 1dp `outlineVariant` Work details separator, Subtle action-row times (mappings in theme.md section 10); v1.0 used mint `#c8e3ce` and light deep green `#0b5d3b` and is kept as the v1.0 record in theme.md; v1.5.1 adds no tokens: the autocomplete menu, `Expand`/`Collapse` and per-line code rows reuse `surface`, `outlineVariant`, `onSurface`, `onSurfaceVariant`, `primary` and `muted` (mappings in theme.md section 11); v1.5.2, v1.6 and v1.6.1 add no tokens (theme.md sections 12-14) |
 | Desktop side | DSH web UI kept + helper plugin; Pi desktop page attached to the Pi host; standalone Pi terminal not live-followed |
 | Pi sessions | Live under the AgentLAN Pi host, one RPC child per live session, multiplexed, idle stop/resume |
 | Device tests | DeepSeek Flash for DSH allowed for device tests when the operator supplies the endpoint; Pi local LLM only after explicit user approval from the machine owner |
@@ -798,6 +813,9 @@ the settled product decisions.
   under Settings > Chat display. The group is the primary auto-collapse unit;
   On next message collapses the previous group when the next prompt is sent;
   Verbose does not auto-collapse and its header does not toggle.
+  (v1.6.1 replaces the one-group-per-turn rule with chronological split groups
+  and adds `Replies After Collapse` with default Final answer only; see
+  section 26.)
 - **Symbol-only chat actions.** Copy, code copy, thought/tool copy, notice/error
   copy, edit, retry and the composer stop are symbol-only buttons with exact
   accessibility labels and no visible text, shown only when their content is
@@ -1672,3 +1690,193 @@ and 14; the complete DSH 0.4 tool review is in
   official v1.5.2 → v1.6.0 in-place update were verified as part of the
   release; public-safe device screenshots are in
   [verification/README.md](verification/README.md).
+
+## 26. v1.6.1 additions (settled)
+
+v1.6.1 changes the composer while a run is active, chat-list refresh, the
+server menu, and transcript presentation. The app is **1.6.1** (versionCode 11);
+host package and hello versions stay 0.1.0. v1.6.1 is published as tag `v1.6.1`
+and a GitHub release with `AgentLAN-v1.6.1.apk` and
+`AgentLAN-v1.6.1.apk.sha256` (see [RELEASE-NOTES.md](../RELEASE-NOTES.md)); the
+previous public release remains v1.6.0. The additive wire changes are in
+[host-protocol.md](host-protocol.md) sections 7, 9.9, 9.10, 10.4, 10.5 and 14;
+verification is in [testing.md](testing.md) section 5.13; no colour tokens are
+added ([theme.md](theme.md) section 14). No command, error code, event type or
+transcript item kind is added.
+
+- **Composer while working.** While idle the primary button is Send as before.
+  While a run is active, an empty draft (no non-blank text and no attachments)
+  shows **Stop**, and a non-empty draft shows **Send**. Normal Send while
+  working uses the new device-local **Send while working** setting
+  (`sendWhileWorking`, options **Queue** and **Steer**, default **Queue**,
+  persisted). If the saved mode is not advertised, the action falls back to
+  the other advertised mode without overwriting the saved preference. Hosts
+  with neither capability keep the v1 behaviour: Stop stays on the primary
+  button while running, the draft is preserved, and there is no long-press
+  menu. Clients never send a follow-up to a host that did not advertise the
+  mode. If Stop is not advertised, an empty running composer shows a disabled
+  Send instead of Stop.
+- **Long-press menu and accessibility.** On an active run, when the host
+  advertises `queue` or `steer`, long-pressing the primary button opens a small
+  vertical Material 3 menu above the button, end-aligned to its trailing edge,
+  with **Queue**, **Steer**, **Stop** in that order. Unsupported rows are
+  hidden; Queue/Steer are enabled only when the draft is ready to send (online,
+  writable chat, not editing, no uploading or failed attachments, within the
+  text limit, and non-blank text or a ready attachment), and Stop is disabled
+  while stopping. Stop remains available when the draft is blocked or a send
+  is in flight, and the menu is available while the primary button is disabled
+  for those reasons. Tapping an enabled row performs Queue or Steer for that
+  one message without changing `Send while working`; Stop ends the run. The
+  menu dismisses on item tap, outside tap or Back, and long-press does not also
+  trigger the primary action. The primary button's content description names
+  the effective action (`Send, queue for after the current reply`,
+  `Send, steer the running reply`, `Stop response`, or `Send`), and it exposes
+  a long-click `Send options` action plus enabled/disabled Queue, Steer and
+  Stop custom actions for TalkBack. Menu rows carry the host-independent
+  descriptions `Queue. Send after the current reply.`, `Steer. Redirect the
+  running reply now.` and `Stop. Stop the running reply.` There is no menu
+  while idle or on a legacy host.
+- **Follow-up delivery.** A running prompt is sent with
+  `delivery: "queue"` or `"steer"` only when the host advertises that mode;
+  idle prompts, edits and retries never carry `delivery`, and edits/retries
+  are never queued or steered. Queue is delivered after the current reply or
+  turn; Steer is delivered into the running turn before the next model call.
+  Neither starts a new run at acceptance. The app does not invent a transcript
+  bubble: the host publishes the user item later with the returned
+  `userItemId`. On acceptance the composer clears and shows
+  `Queued for after the current reply.` or `Sent to steer the running reply.`
+  (unless the host started a new run or handled it immediately, in which case
+  no queued notice is shown); errors keep the draft and attachments and never
+  fall back to the other mode, Stop or a plain prompt. A queued acceptance
+  keeps the active run; if the run ended before the host handled the prompt,
+  the client follows the returned run identity. Uploads are consumed on
+  acceptance and limits are unchanged. A sent `/` line while running still
+  tries `session.command` first: a matched success clears the draft and keeps
+  the active run, a matched error or protocol error keeps the draft, and only
+  `matched: false` falls through to the follow-up prompt with the chosen
+  delivery. There is no pending-follow-up list, count, reorder or cancel-one
+  control.
+- **Stop discards pending follow-ups.** `session.stop` cancels the run and
+  discards pending follow-ups accepted with `delivery` for that session, on
+  both DSH and Pi. The DSH helper clears DSH's pending inbox; Pi sends
+  `clear_queue` before `abort` because abort alone would continue queued
+  messages. An idle agent holding pending follow-ups is cleared and reports
+  `stopped: false`. Discarded inputs never appear in the transcript later.
+  This differs from DSH Web's own Stop, which keeps its inbox, so the helper
+  gives AgentLAN a clean stop with no queue/resume surface; see the protocol
+  and DSH README for the host contract.
+- **Host protocol additions.** `session.prompt` gains an optional additive
+  `delivery` (`"queue"` or `"steer"`) and optional result fields `queued` and
+  `delivery`; `queue` and `steer` are appended after `agentTeams` (27 capability
+  keys total). A running prompt without `delivery` is still `busy` on old
+  clients, and delivery is rejected with `editOf`/`retryOf` or when the mode is
+  not advertised. No command, error code, event type or transcript item kind is
+  added. On DSH, queue/steer forward the mode to the session controller and
+  start no new run; the returned deterministic user item id matches the
+  durable item later. On Pi, follow-ups use the RPC prompt
+  `streamingBehavior` values `followUp`/`steer`, and queued/handled/started
+  dispositions and `queue_update`/user `message_start` map to the returned
+  user item. Follow-up items may omit delivery ticks when the host cannot
+  attribute a separate engine request; ticks never move from the opening user
+  item to a follow-up.
+- **Chat-list refresh (v1.6.1).** The online, non-search chat list, both
+  populated and empty, can be pulled down at the top; the gesture uses
+  Material 3 pull-to-refresh and calls the same refresh as the top-right
+  Refresh arrow. Pull-triggered refreshes have a 500 ms cooldown, the refresh
+  path is single-flight (a second arrow, pull, focus or lifecycle refresh while
+  one is in flight makes no extra request), and the pull gesture is not attached
+  offline, while connecting or while search is showing. A failed refresh keeps
+  the previous list and cached time and shows the existing error/Retry row.
+  While loading or refreshing, the top-right arrow rotates 0→360° over 800 ms
+  with linear easing and repeats only while syncing; it stays static otherwise
+  with its fixed 48dp touch target. Its content description is
+  `Refreshing chats` while syncing and `Refresh chats` otherwise; the animation
+  itself is not announced.
+- **Server menu cleanup (v1.6.1).** The Connections sheet opened from the
+  top-left server name no longer has a Theme title or System/Light/Dark rows;
+  Add connection and Settings remain. Theme is set only in Settings >
+  Appearance and is unchanged there.
+- **Chronological Work details (v1.6.1).** Work items keep the existing
+  definition (thinking, or tool rows that are not a complete whole-plan
+  Markdown row). A Work details group is now a maximal adjacent run of work
+  items within the same assistant turn/run: every non-work item and every
+  turn/run change ends the group. Assistant replies, user/steering messages,
+  whole-plan rows, notices and errors, and agent updates therefore keep their
+  true positions and interleave with work groups instead of all work appearing
+  at the top. A tool call does not split its group; a work item after an
+  assistant reply starts a new group at its original position. Group keys,
+  member order, `Think` rows and member behavior are unchanged. All split
+  groups of a turn share its status and timing: while running each shows its
+  own live activity title; finished turns show `Completed` on every earlier
+  split group and the existing `Completed in <duration>` (or `Completed` when
+  timing is unknown) only on the final split group; stopped/failed groups keep
+  `Stopped`/`Failed` without a duration. The existing collapse timing applies
+  to all groups of a turn together; Verbose still never auto-collapses, and the
+  existing 1dp separator appears before an assistant message following a group
+  at each chronological boundary. DSH's step/process tree, per-group category
+  summaries, separate completion-duration row and whole-Turn control are not
+  reproduced.
+- **Replies After Collapse setting (v1.6.1).** Settings > Chat display gains
+  **Replies After Collapse** immediately after `When to Collapse Work Details`:
+  description `Choose which assistant replies stay visible when work details
+  collapse`, options **All replies** and **Final answer only**, default **Final
+  answer only** (`foldedReplies`, persisted; missing, unknown or wrong-typed
+  values fall back to Final answer only without losing other settings). The row
+  is hidden while Work details is Verbose, and the saved value remains and
+  applies again when leaving Verbose. `All replies` keeps every assistant reply
+  visible outside folding, as before. `Final answer only` folds temporary
+  replies once their exchange is eligible; the setting applies live to the open
+  chat.
+- **Final answer, temporary replies and eligibility.** An exchange is the
+  contiguous span of items sharing a non-blank `runId` (falling back to the
+  assistant-turn span when no run id is present); a new run id starts a new
+  exchange, and steering/user items with the same run id stay in it. A visible
+  assistant reply is an assistant message with non-blank text or an attachment.
+  The final answer is the last visible assistant reply in the exchange when it
+  is settled and no work item occurs after it; every other visible assistant
+  reply is temporary. With no such candidate, all visible replies are
+  temporary. While the exchange is active nothing is hidden. Temporary replies
+  fold only when the setting is Final answer only, the mode is not Verbose, the
+  exchange finished normally (not active, a finished terminal outcome or a
+  closed history turn with no stopped/failed marker, not stopped/error), and
+  there is no interleaved user input in the exchange (a user message after
+  process evidence, i.e. after work or a visible assistant reply; consecutive
+  opening user messages before any process evidence do not count), and at
+  least one temporary reply has an owner. Timing follows the existing
+  `When to Collapse Work Details` setting: **On completion** makes an exchange
+  eligible when it finishes normally; **On next message** keeps the latest
+  exchange open (including in history) until a later opening user
+  message/exchange exists, while older finished exchanges fold; a queued or
+  steered input not yet published as a user item does not end the exemption.
+  Stopped, failed or steered turns and exchanges with no Work details group
+  keep all replies visible. No synthetic group is created. Notices, errors,
+  plan rows and agent updates are never temporary assistant replies; a plan row
+  after the last reply prevents that reply from being a final answer, and
+  agent updates remain top-level and do not invalidate a final answer.
+  History, reconnect and offline-cache presentation uses the same rules; no
+  extra persisted fold state is added, and manual group expansion remains
+  view-lifetime and resets on reopen.
+- **Reveal rules.** A temporary reply's owner is the nearest preceding Work
+  details group in the same exchange, else the nearest following group; an
+  exchange with no group has no owner and keeps all replies visible. When an
+  eligible exchange's owner group is collapsed, its temporary replies are
+  omitted at their original positions and absent from semantics; expanding the
+  owner reveals them immediately as normal top-level assistant messages at the
+  same chronological positions. They never become group members and are never
+  duplicated inside a group. This is AgentLAN's mapping of DSH's folded
+  replies: DSH Web defaults to All replies and has a whole-Turn control, while
+  AgentLAN defaults to Final answer only by user decision and reveals temporary
+  replies through the adjacent Work details group.
+- **Version and verification.** The app is 1.6.1/versionCode 11 and is published
+  as tag `v1.6.1` with the signed `AgentLAN-v1.6.1.apk` and its `.sha256`
+  checksum. [testing.md](testing.md) section 5.13 records the suites and device
+  QA: shared 137, DSH 181, Pi 104, conformance 32 and root 454 Node tests,
+  Android JVM 833 in 69 classes, lint 0 errors, instrumented `OK (321 tests)`
+  in 34 classes, and fixture-host manual QA on the ASUS Android 15 phone. The
+  signed release APK was built from clean exports and verified by signature,
+  `zipalign`, badging, checksum and byte-identical clean builds (including the final
+  release tree). No live DSH/Pi
+  host or model was used, no release-key v1.6.0 → v1.6.1 update was run, and the
+  live DSH profile was not reloaded (it remains on the v1.6.0 helper); the
+  legacy-host fallback and custom accessibility actions are covered by
+  automated tests.

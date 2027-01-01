@@ -142,7 +142,17 @@ export async function createFakeDshServices({ keep = false } = {}) {
   let receiptSeq = 0;
   let replySeq = 0;
   const held = new Map(); // sessionId -> active held turn
+  const inboxes = new Map(); // sessionId -> { nextTurn: [], nextStep: [] }
   let disposed = false;
+
+  function inboxOf(sessionId) {
+    let inbox = inboxes.get(sessionId);
+    if (!inbox) {
+      inbox = { nextTurn: [], nextStep: [] };
+      inboxes.set(sessionId, inbox);
+    }
+    return inbox;
+  }
 
   function registerWorkspace(workspacePath, title) {
     const resolved = path.resolve(workspacePath);
@@ -555,9 +565,16 @@ export async function createFakeDshServices({ keep = false } = {}) {
       return { events: row.events.map((event) => ({ ...event })) };
     },
 
-    async prompt(sessionId, { requestId, content }) {
+    async prompt(sessionId, { requestId, content, mode = 'queue' }) {
       const row = rowOf(sessionId);
-      calls.prompt.push({ sessionId, requestId, content });
+      const normalizedMode = mode === 'steer' ? 'steer' : 'queue';
+      calls.prompt.push({ sessionId, requestId, mode: normalizedMode, content });
+      if (row.running) {
+        const inbox = inboxOf(sessionId);
+        const queue = normalizedMode === 'steer' ? inbox.nextStep : inbox.nextTurn;
+        queue.push({ requestId, mode: normalizedMode, content: content.map((part) => ({ ...part })) });
+        return { accepted: true };
+      }
       const text = textParts(content).trim();
       setImmediate(() => {
         if (disposed) return;
@@ -575,6 +592,9 @@ export async function createFakeDshServices({ keep = false } = {}) {
     async cancel(sessionId) {
       calls.cancel.push(sessionId);
       const row = rowOf(sessionId);
+      const inbox = inboxOf(sessionId);
+      inbox.nextTurn = [];
+      inbox.nextStep = [];
       if (held.has(sessionId)) {
         const turn = held.get(sessionId);
         held.delete(sessionId);
@@ -960,6 +980,45 @@ export async function createFakeDshServices({ keep = false } = {}) {
       held.delete(sessionId);
       endTurn(sessionId, { turn, reason });
       return true;
+    },
+    /** Pending follow-up inbox (queue = next turn, steer = next step). */
+    inbox(sessionId) {
+      const inbox = inboxOf(sessionId);
+      return JSON.parse(JSON.stringify(inbox));
+    },
+    /**
+     * Deliver the oldest pending follow-up as DSH would: steer enters the
+     * open turn without a new turn/start; queue starts a new turn first.
+     */
+    deliverFollowUp(sessionId, { mode = 'queue', turn } = {}) {
+      const row = rowOf(sessionId);
+      const inbox = inboxOf(sessionId);
+      const queue = mode === 'steer' ? inbox.nextStep : inbox.nextTurn;
+      const entry = queue.shift();
+      if (!entry) throw new Error(`fixture: no pending ${mode} follow-up for ${sessionId}`);
+      let targetTurn = turn;
+      if (mode === 'queue') {
+        if (!Number.isFinite(targetTurn)) targetTurn = nextTurn(sessionId);
+        setRunning(sessionId, true);
+        emit(sessionId, 'turn/start', { turn: targetTurn });
+      } else {
+        if (!Number.isFinite(targetTurn)) {
+          let openTurn = null;
+          for (const event of row.events) {
+            if (event.type === 'turn/start' && Number.isFinite(event.data?.turn)) openTurn = event.data.turn;
+            else if (event.type === 'turn/end' && event.data?.turn === openTurn) openTurn = null;
+          }
+          targetTurn = openTurn;
+        }
+        if (!Number.isFinite(targetTurn)) throw new Error(`fixture: no open turn for steered follow-up in ${sessionId}`);
+      }
+      emit(sessionId, 'user/message', {
+        id: `msg_${entry.requestId}`,
+        role: 'user',
+        source: { kind: 'user', rpcId: entry.requestId },
+        content: entry.content,
+      });
+      return { sessionId, mode, turn: targetTurn, requestId: entry.requestId, text: textParts(entry.content) };
     },
     async cleanup() {
       disposed = true;

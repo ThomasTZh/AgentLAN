@@ -100,8 +100,9 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.archive, false);
   assert.equal(caps.rename, false);
   // The v1.3 additive sandbox-policy/agent-update flags, the v1.5 download
-  // flag and custom-question-answer flag, the v1.5.1 autocomplete flag and the
-  // v1.5.2 host-command flag are part of the set.
+  // flag and custom-question-answer flag, the v1.5.1 autocomplete flag, the
+  // v1.5.2 host-command flag and the v1.6/v1.6.1 Agent Teams/queue/steer flags
+  // are part of the set.
   assert.equal(caps.sandboxPolicy, false);
   assert.equal(caps.agentUpdates, false);
   assert.equal(caps.fileDownload, false);
@@ -109,10 +110,13 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.autocomplete, false);
   assert.equal(caps.hostCommands, false);
   assert.equal(caps.agentTeams, false);
+  assert.equal(caps.queue, false);
+  assert.equal(caps.steer, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
-  assert.equal(CAPABILITY_KEYS.length, 25);
-  assert.equal(CAPABILITY_KEYS.at(-1), 'agentTeams');
+  assert.equal(CAPABILITY_KEYS.length, 27);
+  assert.deepEqual(CAPABILITY_KEYS.slice(-3), ['agentTeams', 'queue', 'steer']);
+  assert.equal(CAPABILITY_KEYS.at(-1), 'steer');
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -135,6 +139,8 @@ test('HostError enforces the frozen error code list and serializes', () => {
   assert.equal(notSupportedError('autocomplete').message, 'Not supported yet: skill and tool autocomplete.');
   assert.equal(notSupportedError('hostCommands').message, 'Not supported yet: host commands.');
   assert.equal(notSupportedError('agentTeams').message, 'Not supported yet: Agent Teams.');
+  assert.equal(notSupportedError('queue').message, 'Not supported yet: queueing messages.');
+  assert.equal(notSupportedError('steer').message, 'Not supported yet: steering the running reply.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {
@@ -381,6 +387,69 @@ test('session.prompt validates text, attachments, edit and retry rules', () => {
   expectError(() => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', editOf: 'u1' }, noEdit), 'not-supported');
   const noRetry = normalizeCapabilities({ ...ALL_CAPS, retryMessage: false });
   expectError(() => validateCommandParams('session.prompt', { sessionId: 's1', retryOf: 'a1' }, noRetry), 'not-supported');
+});
+
+test('session.prompt validates additive queue/steer delivery and capability gates', () => {
+  assert.deepEqual(
+    validateCommandParams('session.prompt', { sessionId: 's1', text: 'Later', delivery: 'queue' }, ALL_CAPS),
+    { sessionId: 's1', text: 'Later', attachments: [], delivery: 'queue' },
+  );
+  assert.deepEqual(
+    validateCommandParams('session.prompt', { sessionId: 's1', text: 'Now', delivery: 'steer' }, ALL_CAPS),
+    { sessionId: 's1', text: 'Now', attachments: [], delivery: 'steer' },
+  );
+  assert.equal('delivery' in validateCommandParams('session.prompt', { sessionId: 's1', text: 'Legacy' }, ALL_CAPS), false);
+
+  for (const delivery of ['', 'followUp', 'QUEUE', null, 5, true, []]) {
+    expectError(
+      () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery }, ALL_CAPS),
+      'bad-request',
+    );
+  }
+  expectError(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', editOf: 'u1', delivery: 'queue' }, ALL_CAPS),
+    'bad-request',
+  );
+  expectError(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', retryOf: 'a1', delivery: 'steer' }, ALL_CAPS),
+    'bad-request',
+  );
+
+  // Delivery + edit/retry is rejected as a request-shape error before the
+  // edit/retry capability gate.
+  const noEdit = normalizeCapabilities({ ...ALL_CAPS, editMessage: false });
+  assert.throws(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', editOf: 'u1', delivery: 'queue' }, noEdit),
+    (error) =>
+      error instanceof HostError &&
+      error.code === 'bad-request' &&
+      error.message === 'params.delivery is not allowed together with params.editOf or params.retryOf',
+  );
+
+  const noQueue = normalizeCapabilities({ ...ALL_CAPS, queue: false });
+  expectError(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery: 'queue' }, noQueue),
+    'not-supported',
+  );
+  assert.throws(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery: 'queue' }, noQueue),
+    (error) => error.message === 'Not supported yet: queueing messages.',
+  );
+  // Steer remains available when only queue is disabled.
+  assert.equal(
+    validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery: 'steer' }, noQueue).delivery,
+    'steer',
+  );
+
+  const noSteer = normalizeCapabilities({ ...ALL_CAPS, steer: false });
+  expectError(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery: 'steer' }, noSteer),
+    'not-supported',
+  );
+  assert.throws(
+    () => validateCommandParams('session.prompt', { sessionId: 's1', text: 'x', delivery: 'steer' }, noSteer),
+    (error) => error.message === 'Not supported yet: steering the running reply.',
+  );
 });
 
 test('workspace.browse and workspace.list validation', () => {

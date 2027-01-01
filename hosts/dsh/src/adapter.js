@@ -1700,9 +1700,33 @@ export class DshAdapter {
     const content = await this.services.buildPromptContent({ sessionId, text: params.text ?? '', refs });
     if (!Array.isArray(content) || content.length === 0) throw new HostError('bad-request', 'The prompt is empty.');
 
+    const consumeUploads = () => {
+      if (uploadIds.length === 0) return;
+      for (const uploadId of uploadIds) uploadMap.delete(uploadId);
+      if (uploadMap.size === 0) this.uploads.delete(sessionId);
+    };
+
     // Busy check and reservation are synchronous: no await between them, so two
     // clients cannot both start a run on one session.
     const running = this.isSessionRunning(sessionId, info);
+    const delivery = params.delivery;
+    if (delivery !== undefined && running) {
+      // v1.6.1 follow-up into the active DSH run. The host accepts it into
+      // DSH's inbox, keeps the current AgentLAN run, and publishes the user
+      // item later when DSH admits the durable user/message (its source.rpcId
+      // matches the returned deterministic userItemId).
+      const requestId = `req_${randomBytes(12).toString('base64url')}`;
+      const activeRunId = this.runs.get(sessionId)?.runId ?? '';
+      await this.services.prompt(sessionId, { requestId, content, mode: delivery });
+      consumeUploads();
+      return {
+        sessionId,
+        runId: activeRunId,
+        userItemId: userItemIdForRequest(requestId),
+        queued: true,
+        delivery,
+      };
+    }
     if (running) throw new HostError('busy', 'The chat is already working.');
 
     const requestId = `req_${randomBytes(12).toString('base64url')}`;
@@ -1715,15 +1739,16 @@ export class DshAdapter {
     this.settledSessions.delete(sessionId);
     this.runs.set(sessionId, run);
     try {
-      await this.services.prompt(sessionId, { requestId, content });
+      await this.services.prompt(sessionId, {
+        requestId,
+        content,
+        ...(delivery !== undefined ? { mode: delivery } : {}),
+      });
     } catch (error) {
       if (this.runs.get(sessionId) === run) this.runs.delete(sessionId);
       throw error;
     }
-    if (uploadIds.length > 0) {
-      for (const uploadId of uploadIds) uploadMap.delete(uploadId);
-      if (uploadMap.size === 0) this.uploads.delete(sessionId);
-    }
+    consumeUploads();
     const summary = this.getSessionSummary(sessionId);
     this.publish(sessionId, {
       type: 'run',
@@ -1732,7 +1757,12 @@ export class DshAdapter {
       startedAt: run.startedAt,
       ...(summary ? { session: summary } : {}),
     });
-    return { sessionId, runId: run.runId, userItemId: userItemIdForRequest(requestId) };
+    return {
+      sessionId,
+      runId: run.runId,
+      userItemId: userItemIdForRequest(requestId),
+      ...(delivery !== undefined ? { queued: false, delivery } : {}),
+    };
   }
 
   async sessionStop(params) {

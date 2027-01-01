@@ -30,6 +30,8 @@ object TestCapabilities {
         autocomplete = true,
         hostCommands = true,
         agentTeams = true,
+        queue = true,
+        steer = true,
     )
 
     /** A host without pin/archive/edit/retry and with delivery ticks (Pi-like in v1). */

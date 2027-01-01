@@ -32,6 +32,8 @@ export const DEFAULT_TEST_CAPABILITIES = Object.freeze({
   fileDownload: true,
   autocomplete: true,
   hostCommands: true,
+  queue: true,
+  steer: true,
 });
 
 /**
@@ -129,8 +131,22 @@ export function createFakeAdapter(overrides = {}) {
       record('sessionPrompt', params);
       if (!sessions.has(params.sessionId)) throw new HostError('not-found', 'Chat not found.');
       const session = sessions.get(params.sessionId);
-      if (session.running) throw new HostError('busy', 'The chat is already working.');
-      return { sessionId: params.sessionId, runId: 'r1', userItemId: 'u1' };
+      if (session.running) {
+        if (!params.delivery) throw new HostError('busy', 'The chat is already working.');
+        return {
+          sessionId: params.sessionId,
+          runId: 'r1',
+          userItemId: 'u-queued',
+          queued: true,
+          delivery: params.delivery,
+        };
+      }
+      return {
+        sessionId: params.sessionId,
+        runId: 'r1',
+        userItemId: 'u1',
+        ...(params.delivery ? { queued: false, delivery: params.delivery } : {}),
+      };
     },
     sessionStop(params) {
       record('sessionStop', params);

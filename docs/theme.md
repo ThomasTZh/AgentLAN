@@ -949,3 +949,33 @@ approvals and the rest of the app keep the v1.1-v1.5.2 mappings in sections
 existing tokens; the Team sheet and generic tool rendering reuse the roles
 above without introducing a new token. The v1.1-v1.6 palette applies to the
 Android app; host pairing/desktop pages keep their existing colours.
+
+## 14. v1.6.1 controls (no new tokens)
+
+v1.6.1 adds no colour tokens and changes no existing role. The composer
+long-press menu is a Material 3 `DropdownMenu` using the existing
+`surface`/tonal-elevation menu container, `onSurface` row text and the existing
+`extra.disabledText` for disabled Queue/Steer/Stop rows; it introduces no menu
+colours or contrast pair. The primary button keeps its 48dp target and glyph
+sizing: the Send glyph uses `onSurface` when enabled, the Stop glyph uses
+`primary`, both use `extra.disabledText` when disabled, and the existing
+`primary` circular progress indicator covers sending/stopping. Chat-list
+pull-to-refresh uses Material 3's pull-to-refresh indicator defaults from the
+existing colour scheme, with the same `pull-refresh-indicator` placement at the
+top of the list; the top-right refresh arrow keeps its existing top-bar icon
+colour, and its 800 ms rotation is geometry only. Removing the Theme title and
+System/Light/Dark rows from the server menu removes controls; the Settings >
+Appearance theme rows keep their existing colours. Chronological Work details
+groups reuse the existing group-header roles (Accent only while running,
+neutral Subtle when settled), chevron, 1dp `outlineVariant` separator and
+Body/Markdown assistant prose; hidden and revealed temporary replies are normal
+assistant rows with no new chrome. The `Replies After Collapse` and `Send while
+working` rows reuse the existing `SettingsPickerRow` and picker-sheet tokens.
+
+All pairs are the v1.1 palette's existing `onSurface`/`onSurfaceVariant` on
+`surface`/`surfaceVariant`, `primary` accents and the Work details/assistant
+prose pairs recorded in sections 2 and 7-13, so no new contrast pair is
+introduced and the documented Muted/outline exceptions are unchanged.
+`ThemeTest` and `ThemeContentColorTest` continue to assert the existing tokens.
+The v1.1-v1.6.1 palette applies to the Android app; host pairing/desktop pages
+keep their existing colours.

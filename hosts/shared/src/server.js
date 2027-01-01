@@ -164,7 +164,11 @@ const RESULT_VALIDATORS = Object.freeze({
   'sessions.delete': () => true,
   'sessions.archive': (data) => isPlainObject(data.session),
   'sessions.pin': (data) => isPlainObject(data.session),
-  'session.prompt': (data) => typeof data.runId === 'string' && typeof data.userItemId === 'string',
+  'session.prompt': (data) =>
+    typeof data.runId === 'string' &&
+    typeof data.userItemId === 'string' &&
+    (data.queued === undefined || typeof data.queued === 'boolean') &&
+    (data.delivery === undefined || data.delivery === 'queue' || data.delivery === 'steer'),
   'session.stop': (data) => typeof data.stopped === 'boolean',
   'session.setModel': (data) => isPlainObject(data.session),
   'session.setThinking': (data) => isPlainObject(data.session),

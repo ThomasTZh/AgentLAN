@@ -2,6 +2,8 @@ package dev.agentlan.mobile.ui.settings
 
 import dev.agentlan.mobile.alerts.AlertSettings
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
@@ -19,6 +21,10 @@ data class SettingsUiState(
     val workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** Device-local When to Collapse Work Details timing (default On completion). */
     val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    /** Device-local normal Send while a run is active (v1.6.1, default Queue). */
+    val sendWhileWorking: FollowUpMode = FollowUpMode.QUEUE,
+    /** Device-local Replies After Collapse setting (v1.6.1, default Final answer only). */
+    val foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     val connections: List<SavedConnection> = emptyList(),
     val alertsSummary: String = "",
     val notificationsAllowed: Boolean = true,
@@ -45,6 +51,10 @@ data class SettingsActions(
     val onWorkDetailsChange: (WorkDetailsMode) -> Unit = {},
     /** Save the selected When to Collapse Work Details timing immediately. */
     val onCollapseTimingChange: (CollapseTiming) -> Unit = {},
+    /** Save the selected Send while working mode immediately. */
+    val onSendWhileWorkingChange: (FollowUpMode) -> Unit = {},
+    /** Save the selected Replies After Collapse mode immediately. */
+    val onFoldedRepliesChange: (FoldedReplies) -> Unit = {},
     val onToggleAlerts: (String, Boolean) -> Unit = { _, _ -> },
     val onRequestNotifications: () -> Unit = {},
     val onOpenNotificationSettings: () -> Unit = {},

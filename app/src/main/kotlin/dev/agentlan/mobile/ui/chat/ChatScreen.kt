@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.data.SavedConnection
@@ -73,6 +75,8 @@ fun ChatScreen(
     focusInteractionId: String? = null,
     workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    sendWhileWorking: FollowUpMode = FollowUpMode.QUEUE,
+    foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     onSessionHistory: suspend (sessionId: String, summary: SessionSummary?, activeRun: ActiveRun?) -> Unit =
         { _, _, _ -> },
 ) {
@@ -162,8 +166,12 @@ fun ChatScreen(
     }
     // Device-local display settings apply live to the open chat without
     // recreating the controller or restarting the connection.
-    LaunchedEffect(controller, workDetailsMode, collapseTiming) {
-        controller.updateDisplaySettings(workDetailsMode, collapseTiming)
+    LaunchedEffect(controller, workDetailsMode, collapseTiming, foldedReplies) {
+        controller.updateDisplaySettings(workDetailsMode, collapseTiming, foldedReplies)
+    }
+    // The device-local Send while working preference applies live too.
+    LaunchedEffect(controller, sendWhileWorking) {
+        controller.updateFollowUpMode(sendWhileWorking)
     }
     // A stale Thinking sheet must never show or submit an option that is not in
     // the current model's levels: close it when the model or level list changes.
@@ -267,6 +275,12 @@ fun ChatScreen(
         onSend = {
             scope.launch {
                 val error = controller.send()
+                if (error != null) controller.postNotice(error)
+            }
+        },
+        onFollowUp = { mode ->
+            scope.launch {
+                val error = controller.send(mode)
                 if (error != null) controller.postNotice(error)
             }
         },

@@ -136,6 +136,16 @@ export class PiSession {
     this.interactionRoutes = new Map();
     this.interactionTimers = new Map();
     this.localSeq = 0;
+    // v1.6.1 follow-up support: events are gated while a follow-up prompt
+    // command is outstanding so Pi's queue_update / user echo can be mapped
+    // after the disposition is known, and pending entries are tracked until
+    // Pi delivers them.
+    this.eventGate = 0;
+    this.gatedEvents = [];
+    this.pendingFollowUps = { steer: [], followUp: [] };
+    this.deliveringFollowUps = [];
+    this.queueSnapshots = { steer: [], followUp: [] };
+    this.pendingFollowUpSeq = 0;
     this.lastActivityAt = nowMs();
     this.abortTimeoutMs = options.abortTimeoutMs ?? 10_000;
   }
@@ -194,10 +204,10 @@ export class PiSession {
    * the Pi `prompt` command is sent, with events buffered while the run is in
    * the `starting` state so `run started` precedes item events.
    */
-  preparePrompt({ runId, text, attachments }) {
+  preparePrompt({ runId, text, attachments, userItemId: explicitUserItemId }) {
     if (this.activeRun !== null) throw new HostError('busy', 'The chat is already working.');
     const now = nowMs();
-    const userItemId = this.nextLocalItemId('u');
+    const userItemId = explicitUserItemId ?? this.nextLocalItemId('u');
     const userItem = compact({
       id: userItemId,
       role: 'user',
@@ -268,10 +278,158 @@ export class PiSession {
     return true;
   }
 
+  // ------------------------------------------------------- follow-up inputs
+
+  /** Record a follow-up Pi accepted into its queue (no transcript item yet). */
+  recordPendingFollowUp({ mode, userItemId, text }) {
+    const list = this.pendingFollowUps[mode];
+    if (!list) throw new Error(`Unknown follow-up mode: ${String(mode)}`);
+    this.pendingFollowUpSeq += 1;
+    list.push({
+      mode,
+      userItemId,
+      text: typeof text === 'string' ? text : '',
+      seq: this.pendingFollowUpSeq,
+    });
+  }
+
+  hasPendingFollowUps() {
+    return (
+      this.pendingFollowUps.steer.length > 0 ||
+      this.pendingFollowUps.followUp.length > 0 ||
+      this.deliveringFollowUps.length > 0
+    );
+  }
+
+  /** Discard pending/delivering follow-up records (Stop clears the queue). */
+  clearPendingFollowUps() {
+    const cleared = {
+      steer: this.pendingFollowUps.steer.splice(0),
+      followUp: this.pendingFollowUps.followUp.splice(0),
+      delivering: this.deliveringFollowUps.splice(0),
+    };
+    this.queueSnapshots = { steer: [], followUp: [] };
+    return cleared;
+  }
+
+  /**
+   * Pi's queue_update lists the full pending texts for steering and follow-up.
+   * A text that disappeared moved to delivery; move the oldest host pending
+   * entry of that mode to the delivering FIFO so the following user
+   * message_start can be mapped to the returned userItemId without guessing.
+   */
+  handleQueueUpdate(record) {
+    const steering = Array.isArray(record.steering) ? record.steering.filter((text) => typeof text === 'string') : [];
+    const followUp = Array.isArray(record.followUp) ? record.followUp.filter((text) => typeof text === 'string') : [];
+    this.reconcileQueue('steer', steering);
+    this.reconcileQueue('followUp', followUp);
+  }
+
+  reconcileQueue(mode, next) {
+    const previous = this.queueSnapshots[mode];
+    if (Array.isArray(previous)) {
+      let removed = 0;
+      const remaining = new Map();
+      for (const text of next) remaining.set(text, (remaining.get(text) ?? 0) + 1);
+      for (const text of previous) {
+        const count = remaining.get(text) ?? 0;
+        if (count > 0) remaining.set(text, count - 1);
+        else removed += 1;
+      }
+      const pending = this.pendingFollowUps[mode];
+      for (let index = 0; index < removed && pending.length > 0; index += 1) {
+        this.deliveringFollowUps.push(pending.shift());
+      }
+    }
+    this.queueSnapshots[mode] = next;
+  }
+
+  takePendingFollowUpForUserMessage(text) {
+    const candidates = [...this.deliveringFollowUps];
+    for (const mode of ['steer', 'followUp']) candidates.push(...this.pendingFollowUps[mode]);
+    if (candidates.length === 0) return null;
+
+    const exact = candidates
+      .filter((entry) => entry.text === text)
+      .sort((left, right) => left.seq - right.seq)[0];
+    if (exact) return this.removePendingFollowUpEntry(exact);
+
+    if (this.deliveringFollowUps.length > 0) return this.deliveringFollowUps.shift();
+
+    let oldest = null;
+    for (const mode of ['steer', 'followUp']) {
+      const entry = this.pendingFollowUps[mode][0];
+      if (entry && (!oldest || entry.seq < oldest.seq)) oldest = entry;
+    }
+    if (!oldest) return null;
+    return this.removePendingFollowUpEntry(oldest);
+  }
+
+  removePendingFollowUpEntry(entry) {
+    const deliveringIndex = this.deliveringFollowUps.indexOf(entry);
+    if (deliveringIndex !== -1) {
+      this.deliveringFollowUps.splice(deliveringIndex, 1);
+      return entry;
+    }
+    const list = this.pendingFollowUps[entry.mode];
+    if (!list) return entry;
+    const index = list.indexOf(entry);
+    if (index !== -1) list.splice(index, 1);
+    return entry;
+  }
+
   // ------------------------------------------------------------- child events
+
+  /** Buffer incoming Pi events while one follow-up prompt command is pending. */
+  beginEventGate() {
+    this.eventGate += 1;
+  }
+
+  /** Release one pending-attempt gate; the last release replays buffered events. */
+  endEventGate() {
+    if (this.eventGate === 0) return;
+    this.eventGate -= 1;
+    if (this.eventGate === 0) this.flushGatedEvents();
+  }
+
+  /**
+   * Process currently buffered events. Called by the `started` follow-up path
+   * to settle the previous run before adopting the new one while the gate is
+   * still held; remaining events belong to the new run and replay on release.
+   */
+  flushGatedEvents() {
+    while (this.gatedEvents.length > 0) {
+      const events = this.gatedEvents;
+      this.gatedEvents = [];
+      for (const record of events) this.processEvent(record);
+    }
+  }
+
+  /**
+   * Process buffered events up to the point where the old active run settles
+   * or the new run starts (agent_start). Remaining records stay gated for the
+   * caller to release after preparing the new run.
+   */
+  flushSettlingEvents() {
+    while (this.gatedEvents.length > 0 && this.activeRun !== null) {
+      const next = this.gatedEvents[0];
+      if (next && next.type === 'agent_start') break;
+      this.gatedEvents.shift();
+      this.processEvent(next);
+      if (this.activeRun === null) break;
+    }
+  }
 
   /** Feed one Pi stdout record for this session. */
   handleEvent(record) {
+    if (this.eventGate > 0) {
+      this.gatedEvents.push(record);
+      return;
+    }
+    this.processEvent(record);
+  }
+
+  processEvent(record) {
     if (!record || typeof record !== 'object') return;
     if (this.activeRun && this.activeRun.state === 'starting') {
       this.activeRun.queue.push(record);
@@ -300,6 +458,9 @@ export class PiSession {
       case 'agent_settled':
         this.handleAgentSettled(record);
         break;
+      case 'queue_update':
+        this.handleQueueUpdate(record);
+        break;
       case 'extension_ui_request':
         this.handleExtensionUiRequest(record);
         break;
@@ -320,9 +481,9 @@ export class PiSession {
         this.logger?.warn?.('Pi extension reported an error', { event: typeof record.event === 'string' ? record.event : 'unknown' });
         break;
       default:
-        // agent_start, turn_start, turn_end, agent_end, queue_update,
-        // compaction/retry notifications and bash_execution_update need no
-        // normalized event of their own.
+        // agent_start, turn_start, turn_end, agent_end, compaction/retry
+        // notifications and bash_execution_update need no normalized event
+        // of their own.
         break;
     }
   }
@@ -355,11 +516,28 @@ export class PiSession {
         this.activeRun.userEchoSeen = true;
         return;
       }
-      // A user message not created by the host (for example an extension
-      // sending a message): add it and publish a transcript snapshot.
       const text = typeof message.content === 'string' ? message.content : Array.isArray(message.content)
         ? message.content.filter((block) => block && block.type === 'text' && typeof block.text === 'string').map((block) => block.text).join('\n')
         : '';
+      // A follow-up delivered from Pi's queue maps to the userItemId returned
+      // when the prompt was accepted; the host publishes the item only now.
+      const pending = this.takePendingFollowUpForUserMessage(text);
+      if (pending) {
+        const item = {
+          id: pending.userItemId,
+          role: 'user',
+          kind: 'message',
+          text,
+          createdAt: nowMs(),
+          status: 'complete',
+          ...(this.activeRun ? { runId: this.activeRun.runId } : {}),
+        };
+        this.addItem(item);
+        this.emitTranscriptSnapshot();
+        return;
+      }
+      // A user message not created by the host (for example an extension
+      // sending a message): add it and publish a transcript snapshot.
       if (text.length === 0) return;
       const item = {
         id: this.nextLocalItemId('u'),
@@ -873,6 +1051,7 @@ export class PiSession {
     }
     this.activeRun = null;
     this.currentAssistant = null;
+    this.clearPendingFollowUps();
     this.touch();
     try {
       this.onRunFinished();
@@ -884,9 +1063,32 @@ export class PiSession {
   /** Stop the current run (idempotent). Returns `{ stopped, runId? }`. */
   async stopRun() {
     const run = this.activeRun;
-    if (!run) return { stopped: false };
+    if (!run) {
+      const hadPending = this.hasPendingFollowUps();
+      this.clearPendingFollowUps();
+      if (hadPending && this.hasLiveChild()) {
+        try {
+          await this.child.sendCommand('clear_queue', {}, { timeoutMs: this.abortTimeoutMs });
+        } catch {
+          // Pi may already be idle; no queued inputs remain.
+        }
+      }
+      return { stopped: false };
+    }
     run.abortRequested = true;
     this.cancelPendingInteractions('cancelled', { notifyChild: this.hasLiveChild() });
+    // AgentLAN Stop discards queued follow-ups. Clear host records first so
+    // discarded messages can never be mapped later, then ask Pi to drop its
+    // own steering/follow-up queue before abort (Pi abort alone would keep
+    // those queued messages).
+    this.clearPendingFollowUps();
+    if (this.hasLiveChild()) {
+      try {
+        await this.child.sendCommand('clear_queue', {}, { timeoutMs: this.abortTimeoutMs });
+      } catch (error) {
+        this.logger?.debug?.('Pi clear_queue command failed', { code: error?.code ?? 'error' });
+      }
+    }
     if (run.state === 'starting') {
       // The prompt handler will activate and immediately settle the run.
       if (this.hasLiveChild()) {
@@ -1005,9 +1207,11 @@ export class PiSession {
     if (this.activeRun && this.activeRun.state === 'starting') {
       // The prompt handler will observe the rejected command and roll back.
       this.cancelPendingInteractions('cancelled', { notifyChild: false });
+      this.clearPendingFollowUps();
       return;
     }
     this.cancelPendingInteractions('cancelled', { notifyChild: false });
+    this.clearPendingFollowUps();
     if (this.activeRun) {
       const status = this.activeRun.abortRequested || info.expected === true ? 'stopped' : 'error';
       this.finishRun(status, { error: status === 'error' ? 'The Pi process exited unexpectedly.' : undefined });

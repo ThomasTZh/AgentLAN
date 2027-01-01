@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.AgentUpdate
@@ -9,16 +10,19 @@ import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.TurnTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Pure JVM tests for Work details grouping, statuses, settings matrix and collapse timing. */
 class WorkDetailsTest {
 
-    private fun user(id: String, turn: TurnTiming? = null) =
-        TranscriptItem(id = id, role = "user", kind = "message", text = "prompt $id", turn = turn)
-    private fun assistant(id: String, status: String = "complete") =
-        TranscriptItem(id = id, role = "assistant", kind = "message", text = "answer $id", status = status)
+    private fun user(id: String, turn: TurnTiming? = null, runId: String? = null) =
+        TranscriptItem(id = id, role = "user", kind = "message", text = "prompt $id", turn = turn, runId = runId)
+    private fun assistant(id: String, status: String = "complete", runId: String? = null) =
+        TranscriptItem(id = id, role = "assistant", kind = "message", text = "answer $id", status = status, runId = runId)
 
     private fun thinking(
         id: String,
@@ -47,10 +51,59 @@ class WorkDetailsTest {
 
     private fun notice(id: String) = TranscriptItem(id = id, role = "assistant", kind = "notice", text = "notice $id")
 
+    private fun update(id: String, runId: String? = null) = TranscriptItem(
+        id = id,
+        role = "system",
+        kind = "notice",
+        text = "Team update",
+        status = "complete",
+        runId = runId,
+        agentUpdate = AgentUpdate(
+            family = "agentTeam",
+            type = "memberMessage",
+            title = "Agent Teams message",
+            label = "reviewer",
+        ),
+    )
+
+    private fun planItem(id: String, runId: String? = null) = TranscriptItem(
+        id = id,
+        role = "assistant",
+        kind = "tool",
+        text = "plan",
+        status = "complete",
+        runId = runId,
+        tool = ToolState(
+            callId = "call_$id",
+            name = "exit_plan_mode",
+            input = buildJsonObject { put("plan", "# Ship it\n\n- step one") },
+            output = "plan",
+            status = "completed",
+        ),
+    )
+
+    private fun plan(
+        layout: WorkDetailsLayout,
+        foldedReplies: FoldedReplies = FoldedReplies.FINAL,
+        mode: WorkDetailsMode = WorkDetailsMode.DETAILED,
+        timing: CollapseTiming = CollapseTiming.ON_COMPLETION,
+        activeRun: ActiveRun? = null,
+        runOutcomes: Map<String, String> = emptyMap(),
+        expandedGroupKeys: Set<String> = emptySet(),
+    ) = WorkDetailsFold.plan(
+        layout = layout,
+        foldedReplies = foldedReplies,
+        mode = mode,
+        timing = timing,
+        activeRun = activeRun,
+        runOutcomes = runOutcomes,
+        expandedGroupKeys = expandedGroupKeys,
+    )
+
     // ---- Layout and grouping ------------------------------------------------
 
     @Test
-    fun oneGroupPerTurnAtFirstWorkItemWithAllWorkItemsInOriginalOrder() {
+    fun splitGroupsAtNonWorkItemsInChronologicalOrderWithinATurn() {
         val items = listOf(
             user("u1"),
             thinking("th1"),
@@ -65,25 +118,35 @@ class WorkDetailsTest {
             assistant("a3"),
         )
         val layout = WorkDetailsBuilder.build(items)
-        assertEquals(2, layout.groups.size)
-        val first = layout.groups[0]
-        assertEquals("th1", first.key)
-        assertEquals(listOf("th1", "t1", "t2", "th2"), first.items.map { it.id })
-        assertEquals(1, first.turnIndex)
-        val second = layout.groups[1]
-        assertEquals("th3", second.key)
-        assertEquals(listOf("th3"), second.items.map { it.id })
-        assertEquals(2, second.turnIndex)
+        assertEquals(4, layout.groups.size)
+        assertEquals("th1", layout.groups[0].key)
+        assertEquals(listOf("th1"), layout.groups[0].items.map { it.id })
+        assertEquals(1, layout.groups[0].turnIndex)
+        assertFalse(layout.groups[0].isLastGroupInTurn)
+        assertEquals("t1", layout.groups[1].key)
+        assertEquals(listOf("t1"), layout.groups[1].items.map { it.id })
+        assertFalse(layout.groups[1].isLastGroupInTurn)
+        assertEquals("t2", layout.groups[2].key)
+        assertEquals(listOf("t2", "th2"), layout.groups[2].items.map { it.id })
+        assertEquals(1, layout.groups[2].turnIndex)
+        assertTrue(layout.groups[2].isLastGroupInTurn)
+        assertEquals("th3", layout.groups[3].key)
+        assertEquals(listOf("th3"), layout.groups[3].items.map { it.id })
+        assertEquals(2, layout.groups[3].turnIndex)
+        assertTrue(layout.groups[3].isLastGroupInTurn)
         assertEquals(2, layout.currentTurnIndex)
 
-        // Top-level: u1, group(th1), a1, a2, n1, u2, group(th3), a3.
-        assertEquals(8, layout.entries.size)
+        // Top-level: u1, group(th1), a1, group(t1), a2, n1, group(t2), u2, group(th3), a3.
+        assertEquals(10, layout.entries.size)
         assertTrue(layout.entries[0] is TranscriptEntry.Item && (layout.entries[0] as TranscriptEntry.Item).item.id == "u1")
         assertTrue(layout.entries[1] is TranscriptEntry.WorkGroup && (layout.entries[1] as TranscriptEntry.WorkGroup).group.key == "th1")
-        assertEquals(listOf("a1", "a2", "n1"), layout.entries.subList(2, 5).map { (it as TranscriptEntry.Item).item.id })
-        assertTrue(layout.entries[5] is TranscriptEntry.Item && (layout.entries[5] as TranscriptEntry.Item).item.id == "u2")
-        assertTrue(layout.entries[6] is TranscriptEntry.WorkGroup && (layout.entries[6] as TranscriptEntry.WorkGroup).group.key == "th3")
-        assertTrue(layout.entries[7] is TranscriptEntry.Item && (layout.entries[7] as TranscriptEntry.Item).item.id == "a3")
+        assertEquals("a1", (layout.entries[2] as TranscriptEntry.Item).item.id)
+        assertTrue(layout.entries[3] is TranscriptEntry.WorkGroup && (layout.entries[3] as TranscriptEntry.WorkGroup).group.key == "t1")
+        assertEquals(listOf("a2", "n1"), layout.entries.subList(4, 6).map { (it as TranscriptEntry.Item).item.id })
+        assertTrue(layout.entries[6] is TranscriptEntry.WorkGroup && (layout.entries[6] as TranscriptEntry.WorkGroup).group.key == "t2")
+        assertTrue(layout.entries[7] is TranscriptEntry.Item && (layout.entries[7] as TranscriptEntry.Item).item.id == "u2")
+        assertTrue(layout.entries[8] is TranscriptEntry.WorkGroup && (layout.entries[8] as TranscriptEntry.WorkGroup).group.key == "th3")
+        assertTrue(layout.entries[9] is TranscriptEntry.Item && (layout.entries[9] as TranscriptEntry.Item).item.id == "a3")
 
         // No thinking/tool item remains a top-level entry, and assistant messages are never members.
         val topLevelIds = layout.entries.filterIsInstance<TranscriptEntry.Item>().map { it.item.id }
@@ -130,15 +193,16 @@ class WorkDetailsTest {
                 assistant("a1"),
             ),
         )
-        // Work details still contain only thinking/tool; the agent update stays
-        // a top-level item in its original relative position.
-        assertEquals(1, layout.groups.size)
-        assertEquals(listOf("th1", "t1"), layout.groups.single().items.map { it.id })
+        // Work details still contain only thinking/tool; the agent update splits
+        // the groups and stays a top-level item in its original relative position.
+        assertEquals(2, layout.groups.size)
+        assertEquals(listOf("th1"), layout.groups[0].items.map { it.id })
+        assertEquals(listOf("t1"), layout.groups[1].items.map { it.id })
         assertTrue(layout.entries[1] is TranscriptEntry.WorkGroup)
-        assertEquals(
-            listOf("update_1", "n1", "a1"),
-            layout.entries.subList(2, 5).map { (it as TranscriptEntry.Item).item.id },
-        )
+        assertEquals("update_1", (layout.entries[2] as TranscriptEntry.Item).item.id)
+        assertEquals("n1", (layout.entries[3] as TranscriptEntry.Item).item.id)
+        assertTrue(layout.entries[4] is TranscriptEntry.WorkGroup)
+        assertEquals("a1", (layout.entries[5] as TranscriptEntry.Item).item.id)
         assertTrue(
             layout.entries.filterIsInstance<TranscriptEntry.Item>()
                 .any { it.item.id == "update_1" && it.item.agentUpdate?.type == "teamCreated" },
@@ -1148,5 +1212,416 @@ class WorkDetailsTest {
         assertEquals("th1", late.groups.single().key)
         assertEquals(listOf("th1", "t1"), late.groups.single().items.map { it.id })
         assertFalse("late item must not re-expand the collapsed group", expanded(state, late, WorkDetailsMode.DETAILED, outcomes = outcomes))
+    }
+
+    // ---- v1.6.1 split grouping, exchanges, final answers and folded replies ----
+
+    @Test
+    fun userPlanNoticeAgentUpdateAndBlankAssistantSplitWorkGroups() {
+        val items = listOf(
+            user("u1"),
+            thinking("th1", runId = "r1"),
+            user("u2", runId = "r1"),
+            tool("t1", runId = "r1"),
+            planItem("plan1", runId = "r1"),
+            tool("t2", runId = "r1"),
+            notice("n1"),
+            thinking("th2", runId = "r1"),
+            update("update1", runId = "r1"),
+            TranscriptItem(
+                id = "blank",
+                role = "assistant",
+                kind = "message",
+                text = "   ",
+                status = "streaming",
+                runId = "r1",
+            ),
+            tool("t3", runId = "r1"),
+            assistant("a1", runId = "r1"),
+        )
+        val layout = WorkDetailsBuilder.build(items)
+        assertEquals(
+            listOf(
+                listOf("th1"),
+                listOf("t1"),
+                listOf("t2"),
+                listOf("th2"),
+                listOf("t3"),
+            ),
+            layout.groups.map { group -> group.items.map { it.id } },
+        )
+        // Plan row, notice, agent update and blank assistant stay top-level at
+        // their chronological positions and split the groups.
+        assertEquals(
+            listOf(
+                "u1",
+                "work:th1",
+                "u2",
+                "work:t1",
+                "plan1",
+                "work:t2",
+                "n1",
+                "work:th2",
+                "update1",
+                "blank",
+                "work:t3",
+                "a1",
+            ),
+            layout.entries.map { entry ->
+                when (entry) {
+                    is TranscriptEntry.Item -> entry.item.id
+                    is TranscriptEntry.WorkGroup -> "work:${entry.group.key}"
+                }
+            },
+        )
+        assertTrue(layout.groups.none { group -> group.items.any { it.id == "plan1" || it.id == "update1" || it.id == "blank" } })
+    }
+
+    @Test
+    fun finalAnswerIsTheLastSettledReplyWithNoWorkAfterIt() {
+        // Last reply settled and no work follows: final answer, earlier reply temporary.
+        val layout = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a1", runId = "r1"),
+                tool("t1", runId = "r1"),
+                assistant("a2", runId = "r1"),
+            ),
+        )
+        val exchange = layout.exchanges.single()
+        assertEquals("run:r1", exchange.key)
+        assertEquals("a2", exchange.finalAnswerId)
+        assertEquals(listOf("a1"), exchange.temporaryReplyIds)
+        val entries = layout.entries.filterIsInstance<TranscriptEntry.Item>()
+        val a1 = entries.single { it.item.id == "a1" }
+        val a2 = entries.single { it.item.id == "a2" }
+        assertTrue(a1.isTemporaryReply)
+        assertFalse(a2.isTemporaryReply)
+        assertEquals("th1", a1.foldOwnerGroupKey)
+        assertEquals("t1", a2.foldOwnerGroupKey)
+
+        // Trailing agent updates do not invalidate the final answer.
+        val trailingUpdate = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a1", runId = "r1"),
+                update("update1", runId = "r1"),
+            ),
+        )
+        assertEquals("a1", trailingUpdate.exchanges.single().finalAnswerId)
+        assertTrue(trailingUpdate.exchanges.single().temporaryReplyIds.isEmpty())
+
+        // A plan row after the reply is work evidence and prevents a final answer.
+        val planAfter = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a1", runId = "r1"),
+                planItem("plan1", runId = "r1"),
+            ),
+        )
+        assertNull(planAfter.exchanges.single().finalAnswerId)
+        assertEquals(listOf("a1"), planAfter.exchanges.single().temporaryReplyIds)
+        assertTrue(planAfter.exchanges.single().workAfterLastReply)
+        // The plan row itself stays a top-level entry and is never temporary.
+        val planEntry = planAfter.entries.filterIsInstance<TranscriptEntry.Item>().single { it.item.id == "plan1" }
+        assertFalse(planEntry.isTemporaryReply)
+        assertNull(planEntry.foldOwnerGroupKey)
+
+        // Work item after the last reply: no final answer; all visible replies temporary.
+        val workAfter = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a1", runId = "r1"),
+                tool("t1", runId = "r1"),
+            ),
+        )
+        assertNull(workAfter.exchanges.single().finalAnswerId)
+        assertEquals(listOf("a1"), workAfter.exchanges.single().temporaryReplyIds)
+
+        // A streaming last reply is not settled: no final answer while running.
+        val live = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a1", status = "streaming", runId = "r1"),
+            ),
+        )
+        assertNull(live.exchanges.single().finalAnswerId)
+        assertEquals(listOf("a1"), live.exchanges.single().temporaryReplyIds)
+    }
+
+    @Test
+    fun temporaryReplyOwnerIsNearestPrecedingElseFollowingGroupInTheExchange() {
+        // Reply before any group in its exchange: owner is the following group.
+        val following = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th1", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        val temp = following.entries.filterIsInstance<TranscriptEntry.Item>().single { it.item.id == "a_temp" }
+        assertEquals("th1", temp.foldOwnerGroupKey)
+        assertTrue(temp.isTemporaryReply)
+        val finished = mapOf("r1" to "finished")
+        assertEquals(
+            setOf("a_temp"),
+            plan(following, runOutcomes = finished).hiddenEntryKeys,
+        )
+        assertTrue(plan(following, runOutcomes = finished, expandedGroupKeys = setOf("th1")).hiddenEntryKeys.isEmpty())
+
+        // Reply between groups: owner is the nearest preceding group (th1), not th2.
+        val preceding = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                thinking("th1", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th2", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        val tempBetween = preceding.entries.filterIsInstance<TranscriptEntry.Item>().single { it.item.id == "a_temp" }
+        assertEquals("th1", tempBetween.foldOwnerGroupKey)
+        assertEquals(setOf("a_temp"), plan(preceding, runOutcomes = finished).hiddenEntryKeys)
+        assertEquals(setOf("a_temp"), plan(preceding, runOutcomes = finished, expandedGroupKeys = setOf("th2")).hiddenEntryKeys)
+        assertTrue(plan(preceding, runOutcomes = finished, expandedGroupKeys = setOf("th1")).hiddenEntryKeys.isEmpty())
+
+        // No group in the exchange: no owner and never hidden.
+        val noGroup = WorkDetailsBuilder.build(
+            listOf(
+                user("u1"),
+                assistant("a_temp", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        val tempNoGroup = noGroup.entries.filterIsInstance<TranscriptEntry.Item>().single { it.item.id == "a_temp" }
+        assertNull(tempNoGroup.foldOwnerGroupKey)
+        assertTrue(tempNoGroup.isTemporaryReply)
+        assertTrue(plan(noGroup, runOutcomes = finished).hiddenEntryKeys.isEmpty())
+        assertTrue(plan(noGroup, runOutcomes = finished, expandedGroupKeys = emptySet()).eligibleExchangeKeys.isEmpty())
+    }
+
+    @Test
+    fun repliesAfterCollapseSettingsControlTemporaryReplyHiding() {
+        val items = listOf(
+            user("u1"),
+            thinking("th1", runId = "r1"),
+            assistant("a_temp", runId = "r1"),
+            thinking("th2", runId = "r1"),
+            assistant("a_final", runId = "r1"),
+        )
+        val layout = WorkDetailsBuilder.build(items)
+        val finished = mapOf("r1" to "finished")
+
+        val finalOnly = plan(layout, foldedReplies = FoldedReplies.FINAL, runOutcomes = finished)
+        assertEquals(setOf("a_final"), finalOnly.finalAnswerIds)
+        assertEquals(setOf("a_temp"), finalOnly.temporaryReplyIds)
+        assertEquals(setOf("run:r1"), finalOnly.eligibleExchangeKeys)
+        assertEquals(setOf("a_temp"), finalOnly.hiddenEntryKeys)
+
+        val allReplies = plan(layout, foldedReplies = FoldedReplies.ALL, runOutcomes = finished)
+        assertEquals(setOf("a_final"), allReplies.finalAnswerIds)
+        assertEquals(setOf("a_temp"), allReplies.temporaryReplyIds)
+        assertTrue(allReplies.eligibleExchangeKeys.isEmpty())
+        assertTrue(allReplies.hiddenEntryKeys.isEmpty())
+
+        val verbose = plan(layout, mode = WorkDetailsMode.VERBOSE, runOutcomes = finished)
+        assertTrue(verbose.eligibleExchangeKeys.isEmpty())
+        assertTrue(verbose.hiddenEntryKeys.isEmpty())
+
+        // Expanding the owning group reveals the reply at its chronological position.
+        val expanded = plan(layout, runOutcomes = finished, expandedGroupKeys = setOf("th1"))
+        assertTrue(expanded.hiddenEntryKeys.isEmpty())
+        assertEquals(
+            listOf("u1", "work:th1", "a_temp", "work:th2", "a_final"),
+            layout.entries.map { entry ->
+                when (entry) {
+                    is TranscriptEntry.Item -> entry.item.id
+                    is TranscriptEntry.WorkGroup -> "work:${entry.group.key}"
+                }
+            },
+        )
+    }
+
+    @Test
+    fun runningStoppedFailedSteeredAndHistoryExchangesDoNotHideReplies() {
+        val finishedItems = listOf(
+            user("u1", runId = "r1"),
+            thinking("th1", runId = "r1"),
+            assistant("a_temp", runId = "r1"),
+            thinking("th2", runId = "r1"),
+            assistant("a_final", runId = "r1"),
+        )
+        val layout = WorkDetailsBuilder.build(finishedItems)
+
+        // Live run active even though items look settled.
+        val running = plan(layout, activeRun = ActiveRun("r1", 1))
+        assertTrue(running.finalAnswerIds.isEmpty())
+        assertEquals(setOf("a_temp", "a_final"), running.temporaryReplyIds)
+        assertTrue(running.eligibleExchangeKeys.isEmpty())
+        assertTrue(running.hiddenEntryKeys.isEmpty())
+
+        // Streaming marker without an active run is still running.
+        val streaming = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", runId = "r1"),
+                thinking("th1", status = "streaming", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                assistant("a_final", status = "streaming", runId = "r1"),
+            ),
+        )
+        val live = plan(streaming)
+        assertTrue(live.finalAnswerIds.isEmpty())
+        assertTrue(live.hiddenEntryKeys.isEmpty())
+
+        // Terminal stopped/error outcomes keep temporary replies visible.
+        for (outcome in listOf("stopped", "error")) {
+            val failed = plan(layout, runOutcomes = mapOf("r1" to outcome))
+            assertEquals(setOf("a_final"), failed.finalAnswerIds)
+            assertEquals(setOf("a_temp"), failed.temporaryReplyIds)
+            assertTrue(failed.eligibleExchangeKeys.isEmpty())
+            assertTrue(failed.hiddenEntryKeys.isEmpty())
+        }
+
+        // Interleaved steering user input inside the same runId exchange.
+        val steered = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", runId = "r1"),
+                thinking("th1", runId = "r1"),
+                user("u_steer", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th2", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        val steeredExchange = steered.exchanges.single()
+        assertTrue(steeredExchange.interleavedInput)
+        assertEquals("a_final", steeredExchange.finalAnswerId)
+        val steeredPlan = plan(steered, runOutcomes = mapOf("r1" to "finished"))
+        assertTrue(steeredPlan.hiddenEntryKeys.isEmpty())
+        // The steering user message starts a new assistant turn but shares the
+        // exchange; its work group still splits at the user message.
+        assertEquals(2, steered.groups.size)
+
+        // Opening consecutive user messages before process evidence are not interleaved.
+        val opening = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", runId = "r1"),
+                user("u2", runId = "r1"),
+                thinking("th1", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th2", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        assertFalse(opening.exchanges.single().interleavedInput)
+
+        // History without run ids: closed finished turn hides; stopped/running turn does not.
+        fun historyPlan(turnStatus: String): WorkDetailsFold.Plan {
+            val items = listOf(
+                user("u1", TurnTiming(1_000, 2_000, turnStatus)),
+                thinking("th1"),
+                assistant("a_temp"),
+                thinking("th2"),
+                assistant("a_final"),
+            )
+            return plan(WorkDetailsBuilder.build(items))
+        }
+        assertEquals(setOf("a_temp"), historyPlan("finished").hiddenEntryKeys)
+        assertEquals(setOf("a_final"), historyPlan("finished").finalAnswerIds)
+        assertTrue(historyPlan("stopped").hiddenEntryKeys.isEmpty())
+        assertTrue(historyPlan("error").hiddenEntryKeys.isEmpty())
+        assertTrue(historyPlan("running").hiddenEntryKeys.isEmpty())
+        assertTrue(historyPlan("running").finalAnswerIds.isEmpty())
+    }
+
+    @Test
+    fun onNextMessageKeepsTheLatestExchangeVisibleUntilALaterExchangeExists() {
+        val first = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", runId = "r1"),
+                thinking("th1", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th2", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+            ),
+        )
+        val finished = mapOf("r1" to "finished")
+        // Latest exchange: exempt under On next message, so nothing hides after completion.
+        val latestPlan = plan(first, timing = CollapseTiming.ON_NEXT_MESSAGE, runOutcomes = finished)
+        assertTrue(latestPlan.eligibleExchangeKeys.isEmpty())
+        assertTrue(latestPlan.hiddenEntryKeys.isEmpty())
+        // On completion the same exchange is eligible immediately.
+        assertEquals(
+            setOf("a_temp"),
+            plan(first, timing = CollapseTiming.ON_COMPLETION, runOutcomes = finished).hiddenEntryKeys,
+        )
+
+        // A later user message/exchange ends the latest-exchange exemption.
+        val withLater = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", runId = "r1"),
+                thinking("th1", runId = "r1"),
+                assistant("a_temp", runId = "r1"),
+                thinking("th2", runId = "r1"),
+                assistant("a_final", runId = "r1"),
+                user("u2", runId = "r2"),
+                assistant("a_next", runId = "r2"),
+            ),
+        )
+        val nextPlan = plan(withLater, timing = CollapseTiming.ON_NEXT_MESSAGE, runOutcomes = finished)
+        assertEquals(setOf("run:r1"), nextPlan.eligibleExchangeKeys)
+        assertEquals(setOf("a_temp"), nextPlan.hiddenEntryKeys)
+        // History/reopened chat: latest exchange exempt, older exchanges fold.
+        val history = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(1_000, 2_000, "finished")),
+                thinking("th1"),
+                assistant("a_temp"),
+                thinking("th2"),
+                assistant("a_final"),
+                user("u2", TurnTiming(3_000, 4_000, "finished")),
+                assistant("a_next"),
+            ),
+        )
+        val historyPlan = plan(history, timing = CollapseTiming.ON_NEXT_MESSAGE)
+        assertEquals(setOf("a_temp"), historyPlan.hiddenEntryKeys)
+    }
+
+    @Test
+    fun onlyTheFinalSplitGroupOfATurnShowsTheTurnDuration() {
+        val layout = WorkDetailsBuilder.build(
+            listOf(
+                user("u1", TurnTiming(1_000, 6_000, "finished")),
+                thinking("th1", runId = "r1"),
+                tool("t1", runId = "r1"),
+                assistant("a1", runId = "r1"),
+                tool("t2", runId = "r1"),
+            ),
+        )
+        val outcomes = mapOf("r1" to "finished")
+        val timings = mapOf("r1" to RunTiming(startedAt = 1_000, endedAt = 6_000))
+        assertEquals(2, layout.groups.size)
+        assertFalse(layout.groups[0].isLastGroupInTurn)
+        assertTrue(layout.groups[1].isLastGroupInTurn)
+        assertEquals(
+            "Completed",
+            WorkDetailsHeader.headerText(layout.groups[0], WorkDetailsGroupStatus.COMPLETED, outcomes, timings),
+        )
+        assertEquals(
+            "Completed in 5 seconds",
+            WorkDetailsHeader.headerText(layout.groups[1], WorkDetailsGroupStatus.COMPLETED, outcomes, timings),
+        )
+        // Both split groups still share the run's terminal status.
+        assertTrue(
+            layout.groups.all {
+                WorkDetailsBuilder.groupStatus(it, null, outcomes, isCurrentTurn = true) == WorkDetailsGroupStatus.COMPLETED
+            },
+        )
     }
 }

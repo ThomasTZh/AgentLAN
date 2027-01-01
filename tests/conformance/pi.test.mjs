@@ -92,6 +92,8 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal(info.body.capabilities.hostCommands, true);
   assert.equal(info.body.capabilities.agentTeams, false);
+  assert.equal(info.body.capabilities.queue, true);
+  assert.equal(info.body.capabilities.steer, true);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
   assert.equal(info.body.endpoints.download, '/agentlan/v1/download');
@@ -1061,4 +1063,102 @@ test('Pi: autocomplete include offers compact first and session.command runs /co
     matched: true,
     command: { name: 'compact', kind: 'error', text: 'Nothing to compact (session too small)' },
   });
+});
+
+test('Pi: queued and steered follow-ups keep the active run and publish user items with returned ids', async (t) => {
+  const env = await startPi({ options: { piEnv: { STUB_PI_STEP_MS: '25' } } });
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.queue, true);
+  assert.equal(client.hello.capabilities.steer, true);
+  const session = await createSession(client, env.alpha);
+  await client.request('sessions.open', { sessionId: session.id });
+
+  const first = await client.request('session.prompt', { sessionId: session.id, text: 'First run' });
+  await waitForEvent(client, (message) => message.type === 'run' && message.status === 'started' && message.runId === first.runId);
+
+  const queued = await client.request('session.prompt', {
+    sessionId: session.id,
+    text: 'queued follow-up',
+    delivery: 'queue',
+  });
+  assert.equal(queued.sessionId, session.id);
+  assert.equal(queued.runId, first.runId);
+  assert.equal(queued.queued, true);
+  assert.equal(queued.delivery, 'queue');
+  assert.match(queued.userItemId, /^u_/);
+  const steered = await client.request('session.prompt', {
+    sessionId: session.id,
+    text: 'steer follow-up',
+    delivery: 'steer',
+  });
+  assert.equal(steered.runId, first.runId);
+  assert.equal(steered.queued, true);
+  assert.equal(steered.delivery, 'steer');
+  assert.match(steered.userItemId, /^u_/);
+  assert.notEqual(steered.userItemId, queued.userItemId);
+
+  await waitForEvent(
+    client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === queued.userItemId),
+  );
+  await waitForEvent(
+    client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === steered.userItemId),
+  );
+  await waitForEvent(client, (message) => message.type === 'run' && message.runId === first.runId && message.status === 'finished');
+  assert.deepEqual(
+    client.allMessages().filter((message) => message.type === 'run' && message.status === 'started').map((message) => message.runId),
+    [first.runId],
+    'queued/steered follow-ups start no new AgentLAN run',
+  );
+  const opened = await client.request('sessions.open', { sessionId: session.id });
+  assert.equal(opened.activeRun, null);
+  const queuedItem = opened.transcript.items.find((item) => item.id === queued.userItemId);
+  const steeredItem = opened.transcript.items.find((item) => item.id === steered.userItemId);
+  assert.equal(queuedItem.text, 'queued follow-up');
+  assert.equal(queuedItem.status, 'complete');
+  assert.equal(queuedItem.runId, first.runId);
+  assert.equal(steeredItem.text, 'steer follow-up');
+  assert.equal(steeredItem.status, 'complete');
+  assert.equal(steeredItem.runId, first.runId);
+});
+
+test('Pi: stop discards pending follow-ups and leaves the chat idle', async (t) => {
+  const env = await startPi();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  const session = await createSession(client, env.alpha);
+  await client.request('sessions.open', { sessionId: session.id });
+
+  const held = await client.request('session.prompt', { sessionId: session.id, text: 'HOLD stop target' });
+  await waitForEvent(client, (message) => message.type === 'run' && message.status === 'started' && message.runId === held.runId);
+  const queued = await client.request('session.prompt', {
+    sessionId: session.id,
+    text: 'discard queued',
+    delivery: 'queue',
+  });
+  const steered = await client.request('session.prompt', {
+    sessionId: session.id,
+    text: 'discard steer',
+    delivery: 'steer',
+  });
+  assert.equal(queued.queued, true);
+  assert.equal(steered.queued, true);
+
+  const stopped = await client.request('session.stop', { sessionId: session.id });
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.runId, held.runId);
+  await waitForEvent(client, (message) => message.type === 'run' && message.runId === held.runId && message.status === 'stopped');
+  const opened = await client.request('sessions.open', { sessionId: session.id });
+  assert.equal(opened.activeRun, null);
+  assert.equal(
+    opened.transcript.items.some((item) => item.id === queued.userItemId || item.id === steered.userItemId),
+    false,
+    'discarded follow-ups never appear later',
+  );
+  const again = await client.request('session.stop', { sessionId: session.id });
+  assert.deepEqual(again, { sessionId: session.id, stopped: false });
 });

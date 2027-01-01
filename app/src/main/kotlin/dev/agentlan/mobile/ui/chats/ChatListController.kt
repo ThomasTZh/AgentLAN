@@ -125,6 +125,10 @@ class ChatListController(
     /** Fresh session list from the host; only valid while online. */
     suspend fun refresh() {
         if (!_state.value.online) return
+        // Single-flight: a refresh already in progress absorbs concurrent
+        // triggers (arrow, pull, focus/lifecycle, reconnect) without another
+        // network request.
+        if (_state.value.refreshing) return
         _state.update {
             it.copy(
                 refreshing = true,

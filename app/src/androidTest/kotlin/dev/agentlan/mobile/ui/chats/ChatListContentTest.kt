@@ -1,19 +1,27 @@
 package dev.agentlan.mobile.ui.chats
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.proto.SearchResultItem
 import dev.agentlan.mobile.ui.UiFixtures
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +53,8 @@ class ChatListContentTest {
         notice: String? = null,
         query: String = "",
         search: SearchState = SearchState(),
+        loading: Boolean = false,
+        refreshing: Boolean = false,
     ) = ChatListState(
         sessions = sessions,
         sections = groupSessions(sessions, caps),
@@ -55,6 +65,8 @@ class ChatListContentTest {
         notice = notice,
         query = query,
         search = search,
+        loading = loading,
+        refreshing = refreshing,
     )
 
     private fun scrollToTag(tag: String) {
@@ -171,6 +183,153 @@ class ChatListContentTest {
         assertEquals(1, connections)
         rule.onNodeWithContentDescription("Refresh chats").performClick()
         assertEquals(1, refreshed)
+    }
+
+    @Test
+    fun pullGestureInvokesTheSameRefreshCallbackOnceAndArrowDoesToo() {
+        var refreshes = 0
+        var clock = 1_000L
+        rule.setContent {
+            ChatListContent(
+                state = state(),
+                connectionName = "Desk Host",
+                connectionSummary = "dsh · 192.168.1.20:3083",
+                actions = ChatListActions(onRefresh = { refreshes += 1 }),
+                now = { clock },
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals("a pull past the threshold triggers one refresh", 1, refreshes)
+
+        // The arrow is the same refresh path, not throttled by the pull gate.
+        clock = 1_100L
+        rule.onNodeWithContentDescription("Refresh chats").performClick()
+        rule.waitForIdle()
+        assertEquals(2, refreshes)
+    }
+
+    @Test
+    fun pullBelowThresholdAndCooldownDoNotRefresh() {
+        var refreshes = 0
+        var clock = 1_000L
+        val holder = mutableStateOf(state())
+        rule.setContent {
+            ChatListContent(
+                state = holder.value,
+                connectionName = "Desk Host",
+                connectionSummary = "dsh · 192.168.1.20:3083",
+                actions = ChatListActions(onRefresh = { refreshes += 1 }),
+                now = { clock },
+            )
+        }
+        rule.waitForIdle()
+        // A tiny drag before the 80dp threshold cancels with no refresh.
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 4f, endY = top + 20f, durationMillis = 200)
+        }
+        rule.waitForIdle()
+        assertEquals(0, refreshes)
+
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals(1, refreshes)
+        // Within 500ms the pull gate rejects a second pull.
+        clock = 1_300L
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals(1, refreshes)
+        // After the 500ms cooldown a new pull is accepted.
+        clock = 1_500L
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals(2, refreshes)
+    }
+
+    @Test
+    fun offlineAndSearchStatesDoNotRefreshOnAPullGesture() {
+        var refreshes = 0
+        val holder = mutableStateOf(state(connection = ChatConnectionUi.Offline("No route")))
+        rule.setContent {
+            ChatListContent(
+                state = holder.value,
+                connectionName = "Desk Host",
+                connectionSummary = "dsh · 192.168.1.20:3083",
+                actions = ChatListActions(onRefresh = { refreshes += 1 }),
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals(0, refreshes)
+
+        holder.value = state(query = "Regular", search = SearchState(performed = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("search-field").assertExists()
+        rule.onNodeWithTag("chat-list").assertDoesNotExist()
+        rule.onRoot().performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 500)
+        }
+        rule.waitForIdle()
+        assertEquals(0, refreshes)
+    }
+
+    @Test
+    fun refreshArrowAnnouncesSyncingIsDisabledAndShowsThePullIndicatorWhileRefreshing() {
+        val holder = mutableStateOf(state(refreshing = true))
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChatListContent(
+                state = holder.value,
+                connectionName = "Desk Host",
+                connectionSummary = "dsh · 192.168.1.20:3083",
+                actions = ChatListActions(),
+            )
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.onNodeWithTag("refresh-button").assertIsNotEnabled()
+        rule.onNodeWithTag("refresh-icon", useUnmergedTree = true).assertExists()
+        rule.onNodeWithContentDescription("Refreshing chats").assertExists()
+        assertEquals(
+            "Syncing",
+            rule.onNodeWithTag("refresh-button").fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.StateDescription),
+        )
+        rule.onNodeWithTag("pull-refresh-indicator").assertExists()
+
+        // Loading uses the same syncing arrow; idle returns to the static Refresh label.
+        holder.value = state(loading = true, refreshing = false, sessions = emptyList())
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.onNodeWithTag("refresh-button").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Refreshing chats").assertExists()
+        assertEquals(
+            "Syncing",
+            rule.onNodeWithTag("refresh-button").fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.StateDescription),
+        )
+
+        holder.value = state()
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.onNodeWithTag("refresh-button").assertIsEnabled()
+        rule.onNodeWithContentDescription("Refresh chats").assertExists()
+        assertFalse(
+            rule.onNodeWithTag("refresh-button").fetchSemanticsNode().config
+                .contains(SemanticsProperties.StateDescription),
+        )
     }
 
     @Test

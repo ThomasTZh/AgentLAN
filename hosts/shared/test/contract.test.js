@@ -184,8 +184,6 @@ test('product brief records every settled v1 product decision', async () => {
     'browse computer folders',
     'compact model and thinking picker',
     'gallery or camera',
-    'stop before send',
-    'no message queue',
     'steer',
     'no voice',
     'action row sits under each message',
@@ -252,7 +250,7 @@ test('protocol document and shared schema cover the additive read-only sandbox p
   }
   assert.ok(protocolDoc.includes('### 8.8 SandboxPolicy'), 'protocol doc has the SandboxPolicy section');
   assert.ok(protocolDoc.includes('Always `false` in v1.3'), 'protocol doc states the policy is read-only');
-  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the additive capability count');
+  assert.ok(protocolDoc.includes('twenty-seven capability keys'), 'protocol doc records the additive capability count');
   assert.ok(/never in `\/info`|Never in `\/info`/.test(protocolDoc), 'protocol doc keeps sandbox paths out of /info');
 });
 
@@ -373,7 +371,7 @@ test('protocol document and shared schema cover host commands and plan markdown 
   assert.ok(protocolDoc.includes('`Goal`'), 'protocol doc records DSH host command labels');
   assert.ok(protocolDoc.includes('`compact`'), 'protocol doc records the Pi compact built-in');
   assert.ok(protocolDoc.includes('v1.5.2'), 'protocol doc marks the additive v1.5.2 fields');
-  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the capability count');
+  assert.ok(protocolDoc.includes('twenty-seven capability keys'), 'protocol doc records the capability count');
   assert.ok(protocolDoc.includes('eighteen commands'), 'protocol doc records the command count');
 });
 
@@ -389,16 +387,42 @@ test('protocol document and shared schema cover Agent Teams and tool result enri
   assert.ok(protocolDoc.includes('non-alert'), 'protocol doc records team events are non-alert');
   assert.ok(protocolDoc.includes('262144'), 'protocol doc records the tool output cap');
   assert.ok(protocolDoc.includes('error.reason'), 'protocol doc records the failed-tool reason fallback');
-  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the v1.6 capability count');
+  assert.ok(protocolDoc.includes('twenty-seven capability keys'), 'protocol doc records the capability count');
   assert.ok(protocolDoc.includes('ten event types'), 'protocol doc records the event type count with team');
   assert.ok(protocolDoc.includes('v1.6'), 'protocol doc marks v1.6 additions');
-  assert.equal(CAPABILITY_KEYS.length, 25);
-  assert.equal(CAPABILITY_KEYS.at(-1), 'agentTeams');
+  assert.equal(CAPABILITY_KEYS.length, 27);
+  assert.deepEqual(CAPABILITY_KEYS.slice(-3), ['agentTeams', 'queue', 'steer']);
+  assert.equal(CAPABILITY_KEYS.at(-1), 'steer');
   assert.ok(EVENT_TYPES.includes('team'));
   assert.ok(PUBLISHABLE_EVENT_TYPES.includes('team'));
   for (const token of ['normalizeTeamState', 'agentTeams', 'outputTruncated', 'outputSize']) {
     assert.ok(readme.includes(token), `shared README must document ${token}`);
   }
+});
+
+test('protocol document and shared schema cover v1.6.1 queue/steer follow-ups', async () => {
+  const { protocolDoc, readme } = await loadDocs();
+  for (const token of ['queue', 'steer', 'delivery', 'queued', 'session.prompt', 'session.stop']) {
+    includesToken(protocolDoc, token);
+  }
+  for (const token of ['queue', 'steer', 'delivery', 'queued', 'validateSessionPromptParams', 'CAPABILITY_LABELS']) {
+    assert.ok(readme.includes(token), `shared README must document ${token}`);
+  }
+  assert.ok(protocolDoc.includes('### 9.9 `session.prompt`'), 'protocol doc has the prompt section');
+  assert.ok(protocolDoc.includes('### 9.10 `session.stop`'), 'protocol doc has the stop section');
+  assert.ok(protocolDoc.includes('Not supported yet: queueing messages.'), 'protocol doc records the queue gate message');
+  assert.ok(protocolDoc.includes('Not supported yet: steering the running reply.'), 'protocol doc records the steer gate message');
+  assert.ok(
+    protocolDoc.includes('params.delivery is not allowed together with'),
+    'protocol doc records delivery/edit/retry mutual exclusion',
+  );
+  assert.ok(protocolDoc.includes('queued: true'), 'protocol doc shows the queued result field');
+  assert.ok(protocolDoc.includes('discard pending follow-up inputs'), 'protocol doc says stop discards pending follow-ups');
+  assert.ok(protocolDoc.includes('Follow-up items (v1.6.1)'), 'protocol doc records follow-up delivery tick rules');
+  assert.ok(protocolDoc.includes('v1.6.1 adds the additive `queue` and `steer` capability keys'), 'protocol doc records v1.6.1 versioning');
+  assert.equal(CAPABILITY_KEYS.length, 27);
+  assert.equal(CAPABILITY_KEYS.at(-2), 'queue');
+  assert.equal(CAPABILITY_KEYS.at(-1), 'steer');
 });
 
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {

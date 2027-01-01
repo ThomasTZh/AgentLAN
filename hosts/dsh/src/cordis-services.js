@@ -1159,9 +1159,9 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     }
   }
 
-  async function prompt(sessionId, { requestId, content }) {
+  async function prompt(sessionId, { requestId, content, mode = 'queue' }) {
     try {
-      await controller().prompt({ requestId, sessionId, mode: 'queue', content }, new AbortController().signal);
+      await controller().prompt({ requestId, sessionId, mode, content }, new AbortController().signal);
     } catch (error) {
       throw mapDshError(error);
     }
@@ -1172,11 +1172,30 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     const agents = readService(ctx, 'agents');
     const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
     if (!agent) return { stopped: false };
-    if (agent.status !== 'running') return { stopped: false };
+    // AgentLAN Stop is a clean stop: DSH's controller.cancel keeps the queue
+    // (keepInbox: true) for DSH Web's resume UI, so clear the pending inbox
+    // here as well. An idle agent with pending input is cleared and reports
+    // stopped: false.
+    const clearPendingInbox = () => {
+      try {
+        if (agent.inbox && typeof agent.inbox.clear === 'function') agent.inbox.clear();
+      } catch (error) {
+        logger?.warn?.('agentlan: DSH pending inbox clear failed', {
+          sessionId,
+          message: error?.message ?? String(error),
+        });
+      }
+    };
+    if (agent.status !== 'running') {
+      clearPendingInbox();
+      return { stopped: false };
+    }
     try {
       controller().cancel({ sessionId });
     } catch (error) {
       throw mapDshError(error);
+    } finally {
+      clearPendingInbox();
     }
     return { stopped: true };
   }

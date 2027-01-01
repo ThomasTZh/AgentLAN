@@ -102,6 +102,7 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
         attachments: List<String> = emptyList(),
         editOf: String? = null,
         retryOf: String? = null,
+        delivery: String? = null,
     ): HostResult<PromptResult> = decode("session.prompt", buildJsonObject {
         put("sessionId", sessionId)
         if (text != null) put("text", text)
@@ -113,6 +114,9 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
         }
         if (editOf != null) put("editOf", editOf)
         if (retryOf != null) put("retryOf", retryOf)
+        // Additive v1.6.1: omitted for idle prompts, edits and retries so old
+        // hosts and requests keep their exact v1 shape.
+        if (delivery != null) put("delivery", delivery)
     }) { data ->
         ProtocolJson.decodeFromJsonElement(PromptResult.serializer(), data)
     }

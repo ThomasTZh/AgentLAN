@@ -33,6 +33,8 @@ object UiFixtures {
         autocomplete = true,
         hostCommands = true,
         agentTeams = true,
+        queue = true,
+        steer = true,
     )
 
     /** Pi-like host: no pin/archive, delivery ticks on. */

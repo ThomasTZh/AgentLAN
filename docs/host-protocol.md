@@ -221,7 +221,7 @@ specific endpoint says otherwise.
 | `unauthorized` | Missing/invalid session, wrong PIN, rate limited, or non-LAN peer | 401 (403 for peer guard and disabled capability, 429 for rate limits) |
 | `not-supported` | The harness does not support this feature yet | 403 |
 | `not-found` | Unknown session, interaction, folder or endpoint | 404 |
-| `busy` | The session is already running; prompt/queue/steer is not allowed | 409 |
+| `busy` | The session is already working; a prompt without `delivery` (or another busy-gated operation) is not allowed | 409 |
 | `bad-request` | Malformed JSON/multipart, invalid parameters, unknown command, or an unexpected host failure (`Internal host error.`) | 400 |
 | `interaction-closed` | The interaction was already answered, expired or cancelled | 409 |
 | `workspace-invalid` | Workspace/folder is outside allowed roots or is not a directory | 400 |
@@ -660,6 +660,19 @@ The first message on every WebSocket connection:
   and fields when they do not know them; a client that advertises support for
   v1.6 clears any cached Team state when a `sessions.open` result omits `team`
   or a `catalog` event turns `agentTeams` false.
+- `queue` (optional, additive within protocol 1, v1.6.1): when true the host
+  accepts `session.prompt` with `delivery: "queue"` while a run is active and
+  runs that message after the current reply/turn (section 9.9). DSH 0.4 and
+  Pi advertise `true`; old hosts omit the key or advertise `false` and keep
+  rejecting a running prompt with `busy`. Clients MUST NOT send
+  `delivery: "queue"` unless the connection advertises `queue: true`.
+- `steer` (optional, additive within protocol 1, v1.6.1): when true the host
+  accepts `session.prompt` with `delivery: "steer"` while a run is active and
+  delivers that message into the running turn before the next model call
+  (section 9.9). DSH 0.4 and Pi advertise `true`; old hosts omit the key or
+  advertise `false` and keep rejecting a running prompt with `busy`. Clients
+  MUST NOT send `delivery: "steer"` unless the connection advertises
+  `steer: true`.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
@@ -688,6 +701,8 @@ The first message on every WebSocket connection:
 | `autocomplete` | `session.autocomplete` lists `/` skill/command candidates for the message composer | DSH `true` when the session skill catalog is mounted (user-invocable skills only, plus host commands with `include: ["commands"]`); Pi `true` (prompt templates, extension commands, skills; plus the `compact` built-in with `include: ["commands"]`); v1.5.1 additive; see sections 8.10 and 9.13 |
 | `hostCommands` | Host serves non-skill composer commands: `session.autocomplete` with `include: ["commands"]` and `session.command` | DSH `true` when its `commands` service and an agent-resolution path are mounted; Pi `true` (`/compact` only); v1.5.2 additive; see sections 8.10, 9.13 and 9.18 |
 | `agentTeams` | Host serves built-in Agent Teams state through `sessions.open.team` and the non-alert `team` event | DSH `true` when its built-in `agentTeams` service and Session query are mounted (root Sessions only; DSH 0.4 `agentTeam`/`subagentCatalog` projections); Pi `false`; v1.6 additive; see sections 8.11, 9.4 and 10.10 |
+| `queue` | `session.prompt` with `delivery: "queue"` is accepted while a run is active; the message runs after the current reply/turn | DSH 0.4 and Pi `true` (DSH `mode: "queue"`; Pi `streamingBehavior: "followUp"`); old hosts omit/false; v1.6.1 additive; see section 9.9 |
+| `steer` | `session.prompt` with `delivery: "steer"` is accepted while a run is active; the message is delivered into the running turn before the next model call | DSH 0.4 and Pi `true` (DSH `mode: "steer"`; Pi `streamingBehavior: "steer"`); old hosts omit/false; v1.6.1 additive; see section 9.9 |
 
 Each connection offers only the actions its host advertises through
 capabilities: clients MUST hide an action whose capability is `false` and MUST
@@ -982,10 +997,14 @@ or `null`. Run lifecycle details are delivered with `run` events (section 10).
 
 ### 8.7 Turn timing and Work details headers (v1.2, additive)
 
-AgentLAN renders thinking/tool items as one collapsible **Work details** group
-per assistant turn. A DSH-style header shows a live activity title while the
-turn is running and `Completed in <duration>` when it finishes. The required
-data is additive and uses existing timestamps plus the optional `turn` block.
+AgentLAN renders thinking/tool items in collapsible **Work details** groups; in
+v1.1 one turn had one group, and from v1.6.1 the app splits them into
+chronological maximal groups at non-work items and turn/run boundaries (an
+app-side presentation rule with no wire additions). A DSH-style header shows a
+live activity title while the turn is running and `Completed in <duration>` when
+it finishes; from v1.6.1 only the final split group of a turn shows that
+duration. The required data is additive and uses existing timestamps plus the
+optional `turn` block.
 
 - **Host timing data.** The user message item that starts a turn carries
   `turn: { "startedAt", "endedAt"?, "status" }` (section 8.4). Both timestamps
@@ -1582,8 +1601,20 @@ not exist. Unknown extra params are ignored.
 - Params: `sessionId` (required), `text` (string, at most 200000 characters,
   optional when `attachments` is non-empty), `attachments` (array of up to 8
   `{ "uploadId": "..." }` from `/upload`), `editOf` (id of a user message to
-  replace), `retryOf` (id of an assistant message to regenerate).
+  replace), `retryOf` (id of an assistant message to regenerate), and
+  `delivery` (optional, additive v1.6.1: `"queue"` or `"steer"`).
 - Rules:
+  - `delivery`, when present, MUST be the string `"queue"` or `"steer"`; any
+    other value (including `null`) returns `bad-request`.
+  - `delivery` is not allowed together with `editOf` or `retryOf`
+    (`bad-request`; message
+    `params.delivery is not allowed together with params.editOf or params.retryOf`).
+    Edits and retries are never queued or steered. New clients MUST omit
+    `delivery` when idle and when editing or retrying.
+  - `delivery: "queue"` requires `capabilities.queue`; `delivery: "steer"`
+    requires `capabilities.steer`. When disabled the host returns
+    `not-supported` with `Not supported yet: queueing messages.` or
+    `Not supported yet: steering the running reply.` respectively.
   - Without `retryOf`, at least one of non-empty `text` (after trim) or
     `attachments` is required.
   - `editOf` and `retryOf` are mutually exclusive. `editOf` requires
@@ -1592,18 +1623,53 @@ not exist. Unknown extra params are ignored.
     `Not supported yet: editing messages.`).
   - `retryOf` accepts no text and no attachments; the host regenerates the
     response for that message.
-  - If a run is already active for the session the host MUST reject the
-    prompt with `busy` (`The chat is already working.`). There is no queue and
-    no steer in v1: the user stops the run before sending again.
+  - Without `delivery`, a prompt while a run is already active for the session
+    MUST still be rejected with `busy` (`The chat is already working.`),
+    preserving v1 behavior exactly. The user stops the run before sending
+    again.
+  - With `delivery: "queue"` while a run is active, the host accepts the
+    prompt into pending input that runs after the current reply/turn. With
+    `delivery: "steer"` the host accepts it into the running turn, which
+    delivers it before the next model call. Neither mode starts a new run at
+    acceptance, and neither publishes a user transcript item optimistically.
+    A `delivery` prompt sent while idle is treated as a normal prompt that
+    starts a run; new clients never send that case.
   - Unknown, foreign or expired attachment ids return `bad-request`.
-- Result: `{ "sessionId": "s1", "runId": "r1", "userItemId": "u1" }`. The host
-  creates the user item (with attachments/delivery state as applicable) and
-  publishes run, item and delivery events. `runId` identifies the new run;
-  `userItemId` identifies the user message item that delivery ticks target
-  (`{ type: "delivery", itemId: userItemId, runId, ... }`, section 10.5). Ticks
-  are not emitted at prompt acceptance: local hosts emit `sent` after any
-  prefill preparation when prefill begins, and cloud hosts emit `sent` when the
-  engine request is sent.
+- Result: `{ "sessionId": "s1", "runId": "r1", "userItemId": "u1" }`, with
+  optional additive v1.6.1 fields:
+  `{ "sessionId": "s1", "runId": "r1", "userItemId": "u2", "queued": true,
+  "delivery": "queue" }`. The existing `sessionId`, `runId` and `userItemId`
+  string fields remain required and old clients ignore the additive fields.
+  - For a normal accepted prompt the host creates the user item (with
+    attachments/delivery state as applicable) and publishes run, item and
+    delivery events. `runId` identifies the new run; `userItemId` identifies
+    the user message item that delivery ticks target
+    (`{ type: "delivery", itemId: userItemId, runId, ... }`, section 10.5).
+    Ticks are not emitted at prompt acceptance: local hosts emit `sent` after
+    any prefill preparation when prefill begins, and cloud hosts emit `sent`
+    when the engine request is sent.
+  - `queued` (optional boolean, default `false`): true only when the prompt
+    was accepted into the active run's pending input rather than starting a
+    run now. No new run starts at acceptance; the host MUST NOT publish
+    `run started` for it and MUST NOT stop the active run. `runId` is the
+    currently active run id (hosts may return `""` when the active run has no
+    tracked AgentLAN id); clients MUST ignore `runId` for a queued result.
+    `userItemId` is the id of the user transcript item the host will publish
+    when the harness admits the message; it MUST match that item's `id` when
+    it appears.
+  - `delivery` (optional string): echoes the accepted delivery mode, `"queue"`
+    or `"steer"`, when one was supplied.
+  - If `queued` is false while a run was active, the host handled the prompt
+    immediately (for example a Pi extension command returning `handled`) or
+    the run ended and a new run started (Pi `started`); `runId` identifies the
+    current/new run and `userItemId` identifies the item when one is created
+    (`""` when none).
+  - Follow-up user items are published later by the host with the returned
+    `userItemId`; delivery ticks for follow-up items may be omitted when the
+    host cannot attribute a separate engine request to them. Any emitted
+    `delivery` event MUST target the follow-up item's own `userItemId` and a
+    run id the host reports; never retarget the current run's ticks to a
+    follow-up item (section 10.5).
 - Errors: `busy`, `not-found`, `bad-request`, `not-supported`.
 
 ### 9.10 `session.stop`
@@ -1614,6 +1680,13 @@ not exist. Unknown extra params are ignored.
   running. Stop is idempotent and MUST NOT return `busy`.
 - The host stops the run, marks the assistant item `stopped`, and publishes a
   terminal `run` event with status `stopped`.
+- `session.stop` MUST also discard pending follow-up inputs that were accepted
+  with `delivery` for that session, leaving the session idle with no queued
+  follow-ups. Hosts clear their harness-side queue as well as host bookkeeping
+  before aborting: DSH clears the agent inbox; Pi sends `clear_queue` before
+  `abort` because Pi abort alone would continue queued messages. If the agent
+  is idle but has pending follow-ups, the host clears them and returns
+  `stopped: false`. Discarded follow-ups never appear in the transcript later.
 - Errors: `not-found`, `not-supported`.
 
 ### 9.11 `session.setModel`
@@ -1945,6 +2018,14 @@ reproduces the same rows from durable history.
 - A run starts when `session.prompt` is accepted and ends with a terminal event
   after all item events for that run are done. `runId` matches the value
   returned by `session.prompt`.
+- Exception (v1.6.1): a prompt accepted with `queued: true` does not start a
+  run at acceptance. The host publishes `run` started/terminal events for the
+  later queued messages only as the harness executes them. In DSH a queued
+  follow-up that becomes a new turn starts a new AgentLAN run at that turn's
+  `turn/start`; a steered message inside the current turn does not start a
+  new run. In Pi queued and steered follow-ups are delivered inside the
+  existing Pi agent run, so no new run starts. A run's `runId` still matches
+  the value returned by the prompt that started it.
 
 ### 10.5 `delivery`
 
@@ -1977,6 +2058,13 @@ reproduces the same rows from durable history.
   - Neither phase while the model is still loading into memory; a long prefill
     shows only `sent`.
   - A run that fails before `read` emits `failed` with a short `error`.
+- **Follow-up items (v1.6.1).** The initiating prompt's user item keeps its
+  existing ticks. A follow-up item accepted with `delivery` MAY omit
+  `delivery` ticks when the host cannot attribute a separate engine request
+  to it. Any emitted `delivery` event MUST target the follow-up item's own
+  `userItemId` and a run id the host reports; hosts MUST NOT retarget the
+  active run's ticks to a follow-up item (for example a steered message
+  inside the current DSH or Pi run leaves the opening user item bound).
 - **Cloud/approximate semantics (DSH in v1.2).** DSH does not expose the
   prefill boundary, so delivery ticks are enabled with the documented
   approximation:
@@ -2293,6 +2381,20 @@ await host.start();
   commands advertises `hostCommands: false`; older hosts omit the key (read as
   false) and their shared server answers `Unknown command: session.command`.
   Clients gate the request and `include` on the advertised capability.
+- Queue and steer follow-ups (v1.6.1, section 9.9): the shared
+  `validateSessionPromptParams` accepts the optional `delivery` field
+  (`"queue"` / `"steer"`), rejects other values, rejects `delivery` together
+  with `editOf`/`retryOf`, and gates `delivery: "queue"` on `capabilities.queue`
+  and `delivery: "steer"` on `capabilities.steer` before the content rules.
+  `RESULT_VALIDATORS['session.prompt']` still requires string `runId` and
+  `userItemId`, and requires `queued` (when present) to be boolean and
+  `delivery` (when present) to be `"queue"` or `"steer"`. Adapters that
+  advertise the capabilities accept a running prompt with `delivery`, keep
+  their active run bookkeeping, return `queued`/`delivery` and the user item
+  id the harness will publish later, and discard pending follow-ups on
+  `sessionStop` (host-harness queue plus host records). Hosts without the
+  capabilities advertise them false, omit the result fields, and keep
+  rejecting a running prompt without `delivery` as `busy`.
 - Built-in Agent Teams (v1.6, sections 8.11, 9.4 and 10.10): adapters whose
   harness exposes root-Session team state advertise `agentTeams: true`,
   include the optional `team` field in `sessionsOpen` results only for root
@@ -2344,7 +2446,12 @@ await host.start();
   `Feedback`, `Compact`, `Permission`, remaining custom rows; the built-in
   `/export` is excluded), and `session.command` runs a matched line through
   DSH's command registry. `capabilities.hostCommands: false` keeps the
-  v1.5.1 skill-only catalog and gates `session.command`.
+  v1.5.1 skill-only catalog and gates `session.command`. DSH 0.4 advertises
+  `queue: true`, `steer: true` and forwards `delivery` to
+  `sessionController.prompt` as `mode: "queue"`/`"steer"`; Stop cancels the
+  active turn and clears the agent's pending inbox (`agent.inbox.clear()`,
+  including an idle agent with pending input), so the phone's Stop discards
+  queued follow-ups.
 - Pi: owns live Pi sessions (one Pi RPC child per live session, multiplexed to
   all clients), default port 7691, and a loopback-only desktop page using this
   same protocol. Pi uploads of general files go into a host-managed folder in
@@ -2359,7 +2466,12 @@ await host.start();
   `compact` built-in (`Manually compact the session context`) is prepended and
   a prompt-capable row with the same name is dropped, and `session.command`
   maps `/compact [instructions]` to the Pi RPC `compact` command (120 second
-  timeout); all other Pi built-ins remain excluded.
+  timeout); all other Pi built-ins remain excluded. Pi advertises
+  `queue: true`, `steer: true`, sends running prompts with
+  `streamingBehavior: "followUp"`/`"steer"`, maps Pi dispositions
+  `queued`/`handled`/`started`, and maps the queued user echo to the returned
+  `userItemId`; `sessionStop` sends Pi `clear_queue` before `abort` and
+  discards host pending follow-ups.
 
 ---
 
@@ -2441,6 +2553,15 @@ A host or client conforms to v1 when:
       timeout, attachments refused, active runs `busy`; old hosts omit the
       capability and clients fall through to `session.prompt` only on
       `matched: false`.
+- [ ] Queue and steer (v1.6.1): hosts with `queue`/`steer` accept
+      `session.prompt` with the matching `delivery` while a run is active,
+      return `queued: true` (when accepted into pending input) with the
+      active run id and the future user item id, start no new run at
+      acceptance, publish the user item with that id when the harness admits
+      it, and omit the additive fields for a normal prompt. Requests without
+      `delivery` still return `busy` while running, invalid/unsupported
+      delivery values return `bad-request`/`not-supported`, and `session.stop`
+      discards pending follow-ups.
 - [ ] Plan rendering data: hosts with a plan-mode tool keep the complete parsed
       `tool.input` (never partial/streaming arguments) and mark the DSH
       plan-review interaction detail with `detailFormat: "markdown"`; clients
@@ -2479,7 +2600,7 @@ A host or client conforms to v1 when:
   capability/command/event set. Clients that do not know the harness show a
   clear "not supported yet" message; hosts of unknown harnesses still serve
   `/info`, mDNS and `hello` so the client can identify them.
-- The eight error codes, eighteen commands, twenty-five capability keys and
+- The eight error codes, eighteen commands, twenty-seven capability keys and
   ten event types in this document are frozen for v1. v1.3 adds the additive
   `sandboxPolicy` and `agentUpdates` capability keys, the `SandboxPolicy`
   object on `hello`, `catalog` and `SessionSummary`, the `agentUpdate` payload
@@ -2518,3 +2639,14 @@ A host or client conforms to v1 when:
   capability/fields and treat absent values as unsupported. v1.6 adds no
   error code, command or transcript item kind. Host package and
   `hello.version` values stay `0.1.0` until the release task updates them.
+  v1.6.1 adds the additive `queue` and `steer` capability keys (appended
+  after `agentTeams`; 27 keys total), the optional `session.prompt` request
+  field `delivery` (`"queue"` / `"steer"`), and the optional `session.prompt`
+  result fields `queued` and `delivery` (section 9.9), plus the `session.stop`
+  requirement to discard pending follow-ups (section 9.10) and the queued-run
+  exception (section 10.4). It adds no command, error code, event type or
+  transcript item kind. Old clients ignore the capability keys and additive
+  fields and never send `delivery`; old hosts omit them and keep rejecting a
+  running prompt without `delivery` as `busy`. Clients MUST gate
+  `delivery: "queue"`/`"steer"` on the advertised capabilities and treat
+  absent values as unsupported.

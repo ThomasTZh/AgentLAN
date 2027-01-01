@@ -74,3 +74,49 @@ enum class TextSizePreset(val wire: String, val label: String, val scale: Float)
             entries.firstOrNull { it.wire == wire } ?: default
     }
 }
+
+/**
+ * Device-local "Send while working" setting (v1.6.1): the normal Send used
+ * while a run is active. Queue sends after the current reply; Steer redirects
+ * the running reply now. The saved preference is never rewritten from host
+ * capabilities; an unsupported preferred mode falls back to the other
+ * supported mode for the action only.
+ */
+@Serializable
+enum class FollowUpMode(val wire: String, val label: String) {
+    @SerialName("queue")
+    QUEUE("queue", "Queue"),
+
+    @SerialName("steer")
+    STEER("steer", "Steer"),
+    ;
+
+    companion object {
+        val default: FollowUpMode = QUEUE
+
+        fun fromWire(wire: String?): FollowUpMode =
+            entries.firstOrNull { it.wire == wire } ?: default
+    }
+}
+
+/**
+ * Device-local "Replies After Collapse" setting (v1.6.1): whether temporary
+ * assistant replies fold with Work details. AgentLAN defaults to Final answer
+ * only; All replies keeps every assistant reply visible outside folding.
+ */
+@Serializable
+enum class FoldedReplies(val wire: String, val label: String) {
+    @SerialName("all")
+    ALL("all", "All replies"),
+
+    @SerialName("final")
+    FINAL("final", "Final answer only"),
+    ;
+
+    companion object {
+        val default: FoldedReplies = FINAL
+
+        fun fromWire(wire: String?): FoldedReplies =
+            entries.firstOrNull { it.wire == wire } ?: default
+    }
+}

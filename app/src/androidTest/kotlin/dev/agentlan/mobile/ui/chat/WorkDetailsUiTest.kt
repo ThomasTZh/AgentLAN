@@ -56,7 +56,7 @@ class WorkDetailsUiTest {
     }
 
     @Test
-    fun oneUnboxedGroupPerTurnHoldsAllWorkItemsAndAssistantStaysOutside() {
+    fun splitGroupsHoldAdjacentWorkAndExpandingTheOwnerRevealsTheTemporaryReply() {
         val items = listOf(
             ChatFixtures.user("u1"),
             ChatFixtures.thinking(id = "th1", text = "first thought", runId = "r1"),
@@ -69,25 +69,43 @@ class WorkDetailsUiTest {
         )
         setContent(ChatFixtures.state(items = items))
         scrollTo("work-details-group-th1")
-        // Exactly one group per turn; keys are the first work item ids.
+        // Split groups at every non-work item; keys are the first work item ids.
         rule.onNodeWithTag("work-details-group-th1").assertExists()
-        rule.onNodeWithTag("work-details-group-t2").assertDoesNotExist()
+        scrollTo("work-details-group-t1")
+        rule.onNodeWithTag("work-details-group-t1").assertExists()
+        scrollTo("work-details-group-t2")
+        rule.onNodeWithTag("work-details-group-t2").assertExists()
+        scrollTo("work-details-group-th2")
         rule.onNodeWithTag("work-details-group-th2").assertExists()
-        // Collapsed history groups expose no member rows or actions.
+        rule.onNodeWithTag("work-details-group-th1").assertHasNoClickAction()
+
+        // Default Final answer only + collapsed owner: the temporary reply is
+        // absent from the composed transcript (it would sit after th1).
+        scrollTo("work-details-group-th1")
+        rule.onNodeWithTag("item-a1").assertDoesNotExist()
+        // Collapsed history groups expose no member rows.
         rule.onNodeWithTag("item-th1").assertDoesNotExist()
         rule.onNodeWithTag("item-t1").assertDoesNotExist()
         rule.onNodeWithTag("item-t2").assertDoesNotExist()
         rule.onNodeWithTag("item-th2").assertDoesNotExist()
-        // Assistant messages are outside the group.
-        rule.onNodeWithTag("item-a1").assertExists()
-        rule.onNodeWithTag("work-details-group-th1").assertHasNoClickAction()
 
+        // Expanding the owning group reveals its members and the temporary reply
+        // in chronological top-level position; other work stays in their groups.
         rule.onNodeWithTag("work-details-toggle-th1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("item-th1").assertExists()
-        rule.onNodeWithTag("item-t1").assertExists()
-        rule.onNodeWithTag("item-t2").assertExists()
         rule.onNodeWithTag("item-a1").assertExists()
+        rule.onNodeWithTag("item-t1").assertDoesNotExist()
+        rule.onNodeWithTag("item-t2").assertDoesNotExist()
+
+        scrollTo("work-details-toggle-t1")
+        rule.onNodeWithTag("work-details-toggle-t1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("item-t1").assertExists()
+        scrollTo("work-details-toggle-t2")
+        rule.onNodeWithTag("work-details-toggle-t2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("item-t2").assertExists()
         rule.onNodeWithTag("item-n1").assertExists()
         rule.onNodeWithTag("item-th2").assertDoesNotExist()
     }

@@ -132,6 +132,8 @@ export const CAPABILITY_KEYS = Object.freeze([
   'autocomplete',
   'hostCommands',
   'agentTeams',
+  'queue',
+  'steer',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -161,6 +163,8 @@ export const CAPABILITY_LABELS = Object.freeze({
   autocomplete: 'skill and tool autocomplete',
   hostCommands: 'host commands',
   agentTeams: 'Agent Teams',
+  queue: 'queueing messages',
+  steer: 'steering the running reply',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */
@@ -404,7 +408,10 @@ export function validateSessionsPinParams(raw) {
   };
 }
 
-/** Validate and normalize `session.prompt` params, including edit/retry capability gates. */
+/**
+ * Validate and normalize `session.prompt` params, including edit/retry and
+ * v1.6.1 queue/steer delivery capability gates.
+ */
 export function validateSessionPromptParams(raw, capabilities) {
   const caps = normalizeCapabilities(capabilities);
   const p = asParams(raw, 'session.prompt');
@@ -425,8 +432,19 @@ export function validateSessionPromptParams(raw, capabilities) {
   const retryOf = optionalString(p.retryOf, 'params.retryOf', { maxLength: 512 });
   if (editOf !== undefined && retryOf !== undefined) bad('params.editOf and params.retryOf are mutually exclusive');
 
+  // Additive v1.6.1 follow-up delivery. Omitted keeps the v1 behavior.
+  const delivery = p.delivery;
+  if (delivery !== undefined && delivery !== 'queue' && delivery !== 'steer') {
+    bad('params.delivery must be "queue" or "steer"');
+  }
+  if (delivery !== undefined && (editOf !== undefined || retryOf !== undefined)) {
+    bad('params.delivery is not allowed together with params.editOf or params.retryOf');
+  }
+
   if (editOf !== undefined && !caps.editMessage) throw notSupportedError('editMessage');
   if (retryOf !== undefined && !caps.retryMessage) throw notSupportedError('retryMessage');
+  if (delivery === 'queue' && !caps.queue) throw notSupportedError('queue');
+  if (delivery === 'steer' && !caps.steer) throw notSupportedError('steer');
 
   if (retryOf !== undefined) {
     if (text.trim().length > 0 || attachments.length > 0) {
@@ -436,7 +454,7 @@ export function validateSessionPromptParams(raw, capabilities) {
     bad('params.text or params.attachments is required');
   }
 
-  return compact({ sessionId, text, attachments, editOf, retryOf });
+  return compact({ sessionId, text, attachments, editOf, retryOf, delivery });
 }
 
 /** Validate and normalize `session.stop` params. */

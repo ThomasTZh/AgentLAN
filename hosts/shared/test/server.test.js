@@ -587,6 +587,16 @@ test('command round-trips cover sessions, workspaces, prompt, stop and interacti
   assert.deepEqual(promptCall.params, { sessionId: 's1', text: 'Hello there', attachments: [] });
 
   server.adapter.sessions.get('s1').running = true;
+  const queued = await client.request('session.prompt', { sessionId: 's1', text: 'Later', delivery: 'queue' });
+  assert.deepEqual(queued, {
+    sessionId: 's1',
+    runId: 'r1',
+    userItemId: 'u-queued',
+    queued: true,
+    delivery: 'queue',
+  });
+  const queueCall = server.adapter.calls.filter((call) => call.name === 'sessionPrompt').at(-1);
+  assert.deepEqual(queueCall.params, { sessionId: 's1', text: 'Later', attachments: [], delivery: 'queue' });
   await assert.rejects(
     async () => client.request('session.prompt', { sessionId: 's1', text: 'Another' }),
     (error) => error.code === 'busy' && error.message === 'The chat is already working.',
@@ -691,6 +701,42 @@ test('session.command result validators reject malformed host replies', async (t
   }
 });
 
+test('session.prompt result validator requires strings and validates additive queued/delivery', async (t) => {
+  const valid = [
+    { sessionId: 's1', runId: 'r1', userItemId: 'u1' },
+    { sessionId: 's1', runId: 'r1', userItemId: 'u1', queued: false },
+    { sessionId: 's1', runId: '', userItemId: '', queued: true, delivery: 'queue' },
+    { sessionId: 's1', runId: 'r1', userItemId: 'u1', delivery: 'steer' },
+  ];
+  for (const reply of valid) {
+    const server = await startTestServer({ adapter: createFakeAdapter({ sessionPrompt: () => reply }) });
+    t.after(() => server.close());
+    const { client } = await openClient(server, t);
+    assert.deepEqual(await client.request('session.prompt', { sessionId: 's1', text: 'x' }), reply);
+    client.close();
+  }
+  for (const [label, reply] of [
+    ['missing runId', { sessionId: 's1', userItemId: 'u1' }],
+    ['missing userItemId', { sessionId: 's1', runId: 'r1' }],
+    ['non-string runId', { sessionId: 's1', runId: 5, userItemId: 'u1' }],
+    ['non-string userItemId', { sessionId: 's1', runId: 'r1', userItemId: null }],
+    ['non-boolean queued', { sessionId: 's1', runId: 'r1', userItemId: 'u1', queued: 'yes' }],
+    ['non-boolean queued null', { sessionId: 's1', runId: 'r1', userItemId: 'u1', queued: null }],
+    ['unknown delivery', { sessionId: 's1', runId: 'r1', userItemId: 'u1', delivery: 'followUp' }],
+    ['non-string delivery', { sessionId: 's1', runId: 'r1', userItemId: 'u1', delivery: 5 }],
+    ['null delivery', { sessionId: 's1', runId: 'r1', userItemId: 'u1', delivery: null }],
+  ]) {
+    const server = await startTestServer({ adapter: createFakeAdapter({ sessionPrompt: () => reply }) });
+    t.after(() => server.close());
+    const { client } = await openClient(server, t);
+    const problem = await client.sendCommand('session.prompt', { sessionId: 's1', text: 'x' });
+    assert.equal(problem.type, 'error', label);
+    assert.equal(problem.code, 'bad-request', label);
+    assert.equal(problem.message, 'Internal host error.', label);
+    client.close();
+  }
+});
+
 test('capability gates and missing handlers return not-supported', async (t) => {
   const server = await startTestServer({
     capabilities: {
@@ -708,6 +754,8 @@ test('capability gates and missing handlers return not-supported', async (t) => 
       retryMessage: false,
       autocomplete: false,
       hostCommands: false,
+      queue: false,
+      steer: false,
     },
   });
   t.after(() => server.close());
@@ -728,6 +776,8 @@ test('capability gates and missing handlers return not-supported', async (t) => 
     ['alerts.watch', {}, 'Not supported yet: alert subscriptions.'],
     ['session.prompt', { sessionId: 's1', text: 'x', editOf: 'u1' }, 'Not supported yet: editing messages.'],
     ['session.prompt', { sessionId: 's1', retryOf: 'a1' }, 'Not supported yet: retrying messages.'],
+    ['session.prompt', { sessionId: 's1', text: 'x', delivery: 'queue' }, 'Not supported yet: queueing messages.'],
+    ['session.prompt', { sessionId: 's1', text: 'x', delivery: 'steer' }, 'Not supported yet: steering the running reply.'],
   ];
   for (const [command, params, message] of cases) {
     const reply = await client.sendCommand(command, params);

@@ -1,5 +1,10 @@
 package dev.agentlan.mobile.ui.chats
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -46,6 +52,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,8 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -92,6 +104,7 @@ data class ChatListActions(
  * UI tests without a host. Pinned/archived sections and row actions come from
  * capabilities, never from a harness name.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatListContent(
     state: ChatListState,
@@ -99,8 +112,11 @@ fun ChatListContent(
     connectionSummary: String,
     actions: ChatListActions,
     modifier: Modifier = Modifier,
+    now: () -> Long = { System.currentTimeMillis() },
 ) {
     val extra = LocalAgentLanExtraColors.current
+    var lastPullRefreshAt by remember { mutableStateOf<Long?>(null) }
+    val syncing = state.refreshing || state.loading
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -145,8 +161,13 @@ fun ChatListContent(
                     onClick = { actions.onRefresh() },
                     enabled = state.online && !state.loading && !state.refreshing,
                     colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
+                    modifier = Modifier
+                        .testTag("refresh-button")
+                        .semantics {
+                            if (syncing) stateDescription = "Syncing"
+                        },
                 ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh chats")
+                    RefreshArrowIcon(syncing = syncing)
                 }
             }
 
@@ -322,15 +343,51 @@ fun ChatListContent(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                when {
-                    state.showingSearch -> SearchBody(state = state, actions = actions)
-                    !state.hasSessions -> EmptyBody(state = state)
-                    else -> SessionsList(state = state, actions = actions)
+            val pullEnabled = state.online && !state.showingSearch
+            if (pullEnabled) {
+                val pullState = rememberPullToRefreshState()
+                val isPullRefreshing = state.refreshing && !state.loading
+                val onPullRefresh: () -> Unit = {
+                    val acceptedAt = ChatListRefreshGate.acceptedAt(state, now(), lastPullRefreshAt)
+                    if (acceptedAt != null) {
+                        lastPullRefreshAt = acceptedAt
+                        actions.onRefresh()
+                    }
+                }
+                PullToRefreshBox(
+                    isRefreshing = isPullRefreshing,
+                    onRefresh = onPullRefresh,
+                    state = pullState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = isPullRefreshing,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .testTag("pull-refresh-indicator"),
+                        )
+                    },
+                ) {
+                    if (!state.hasSessions) {
+                        EmptyBody(state = state)
+                    } else {
+                        SessionsList(state = state, actions = actions)
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    when {
+                        state.showingSearch -> SearchBody(state = state, actions = actions)
+                        !state.hasSessions -> EmptyBody(state = state)
+                        else -> SessionsList(state = state, actions = actions)
+                    }
                 }
             }
         }
@@ -352,32 +409,69 @@ fun ChatListContent(
     }
 }
 
+/**
+ * Top-right refresh glyph: rotates 0→360 degrees over 800ms, linear and
+ * infinite only while syncing, otherwise static at 0 degrees. The animation is
+ * tied to the glyph so the 48dp touch target stays fixed, and it only composes
+ * the infinite transition while syncing.
+ */
+@Composable
+private fun RefreshArrowIcon(syncing: Boolean) {
+    val angle = if (syncing) {
+        val transition = rememberInfiniteTransition(label = "refresh-rotation")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 800, easing = LinearEasing),
+            ),
+            label = "refresh-angle",
+        )
+        animated
+    } else {
+        0f
+    }
+    Icon(
+        Icons.Filled.Refresh,
+        contentDescription = if (syncing) "Refreshing chats" else "Refresh chats",
+        modifier = Modifier
+            .graphicsLayer { rotationZ = angle }
+            .testTag("refresh-icon"),
+    )
+}
+
 @Composable
 private fun EmptyBody(state: ChatListState) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (state.loading || state.connection is ChatConnectionUi.Connecting) {
-            CircularProgressIndicator()
-        } else {
-            Text(
-                if (state.online) "No chats yet" else "No saved chats yet",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (state.online) {
-                    "Chats on this host will appear here."
+    // Scrollable content so the pull-to-refresh nested-scroll gesture also
+    // works on the empty body while online.
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillParentMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.loading || state.connection is ChatConnectionUi.Connecting) {
+                    CircularProgressIndicator()
                 } else {
-                    "Connect to the host to load its chats. Chats you open stay readable offline."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                    Text(
+                        if (state.online) "No chats yet" else "No saved chats yet",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (state.online) {
+                            "Chats on this host will appear here."
+                        } else {
+                            "Connect to the host to load its chats. Chats you open stay readable offline."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

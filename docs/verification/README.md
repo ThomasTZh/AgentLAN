@@ -2,9 +2,9 @@
 
 Part of [AgentLAN](../../README.md) · [Documentation](../README.md) · [Testing](../testing.md)
 
-This directory holds the sanitised device screenshots from the v1.6.0 verification run on the ASUS Android 15 testing phone: the read-only Agent Teams chip and sheet (including the failure/warning state), whole-plan and plan-review Markdown, the expanded Work details generic tool rows (team task JSON, terminal, image attachment, truncation, error fallback and unknown tool), and the DSH host-command `/` menu, Plan insertion and `/plan`, `/compact` and `/export` outcomes. They are the public copy of the evidence; raw captures, fixture harness, device logs and analysis dumps are not published. The three monochrome icon screenshots (`launcher-icon.png`, `appinfo-icon.png`, `themed-icon.png`) are retained from the v1.0 icon verification: the icon is unchanged in v1.1-v1.6.0.
+This directory holds sanitised device screenshots from the v1.6.1 and v1.6.0 verification runs on the ASUS Android 15 testing phone. The v1.6.1 set shows the composer long-press menu, queue/steer follow-up state, folded and revealed chronological replies, and the new settings. The retained v1.6.0 set shows the read-only Agent Teams chip and sheet (including the failure/warning state), whole-plan and plan-review Markdown, the expanded Work details generic tool rows (team task JSON, terminal, image attachment, truncation, error fallback and unknown tool), and the DSH host-command `/` menu, Plan insertion and `/plan`, `/compact` and `/export` outcomes. They are the public copy of the evidence; raw captures, fixture harness, device logs and analysis dumps are not published. The three monochrome icon screenshots (`launcher-icon.png`, `appinfo-icon.png`, `themed-icon.png`) are retained from the v1.0 icon verification: the icon is unchanged in v1.1-v1.6.1.
 
-## What was verified
+## v1.6.0 verification
 
 | Item | Value |
 | --- | --- |
@@ -17,9 +17,48 @@ This directory holds the sanitised device screenshots from the v1.6.0 verificati
 
 The instrumented run is `OK (296 tests)` in **32 classes** (0 failures/errors, Time 260.995 s) on the ASUS phone. The raw runner's `INSTRUMENTATION_CODE: -1` and exit 0 are not success indicators on this device; the `OK (296 tests)` line is authoritative.
 
+## v1.6.1 QA and release evidence
+
+Six sanitised v1.6.1 screenshots are published below. The full local QA report
+is `.local/dsh-0.4/qa-v161/qa-report.md`, with logs, dumps, the remaining
+unselected screenshots and the fixture host under the same directory. The final
+device-verified artifacts were the v1.6.1/11 debug APK (42,020,069 bytes,
+SHA-256 `4c6f900ae864db375083a8f3d7dae9749ba7215fcd14ffee9b219458ccf473c4`)
+and androidTest APK (3,859,022 bytes, SHA-256
+`f1abca7f52ce6b631773e2284ea92fd62db24a02f75ba5ca89faadcb34609b16`), on the
+same ASUS Android 15 phone with a fixture host over fake DSH services. The raw
+instrumented suite passed `OK (321 tests)` in 34 classes (Time 285.206 s);
+manual QA covered the composer queue/steer/Stop flows, chat-list refresh,
+server-menu Theme removal, chronological Work details and `Replies After
+Collapse`. No live DSH/Pi host or model was used, the live DSH profile was not
+reloaded (it remains on the v1.6.0 helper), and no release-key device update
+was run. The signed release APK was verified from clean builds separately; its
+artifact details and limits are in [testing.md](../testing.md) section 5.13
+and [RELEASE-NOTES.md](../../RELEASE-NOTES.md).
+
+Measured on the ASUS phone: the long-press menu's screen bounds were
+`(733,1648,1041,2088)` against the primary button's
+`(909,2163,1041,2295)`, with the same right edge (`1041`) and the menu above
+the button; the device was 1080 x 2400. The completed-default capture shows
+collapsed groups (`Completed`, then `Completed in 1 second`) and visible final
+answers; the expanded capture shows the temporary reply at its chronological
+top-level position while the other exchange stays folded. No new colour tokens
+exist in v1.6.1 ([theme.md](../theme.md) section 14).
+
 ## Screenshots
 
-**DSH 0.4 read-only Agent Teams and Markdown**
+**v1.6.1 composer, transcript and settings**
+
+| File | Shows |
+| --- | --- |
+| `screenshots/v1.6.1-menu-empty.png` | Running chat with an empty composer: the primary Stop button is shown and long-press opens the menu above it. Queue and Steer are disabled because there is no draft; Stop is enabled. Work details and `Temporary reply while running.` are interleaved in transcript order. |
+| `screenshots/v1.6.1-menu-draft.png` | Running chat with a ready draft (`follow queue default`): Queue, Steer and Stop in the long-press menu are enabled. The chronological running transcript still shows work, the temporary reply and later work in order. |
+| `screenshots/v1.6.1-sent-steer.png` | After a one-shot Steer: the dismissible notice `Sent to steer the running reply.`, the active `Working` state and a cleared composer. No optimistic user bubble was added; the host publishes the follow-up item. |
+| `screenshots/v1.6.1-completed-default.png` | Completed two-exchange chat with final answers visible and temporary replies hidden under the default Final answer only setting. Alongside each exchange the first group shows `Completed` and the last group shows `Completed in 1 second`. |
+| `screenshots/v1.6.1-completed-expanded.png` | The first exchange's owning group expanded: its tool row and the temporary reply are revealed at their chronological top-level positions. The second exchange remains folded. |
+| `screenshots/v1.6.1-settings-mid.png` | Settings > Chat display with `Replies After Collapse` set to Final answer only, followed by the Composer section with `Send while working` set to Queue and the Notifications section. |
+
+**v1.6.0: DSH 0.4 read-only Agent Teams and Markdown**
 
 | File | Shows |
 | --- | --- |
@@ -29,7 +68,7 @@ The instrumented run is `OK (296 tests)` in **32 classes** (0 failures/errors, T
 | `screenshots/v1.6-plan-review.png` | The blocking plan-review sheet over `First chat` (`Team 3/4`, `1 waiting`): `Plan review`, `Approve this plan?`, the full plan as Markdown (H1, paragraph, ordered list, bullets, `kotlin` code with `Copy code`, quote), the nested `Approve this plan?` fixed choices `Approve` / `Keep planning` and a disabled `Submit`. |
 | `screenshots/v1.6-workdetails.png` | Expanded `Completed in 1 second` Work details on `First chat` listing the generic tool rows `team_task_list`, `terminal_send`, `read_image`, `run_code`, `bash` (Error) and `future_mcp_tool`; the plan Markdown remains at top level. |
 
-**Generic tool rows for DSH 0.4 tools**
+**v1.6.0: generic tool rows for DSH 0.4 tools**
 
 | File | Shows |
 | --- | --- |
@@ -39,7 +78,7 @@ The instrumented run is `OK (296 tests)` in **32 classes** (0 failures/errors, T
 | `screenshots/v1.6-tool-truncated.png` | The 12,000-character client preview of the host-truncated `run_code` output ending with an ellipsis and a `Show all` control, with `Copy` below; the host-truncation banner sits above this scrolled viewport (its text is covered by `GenericToolUiTest` and the protocol fields). |
 | `screenshots/v1.6-tool-bash-future.png` | Expanded `bash` Error row with Arguments (`command`: `rm -rf /tmp/secret`, `justification`: `test error output`) and Output `Permission denied: run bash` (the `error.reason` fallback); below it the unknown `future_mcp_tool` row showing nested extra arguments (`query`, `extra.nested`) and Output `Unknown tool ok`. |
 
-**DSH host-command `/` menu and send paths**
+**v1.6.0: DSH host-command `/` menu and send paths**
 
 | File | Shows |
 | --- | --- |
@@ -87,10 +126,11 @@ Values were read from the device UI dumps, screenshots and fixture control/proto
 
 ## Sanitisation
 
+- The 6 v1.6.1 app captures come from the public-safe QA set: synthetic chats (`Running chat`, `Completed chat`), synthetic transcript text and tool rows, dark mode, standard chat/Settings chrome and only the synthetic fixture label `AgentLAN QA DSH`. No PIN, cookie, token, serial, real transcript, account, local machine name, LAN address, local path, write scope or live host label appears. The chat-list refresh and Connections captures were not selected because they showed the fixture LAN endpoint; the menu, transcript and settings captures contain no endpoint.
 - The 15 v1.6.0 app captures come from the public-safe QA set: synthetic fixture chats (`First chat`, `Team warning chat`), the synthetic plan `Ship the release candidate`, synthetic tool data (`shot.png`, `user@host`, test commands), workspace names `proj-a`/`proj-b`, standard chat/Settings chrome and only the synthetic fixture label `AgentLAN QA DSH`. No PIN, cookie, token, serial, real transcript, account, local machine name, LAN address, local path, write scope or live host label appears; the theme screenshots are dark-mode with the system keyboard/status/navigation bars as Android UI.
-- Not published: connect-screen captures and dumps (they show the saved LAN endpoint and the live DSH host discovered on the LAN), captures carrying the Android System `Wireless debugging connected` heads-up banner (including the Team sheet and live Team captures), the expanded Team capture showing a write scope, the search capture showing a private LAN endpoint, the workspace-picker capture showing the fixture temp path, the launcher capture showing other apps, the offline/reconnect captures not selected here, the expanded truncation scrolled captures whose top banner was clipped, and non-v1.6 QA artifacts. Raw captures, the fixture harness, device logs and UI dumps stay in the gitignored QA area.
+- Not published: connect-screen captures and dumps (they show the saved LAN endpoint and the live DSH host discovered on the LAN), captures carrying the Android System `Wireless debugging connected` heads-up banner (including the Team sheet and live Team captures), the expanded Team capture showing a write scope, the search capture showing a private LAN endpoint, the workspace-picker capture showing the fixture temp path, the launcher capture showing other apps, the offline/reconnect captures not selected here, the expanded truncation scrolled captures whose top banner was clipped, the v1.6.1 chat-list and Connections captures showing the fixture LAN endpoint, and non-release QA artifacts. Raw captures, the fixture harness, device logs and UI dumps stay in the gitignored QA area.
 - No Android heads-up banner is present in the published set; status, keyboard and navigation bars are Android UI. Icon screenshots are cropped to the AgentLAN icon or App-info header; the full app drawer is not published.
 
 ## History
 
-The v1.0-v1.5.2 screenshot sets were published in their releases and remain in repository history; the v1.5 set covered the Android 17/Android 10-16 gating, green bubble and ticks, arrows, download states and typed question sheets (20 PNGs), the v1.5.1 set covered DSH/Pi autocomplete, code-block numbering, the composer, re-entry work details and regressions (17 sanitised app captures plus 3 retained v1.0 icon checks, 20 PNGs), and the v1.5.2 set covered the DSH host-command `/` menu, `/plan`/`/compact`/`/export`/`/code-review` paths, whole-plan and plan-review Markdown and Pi host commands (13 sanitised app captures plus 3 retained icon checks, 16 PNGs). The v1.6.0 set replaces the v1.5.2 app captures: 15 sanitised v1.6.0 app captures plus the 3 retained v1.0 icon checks (18 PNGs). No v1.0-v1.5.2 screenshot is presented as a v1.6.0 screen.
+The v1.0-v1.5.2 screenshot sets were published in their releases and remain in repository history; the v1.5 set covered the Android 17/Android 10-16 gating, green bubble and ticks, arrows, download states and typed question sheets (20 PNGs), the v1.5.1 set covered DSH/Pi autocomplete, code-block numbering, the composer, re-entry work details and regressions (17 sanitised app captures plus 3 retained v1.0 icon checks, 20 PNGs), and the v1.5.2 set covered the DSH host-command `/` menu, `/plan`/`/compact`/`/export`/`/code-review` paths, whole-plan and plan-review Markdown and Pi host commands (13 sanitised app captures plus 3 retained icon checks, 16 PNGs). The v1.6.0 set replaces the v1.5.2 app captures: 15 sanitised v1.6.0 app captures plus the 3 retained v1.0 icon checks (18 PNGs). The v1.6.1 set adds 6 sanitised app captures and retains the v1.6.0 and v1.0 sets: 21 app captures plus the 3 icon checks in this directory (24 PNGs). No v1.0-v1.6.0 screenshot is presented as a v1.6.1 screen.

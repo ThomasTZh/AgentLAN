@@ -47,6 +47,18 @@ data class Capabilities(
      * its built-in team state is readable; older hosts and Pi advertise false.
      */
     val agentTeams: Boolean = false,
+    /**
+     * Additive v1.6.1: `session.prompt` accepts `delivery: "queue"` while a run
+     * is active; the message runs after the current reply/turn. Older hosts
+     * omit or advertise false and clients must not send `delivery` to them.
+     */
+    val queue: Boolean = false,
+    /**
+     * Additive v1.6.1: `session.prompt` accepts `delivery: "steer"` while a run
+     * is active; the message is delivered into the running turn before the
+     * next model call.
+     */
+    val steer: Boolean = false,
 )
 
 /**
@@ -567,6 +579,14 @@ data class PromptResult(
     val sessionId: String,
     val runId: String,
     val userItemId: String,
+    /**
+     * Additive v1.6.1: true only when the prompt was accepted into the active
+     * run's pending input rather than starting a run now. Older hosts omit it
+     * (default false). Clients ignore [runId] when queued.
+     */
+    val queued: Boolean = false,
+    /** Additive v1.6.1: echoes the accepted delivery mode (`queue`/`steer`). */
+    val delivery: String? = null,
 )
 
 /** Outcome of one executed host command (`session.command` result `command`). */

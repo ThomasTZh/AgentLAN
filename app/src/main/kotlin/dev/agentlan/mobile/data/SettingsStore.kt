@@ -45,6 +45,10 @@ data class SettingsFile(
     val workDetails: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** When a completed turn's Work details group auto-collapses (default On completion). */
     val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    /** Default delivery for the normal Send while a run is active (v1.6.1, default Queue). */
+    val sendWhileWorking: FollowUpMode = FollowUpMode.QUEUE,
+    /** Which assistant replies stay visible when Work details fold (v1.6.1, default Final answer only). */
+    val foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     /** Whole-app text-size preset (default Small, the current/default size). */
     val textSize: TextSizePreset = TextSizePreset.SMALL,
 )
@@ -82,6 +86,8 @@ object SettingsCodec {
             localNetworkPermissionRequested = boolField("localNetworkPermissionRequested"),
             workDetails = WorkDetailsMode.fromWire(stringField("workDetails")),
             collapseTiming = CollapseTiming.fromWire(stringField("collapseTiming")),
+            sendWhileWorking = FollowUpMode.fromWire(stringField("sendWhileWorking")),
+            foldedReplies = FoldedReplies.fromWire(stringField("foldedReplies")),
             textSize = TextSizePreset.fromWire(stringField("textSize")),
         )
     }.getOrNull()
@@ -131,6 +137,12 @@ class SettingsStore(private val file: File) {
 
     suspend fun setCollapseTiming(timing: CollapseTiming): SettingsFile =
         update { it.copy(collapseTiming = timing) }
+
+    suspend fun setSendWhileWorking(mode: FollowUpMode): SettingsFile =
+        update { it.copy(sendWhileWorking = mode) }
+
+    suspend fun setFoldedReplies(mode: FoldedReplies): SettingsFile =
+        update { it.copy(foldedReplies = mode) }
 
     suspend fun setTextSize(preset: TextSizePreset): SettingsFile =
         update { it.copy(textSize = preset) }

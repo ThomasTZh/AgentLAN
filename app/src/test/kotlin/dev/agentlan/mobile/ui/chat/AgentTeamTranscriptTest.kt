@@ -210,36 +210,55 @@ class AgentTeamTranscriptTest {
     }
 
     @Test
-    fun savedRealAgentTeamTranscriptShowsAllMainWorkOrderedInItsTurnGroup() {
+    fun savedRealAgentTeamTranscriptShowsAllMainWorkInChronologicalSplitGroups() {
         val items = savedItems()
         val layout = WorkDetailsBuilder.build(items)
-        val group = layout.groups.single()
-        assertEquals("think_147_1", group.key)
-        assertEquals(0, group.turnIndex)
-        assertNull(group.userItem)
+        assertEquals(2, layout.groups.size)
+        val firstGroup = layout.groups[0]
+        val secondGroup = layout.groups[1]
+        assertEquals("think_147_1", firstGroup.key)
+        assertEquals(0, firstGroup.turnIndex)
+        assertNull(firstGroup.userItem)
         assertEquals(
             listOf(
                 "think_147_1",
                 "tool_call_00_vALnW0KpITAn1zi7oBUs4768",
+            ),
+            firstGroup.items.map { it.id },
+        )
+        assertEquals(
+            listOf(
                 "think_147_2",
                 "tool_call_00_GUSzpt2cMLmhLaqtzEJV9293",
                 "think_147_3",
             ),
-            group.items.map { it.id },
+            secondGroup.items.map { it.id },
         )
+        assertEquals(0, secondGroup.turnIndex)
+        assertNull(secondGroup.userItem)
         // Every main thinking/tool item is present in order; none is hidden.
         assertEquals(
             items.filter { WorkDetailsBuilder.isWorkItem(it) }.map { it.id },
-            group.items.map { it.id },
+            layout.groups.flatMap { group -> group.items.map { it.id } },
         )
         // Update rows stay top-level outside the Work details group, and the
         // final assistant answer stays outside it as well.
         assertEquals(
-            listOf("update_3512", "work:think_147_1", "update_3520", "asst_147_3"),
+            listOf(
+                "update_3512",
+                "work:think_147_1",
+                "update_3520",
+                "work:think_147_2",
+                "asst_147_3",
+            ),
             entryKeys(layout),
         )
-        assertEquals(WorkDetailsGroupStatus.COMPLETED, WorkDetailsBuilder.groupStatus(group, null, emptyMap(), isCurrentTurn = true))
-        assertEquals("Completed", WorkDetailsHeader.headerText(group, WorkDetailsGroupStatus.COMPLETED, emptyMap(), emptyMap()))
+        assertFalse(firstGroup.isLastGroupInTurn)
+        assertTrue(secondGroup.isLastGroupInTurn)
+        assertEquals(WorkDetailsGroupStatus.COMPLETED, WorkDetailsBuilder.groupStatus(firstGroup, null, emptyMap(), isCurrentTurn = true))
+        assertEquals("Completed", WorkDetailsHeader.headerText(firstGroup, WorkDetailsGroupStatus.COMPLETED, emptyMap(), emptyMap()))
+        assertEquals(WorkDetailsGroupStatus.COMPLETED, WorkDetailsBuilder.groupStatus(secondGroup, null, emptyMap(), isCurrentTurn = true))
+        assertEquals("Completed", WorkDetailsHeader.headerText(secondGroup, WorkDetailsGroupStatus.COMPLETED, emptyMap(), emptyMap()))
     }
 
     // ---- Run-woken Agent Teams turns --------------------------------------
@@ -378,17 +397,23 @@ class AgentTeamTranscriptTest {
         assertEquals(items.map { it.text }, cached.items.map { it.text })
         assertEquals(2, cached.items.count { it.agentUpdate != null })
 
-        val group = WorkDetailsBuilder.build(state.items).groups.single()
-        assertEquals(5, group.items.size)
+        val groups = WorkDetailsBuilder.build(state.items).groups
+        assertEquals(2, groups.size)
+        assertEquals(5, groups.sumOf { it.items.size })
         assertEquals(
             listOf(
                 "think_147_1",
                 "tool_call_00_vALnW0KpITAn1zi7oBUs4768",
+            ),
+            groups[0].items.map { it.id },
+        )
+        assertEquals(
+            listOf(
                 "think_147_2",
                 "tool_call_00_GUSzpt2cMLmhLaqtzEJV9293",
                 "think_147_3",
             ),
-            group.items.map { it.id },
+            groups[1].items.map { it.id },
         )
     }
 

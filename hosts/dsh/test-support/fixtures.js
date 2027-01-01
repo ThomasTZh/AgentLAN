@@ -101,6 +101,7 @@ export async function createDshFixture({ keep = false } = {}) {
     createSession: [],
     prompt: [],
     cancel: [],
+    clearedInbox: [],
     renameSession: [],
     archiveSession: [],
     pinSession: [],
@@ -129,6 +130,16 @@ export async function createDshFixture({ keep = false } = {}) {
   const webPending = [];
   const webState = { mode: 'pending' };
   const teamStates = new Map();
+  const inboxes = new Map();
+
+  function inboxOf(sessionId) {
+    let inbox = inboxes.get(sessionId);
+    if (!inbox) {
+      inbox = { nextTurn: [], nextStep: [] };
+      inboxes.set(sessionId, inbox);
+    }
+    return inbox;
+  }
 
   // DSH's permission model in miniature (see hosts/dsh/src/sandbox.js): the
   // sandbox-policy service owns the file-effect mode + workspace root, the
@@ -516,10 +527,17 @@ export async function createDshFixture({ keep = false } = {}) {
       return { events: row.events.map((event) => ({ ...event })) };
     },
 
-    async prompt(sessionId, { requestId, content }) {
+    async prompt(sessionId, { requestId, content, mode = 'queue' }) {
       const row = rowOf(sessionId);
-      calls.prompt.push({ sessionId, requestId, content });
-      void row;
+      const normalizedMode = mode === 'steer' ? 'steer' : 'queue';
+      calls.prompt.push({ sessionId, requestId, mode: normalizedMode, content });
+      // Model DSH's follow-up inbox while a turn is active: queue waits for
+      // the next turn and steer waits for the next step of the open turn.
+      if (row.running) {
+        const inbox = inboxOf(sessionId);
+        const queue = normalizedMode === 'steer' ? inbox.nextStep : inbox.nextTurn;
+        queue.push({ requestId, mode: normalizedMode, content: content.map((part) => ({ ...part })) });
+      }
       return { accepted: true };
     },
 
@@ -528,6 +546,14 @@ export async function createDshFixture({ keep = false } = {}) {
       const row = sessions.get(sessionId);
       if (!row) throw new HostError('not-found', 'Chat not found.');
       const wasRunning = row.running;
+      const inbox = inboxOf(sessionId);
+      calls.clearedInbox.push({
+        sessionId,
+        nextTurn: inbox.nextTurn.map((entry) => entry.requestId),
+        nextStep: inbox.nextStep.map((entry) => entry.requestId),
+      });
+      inbox.nextTurn = [];
+      inbox.nextStep = [];
       return { stopped: wasRunning };
     },
 
@@ -713,6 +739,61 @@ export async function createDshFixture({ keep = false } = {}) {
     emitStream,
     setRunning,
     addSession,
+    /** Pending follow-up inbox (queue = next turn, steer = next step). */
+    inbox(sessionId) {
+      const inbox = inboxOf(sessionId);
+      return JSON.parse(JSON.stringify(inbox));
+    },
+    /**
+     * Deliver the oldest pending follow-up as DSH would: steer is admitted
+     * into the open turn without a new turn/start; queue starts a new turn
+     * and then appends the durable user message.
+     */
+    deliverFollowUp(sessionId, { mode = 'queue', turn } = {}) {
+      const row = rowOf(sessionId);
+      const inbox = inboxOf(sessionId);
+      const queue = mode === 'steer' ? inbox.nextStep : inbox.nextTurn;
+      const entry = queue.shift();
+      if (!entry) throw new Error(`fixture: no pending ${mode} follow-up for ${sessionId}`);
+      let targetTurn = turn;
+      if (mode === 'queue') {
+        if (!Number.isFinite(targetTurn)) {
+          let maxTurn = 0;
+          for (const event of row.events) {
+            if (event.type === 'turn/start' && Number.isFinite(event.data?.turn)) {
+              maxTurn = Math.max(maxTurn, event.data.turn);
+            }
+          }
+          targetTurn = maxTurn + 1;
+        }
+        setRunning(sessionId, true);
+        emit(sessionId, 'turn/start', { turn: targetTurn });
+      } else {
+        if (!Number.isFinite(targetTurn)) {
+          let openTurn = null;
+          for (const event of row.events) {
+            if (event.type === 'turn/start' && Number.isFinite(event.data?.turn)) openTurn = event.data.turn;
+            else if (event.type === 'turn/end' && event.data?.turn === openTurn) openTurn = null;
+          }
+          targetTurn = openTurn;
+        }
+        if (!Number.isFinite(targetTurn)) throw new Error(`fixture: no open turn for steered follow-up in ${sessionId}`);
+      }
+      const userEvent = emit(sessionId, 'user/message', {
+        id: `msg_${entry.requestId}`,
+        role: 'user',
+        source: { kind: 'user', rpcId: entry.requestId },
+        content: entry.content,
+      });
+      return {
+        sessionId,
+        mode,
+        turn: targetTurn,
+        requestId: entry.requestId,
+        text: contentText(entry.content),
+        event: userEvent,
+      };
+    },
     /** Replace the user-invocable skill catalog `listSkills` reports. */
     setSkills(next) {
       skills = Array.isArray(next)

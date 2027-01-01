@@ -33,13 +33,13 @@ The checks recorded in this repository were run in this environment:
 | Component | Version used |
 | --- | --- |
 | OS | Linux (Fedora-based distribution) |
-| Node.js | 22.22.2 |
+| Node.js | 22.22.2 for the shared toolkit and Pi host; 24.22.3 for the DSH 0.4 host and the v1.6.0/v1.6.1 suite verification |
 | Android build JDK | Temurin 17.20.1 (`JAVA_HOME`) |
 | Android SDK | Platform 37 (`android-37.0`), build-tools 36.0.0 |
 | Gradle | 9.6.0 (via the included wrapper) |
-| Android device | ASUS `ASUS_AI2302` Android 15 (API 35) testing phone for v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (the daily Android 17 phone was unavailable to QA; the user verified the v1.5 Android 17 local-network permission path on it, and it is unchanged in v1.5.1 and v1.5.2); Android 15 (API 35) phone for the v1.0 record |
-| DSH (v1.5.2 fixtures; v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | DSH 0.2.1-rc.2: the user's live host on 3083 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/chat checks (the v1.5.1 live helper was reloaded through `install-into-profile.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt; the v1.4 DSH launch investigation also used the live launcher logs and profile, an isolated profile copy for `dsh --profile web --dump-config` and the installer end-to-end run, and a historical launcher-log replay; the QA sandbox mounts `~/.dsh` read-only), isolated fresh hosts for the v1.0 record and connection-fix reproduction, an isolated protocol-faithful DSH QA host over the fake `DshServices` seam for live updates, host-policy changes, downloads, custom answers, autocomplete, re-entry work details, default-thinking checks and the v1.5.2 host-command/`session.command`/plan-Markdown checks, and isolated real-DSH copies for the v1.5 new-chat default/reload and new-chat stall investigation. For v1.5.2 only the isolated fixture host was used; the live DSH host was not reloaded, restarted or prompted (its LAN discovery entry was left untouched and `/info` answered before and after) |
-| Pi (v1.5.2 fixtures; v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | Pi 1.4.0: the live AgentLAN Pi host on 7691 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/history checks (no model loaded; the v1.5.1 host was restarted through `serve.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt), plus an isolated Pi QA host over the stub `pi` for the unsupported and fallback states, the v1.4 Small/Normal/Large text-size fixture chat, the v1.5 download/custom-answer fixtures, the v1.5.1 autocomplete/re-entry fixtures and the v1.5.2 `compact`/host-command checks; an isolated Pi test host with 24 chats for the v1.5 desktop page layout; a local model was used in v1.0 only after owner approval. For v1.5.2 only the stub-Pi fixture host was used; no live Pi host was started or prompted |
+| Android device | ASUS `ASUS_AI2302` Android 15 (API 35) testing phone for v1.6.1, v1.6.0, v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (the daily Android 17 phone was unavailable to QA; the user verified the v1.5 Android 17 local-network permission path on it, and it is unchanged in v1.5.1 and v1.5.2); Android 15 (API 35) phone for the v1.0 record |
+| DSH (v1.5.2 fixtures; v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | DSH 0.2.1-rc.2: the user's live host on 3083 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/chat checks (the v1.5.1 live helper was reloaded through `install-into-profile.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt; the v1.4 DSH launch investigation also used the live launcher logs and profile, an isolated profile copy for `dsh --profile web --dump-config` and the installer end-to-end run, and a historical launcher-log replay; the QA sandbox mounts `~/.dsh` read-only), isolated fresh hosts for the v1.0 record and connection-fix reproduction, an isolated protocol-faithful DSH QA host over the fake `DshServices` seam for live updates, host-policy changes, downloads, custom answers, autocomplete, re-entry work details, default-thinking checks and the v1.5.2 host-command/`session.command`/plan-Markdown checks, and isolated real-DSH copies for the v1.5 new-chat default/reload and new-chat stall investigation. For v1.5.2 only the isolated fixture host was used; the live DSH host was not reloaded, restarted or prompted (its LAN discovery entry was left untouched and `/info` answered before and after). For v1.6.0 and v1.6.1, a current-source fixture host over the fake `DshServices` seam was used, plus the opt-in isolated real DSH 0.4 tests in the Node suites; the live DSH host/profile was not reloaded or prompted for v1.6.1 and no model was loaded. |
+| Pi (v1.5.2 fixtures; v1.5.1, v1.5, v1.4, v1.3 and v1.2 connection checks; v1.0 live check) | Pi 1.4.0: the live AgentLAN Pi host on 7691 for the v1.5.1, v1.5, v1.4, v1.3 and v1.2 read-only connection/history checks (no model loaded; the v1.5.1 host was restarted through `serve.sh` and verified read-only on `/info`/`hello`/`session.autocomplete`, with no prompt), plus an isolated Pi QA host over the stub `pi` for the unsupported and fallback states, the v1.4 Small/Normal/Large text-size fixture chat, the v1.5 download/custom-answer fixtures, the v1.5.1 autocomplete/re-entry fixtures and the v1.5.2 `compact`/host-command checks; an isolated Pi test host with 24 chats for the v1.5 desktop page layout; a local model was used in v1.0 only after owner approval. For v1.5.2 only the stub-Pi fixture host was used; no live Pi host was started or prompted. The v1.6.0 and v1.6.1 checks used the stub-Pi fixture and no live Pi host or model. |
 | Local model router (v1.4 DSH launch investigation only) | The live `~/.config/local-ai/swift_inference.py` manager and a dummy HTTP router on a free loopback port with private state/preset files; the live router and DSH were never touched |
 | Launcher-icon generation (offline, not part of app tests) | Local Qwen Image 2.1 Turbo model (Sakura Qwen Image 2.1 Turbo deployment, ComfyUI 0.37.0); source glyph M2, seed 20261241; weights not distributed with AgentLAN |
 
@@ -119,8 +119,10 @@ source scripts/env.sh
   payload, the v1.5 `fileDownload`/`questionCustomAnswers` capabilities and
   their fields, the v1.5.1 `autocomplete` capability and its composer
   candidate/trigger decoding, the v1.5.2 `hostCommands` capability,
-  `session.command` and `include`/`label`/`detailFormat` decoding, 24
-  capability keys and 18 commands), auth and PIN storage, connection store,
+  `session.command` and `include`/`label`/`detailFormat` decoding, the v1.6
+  `agentTeams`/`TeamState`/`team` and tool-result fields, the v1.6.1
+  `queue`/`steer` capabilities and `session.prompt` `delivery`/`queued`
+  fields, 27 capability keys and 18 commands), auth and PIN storage, connection store,
   offline cache and drafts, discovery parsing/tracker/diagnostics/errors, UI
   state, chat state and controller logic (work-details grouping, DSH headers
   and real run/turn timing, delivery-tick state priority, thinking resolution,
@@ -141,7 +143,16 @@ source scripts/env.sh
   notification state and chat-list Working transitions, the v1.5.1 composer
   autocomplete query/insertion contract, the expanded-composer height floor
   and per-logical-line code highlighting.
-  Verified: **765 tests in 65 test classes**, 0 failures/errors/skipped.
+  Current release: **833 tests in 69 test classes**, 0 failures, 0 errors,
+  0 skipped. v1.6.1 adds `ui/chat/ComposerActionTest` and
+  `ui/chats/ChatListRefreshGateTest`, and extends `ui/chat/WorkDetailsTest`
+  (chronological split groups, fold plan, final/temporary replies, reveal and
+  timing), `ui/chat/ChatControllerTest` (follow-up validation/delivery,
+  notices, command routing, no optimistic bubble), `ui/chat/ChatStateTest`,
+  `data/SettingsStoreTest`, `ui/chats/ChatListControllerTest`,
+  `proto/ProtocolTest` and `AppVersionTest` (1.6.1/11). The v1.6.0 Team/tool
+  additions remain.
+  The v1.5.2 record was 765 tests in 65 test classes, 0 failures/errors/skipped.
   v1.5.2 added `ui/chat/PlanMarkdownTest` (6) and extended
   `ui/chat/ChatControllerTest`, `proto/HostCommandsTest`,
   `proto/ProtocolTest` (24 capability keys, 18 commands; `session.command`,
@@ -186,62 +197,46 @@ source scripts/env.sh
   errors (26 warnings, 2 hints; 28 issues)**. The 26 warnings are
   `NewerVersionAvailable` (8), `GradleDependency` (8), `UseKtx` (5),
   `AndroidGradlePluginVersion` (2), `ApplySharedPref` (2 in `PinVault.kt`) and
-  `ObsoleteSdkInt` (1); the 2 hints are `AutoboxingStateCreation`. No
-  v1.5.2-touched file adds an error or a new warning.
+  `ObsoleteSdkInt` (1); the 2 hints are `AutoboxingStateCreation`. The v1.6.1
+  release reports the same 0 errors, 26 warnings and 2 hints (28 issues);
+  no v1.6.1-touched file adds an error or a new warning.
 - **Debug and test APKs** (`:app:assembleDebug`, `:app:assembleDebugAndroidTest`):
-  `app/build/outputs/apk/debug/app-debug.apk` (41,757,925 bytes in both the
-  device-QA build and the clean release-tree build; SHA-256
-  `decc1871a78e5b95a0443658bbfcbbbc1272eaac32fa631be586c2c1dc163b51`) and
+  for the v1.6.1 release, `app/build/outputs/apk/debug/app-debug.apk`
+  (42,020,069 bytes; SHA-256
+  `4c6f900ae864db375083a8f3d7dae9749ba7215fcd14ffee9b219458ccf473c4`) and
   `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`
-  (3,236,652 bytes; SHA-256
-  `481db3917da82343faf97d98caedfed0e360c2592dbf5eaf1079fac8dccea875`, identical
-  in the device-QA and clean release-tree builds). Android's application
-  id is `dev.agentlan.mobile` (label AgentLAN, versionName 1.5.2, versionCode 9,
+  (3,859,022 bytes; SHA-256
+  `f1abca7f52ce6b631773e2284ea92fd62db24a02f75ba5ca89faadcb34609b16`). The
+  debug APK was unchanged by the final test-only fixes; the androidTest APK
+  changed across the QA reruns. Android's application id is
+  `dev.agentlan.mobile` (label AgentLAN, versionName 1.6.1, versionCode 11,
   minSdk 29, targetSdk 37, compileSdk 37).
 - **Instrumented Compose UI tests** (`app/src/androidTest/kotlin/dev/agentlan/mobile/`):
-  **281 tests in 30 classes**: chat list
-  (`ui/chats/ChatListContentTest.kt`, 17), chat-list notifications
-  (`ui/chats/ChatListScreenNotificationTest.kt`, 2), workspace picker
-  (`ui/workspaces/WorkspacePickerContentTest.kt`, 13), native chat
-  (`ui/chat/ChatContentTest.kt`, 27), approval sheet
-  (`ui/chat/ApprovalSheetContentTest.kt`, 16), question custom answers
-  (`ui/chat/QuestionCustomAnswersUiTest.kt`, 8), composer autocomplete
-  (`ui/chat/AutocompleteUiTest.kt`, 12), whole-plan Markdown
-  (`ui/chat/PlanMarkdownUiTest.kt`, 4), composer placeholder and expansion
-  (`ui/chat/ComposerUiTest.kt`, 6), settings
-  (`ui/settings/SettingsContentTest.kt`, 28), chat deep links
-  (`ui/chat/ChatScreenDeepLinkTest.kt`, 1), gallery QR decoding
-  (`ui/scanner/GalleryQrDecoderTest.kt`, 1), theme content colour
-  (`ui/theme/ThemeContentColorTest.kt`, 2), markdown view
-  (`ui/chat/MarkdownViewTest.kt`, 9), thinking UI (`ui/chat/ThinkingUiTest.kt`,
-  8), work details UI (`ui/chat/WorkDetailsUiTest.kt`, 17), message chrome
-  (`ui/chat/MessageChromeUiTest.kt`, 7), user-message navigation
-  (`ui/chat/UserMessageNavigationUiTest.kt`, 10), user-bubble layout
-  (`ui/chat/UserBubbleLayoutUiTest.kt`, 2), Agent Teams transcript
-  (`ui/chat/AgentTeamTranscriptUiTest.kt`, 2), chat downloads
-  (`ui/chat/ChatDownloadUiTest.kt`, 5), MediaStore downloads
-  (`net/MediaStoreDownloadsTest.kt`, 1), connect permissions
-  (`ui/connect/ConnectContentTest.kt`, 18), alert notifications
-  (`service/AlertNotificationsTest.kt`, 3), keyboard resume
-  (`ui/KeyboardResumeUiTest.kt`, 3), chat scroll
-  (`ui/chat/ChatScrollUiTest.kt`, 30), action symbol sizes
-  (`ui/chat/ChatActionSymbolSizeTest.kt`, 6), sandbox display
-  (`ui/settings/SandboxPolicyContentTest.kt`, 7), agent updates
-  (`ui/chat/AgentUpdateUiTest.kt`, 7) and whole-app text sizes
-  (`ui/TextSizeUiTest.kt`, 9); fixtures are in `ui/Fixtures.kt` and
+  the v1.6.1 release has **321 tests in 34 classes**; the v1.6.1
+  additions are `ui/chat/ComposerMenuUiTest.kt` (long-press menu order,
+  descriptions, one-shot actions, accessibility custom actions, disabled rows,
+  legacy no-menu and no outside-tap popup assertion), `ui/chat/FoldedRepliesUiTest.kt`
+  (temporary-reply folding and reveal) and extended
+  `ui/chats/ChatListContentTest.kt` (pull-to-refresh, single flight, cooldown,
+  syncing arrow descriptions and indicator), `ui/chat/WorkDetailsUiTest.kt`
+  and `ui/chat/ChatContentTest.kt` (chronological split groups,
+  `Replies After Collapse`, reveal and separators), and
+  `ui/settings/SettingsContentTest.kt` (Composer section, `Replies After
+  Collapse`, Verbose hiding). The earlier v1.5.2 run was 281 tests in 30
+  classes (section 5.11). Fixtures are in `ui/Fixtures.kt` and
   `ui/chat/ChatFixtures.kt`. They run on a connected device or emulator with
   the runner `androidx.test.runner.AndroidJUnitRunner`. On the ASUS Android 15
-  testing phone the authoritative raw run for the final v1.5.2 build was:
+  testing phone the authoritative raw run for the final v1.6.1 androidTest APK
+  was:
 
   ```sh
   adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner
   ```
 
-  Result: `OK (281 tests)`, 0 failures, Time 251.889s, exit 0, 30 classes. The
-  supplementary `:app:connectedDebugAndroidTest` XML for the same APKs reports
-  `tests=281 failures=0 errors=0 skipped=0`; Gradle exited 1 only because of
-  the wireless-serial `:` caveat below, and UTP uninstalled both packages after
-  the run (the app was reinstalled fresh for the final manual check).
+  Result: `OK (321 tests)`, 0 failures, Time 285.206s, 34 classes. The v1.5.2
+  authoritative run was `OK (281 tests)` in 30 classes (supplementary
+  connected-test XML `tests=281 failures=0 errors=0 skipped=0`; Gradle exited 1
+  only because of the wireless-serial `:` caveat below).
   **Tooling caveat:** Gradle's `:app:connectedDebugAndroidTest` can exit
   non-zero for a wireless debugging serial that contains `:` (AGP 9.4.0 / UTP
   percent-encoding mismatch); the device XML/report and the raw `am instrument`
@@ -249,7 +244,7 @@ source scripts/env.sh
   a serial.
 
 **Launcher icon.** The app icon is the monochrome lazy-robot adaptive icon,
-unchanged in v1.1, v1.2, v1.3, v1.4, v1.5, v1.5.1 and v1.5.2: the dark-surface variant (mint
+unchanged in v1.1 through v1.6.1: the dark-surface variant (mint
 `#57c896` glyph on `#0b1a14`) is shipped as the 15
 `app/src/main/res/drawable-*/ic_launcher_agentlan_{foreground,background,monochrome}.png`
 layers wired by `app/src/main/res/drawable-v26/ic_launcher_agentlan.xml`, and
@@ -257,7 +252,7 @@ the white-alpha `monochrome` layer serves Android 13+ themed icons. The
 light-surface alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
 switch app icons with the system theme. See
-[assets/icon/README.md](../assets/icon/README.md). The v1.5.2 build still carries
+[assets/icon/README.md](../assets/icon/README.md). The v1.6.1 release carries
 the `background`, `foreground` and `<monochrome>` layers, 15 PNG layers in 5
 densities, and all 5 monochrome PNGs are gray-only (0 non-gray of 47,873 px);
 the v1.0 device icon check remains the device verification.
@@ -281,33 +276,26 @@ export AGENTLAN_RELEASE_KEY_PASSWORD=...
 ```
 
 `:app:assembleRelease` builds the non-debuggable release variant (versionName
-1.5.2, versionCode 9, targetSdk 37) at
+1.6.1, versionCode 11, targetSdk 37) at
 `app/build/outputs/apk/release/app-release.apk`. The
 release signing config is defined in `app/build.gradle.kts` and reads the four
 `AGENTLAN_RELEASE_*` environment variables; when any of them is missing, the
 release APK is built unsigned, so no key material or password is stored in the
 repository. Keep the keystore and its passwords outside the repository; losing
 the key prevents future APKs from installing as updates over this build (the
-user would have to uninstall first). The v1.5.2 release publishes
-`AgentLAN-v1.5.2.apk` with an `AgentLAN-v1.5.2.apk.sha256` checksum file,
-signed with the same release key as v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 and
-v1.0. From a clean copy of the release tree the release APK is 32,855,766
-bytes, SHA-256
-`ce32c55b7ddbcf40d3993b89ffdd4610470cbf7ab4583918b527a3d09eb4bef7`; two
-independent clean builds from clean exports without `.git` produced
-byte-identical APKs (matching the published v1.5.1 asset, whose
-`META-INF/version-control-info.textproto` records `NO_SUPPORTED_VCS_FOUND`; a
-build inside a git checkout embeds the checkout revision in that entry and
-has a different hash). The signed release APK
-also installed with `adb install -r` over the official v1.5.1 release on the
-ASUS Android 15 testing phone, keeping the original `firstInstallTime`, the
-saved connection and sealed PIN (connected without re-entering the PIN) and a
-changed appearance setting; the installed `base.apk` pulled back had the same
-SHA-256 as the release asset. The v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0
-releases and their `AgentLAN-v1.5.1.apk`, `AgentLAN-v1.5.apk`,
-`AgentLAN-v1.4.apk`, `AgentLAN-v1.3.apk`, `AgentLAN-v1.2.apk`,
-`AgentLAN-v1.1.apk` / `AgentLAN-v1.0.apk` assets remain available and
-unchanged.
+user would have to uninstall first). The latest public release is **v1.6.1**:
+`AgentLAN-v1.6.1.apk` with an `AgentLAN-v1.6.1.apk.sha256` checksum file,
+33,035,990 bytes, SHA-256
+`1f238410d1491ac322998b2f54b247f2d2bfcfc78d9b173d5fbebe0797b245d3`, signed with
+release certificate `ff761f60...ee63` (APK Signature Scheme v2) and built from
+clean exports without `.git` (`NO_SUPPORTED_VCS_FOUND` in
+`META-INF/version-control-info.textproto`); the three independent clean builds
+were byte-identical. The previous v1.6.0 release asset is 32,954,070 bytes,
+SHA-256 `1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`.
+The official v1.5.2 release to v1.6.0 release update was verified on the ASUS
+Android 15 testing phone (section 5.12); no v1.6.0 to v1.6.1 release-key
+update was run. The v1.6.0, v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 and
+v1.0 releases and their assets remain available and unchanged.
 
 ```sh
 apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
@@ -551,16 +539,33 @@ verification record):
 | `hosts/pi/test/autocomplete.test.js`, `command.test.js` (new), `host-basics.test.js` | `compact` built-in candidate/order/conflict; include gating and dynamic `hostCommands: false`; `session.command` `/compact` success text/instructions, headerless/unmatched lines without spawn, attachment refusal keeping the upload, busy run, RPC rejection vs protocol error, validation. |
 | `tests/conformance/dsh.test.mjs`, `pi.test.mjs` | Real DSH host: `include` autocomplete order/labels, `session.command` success/unmatched/export refusal/scripted error, plan-review `detailFormat`, `hostCommands` gating. Real Pi host: `compact` include order, `/compact` success and rejection results, unmatched lines, `hostCommands` gating. |
 
+### 4.8 Android and host test coverage (v1.6.1 additions)
+
+The v1.6.1 release extends the suites as follows (final counts: shared
+137, DSH 181, Pi 104, conformance 32, so 454 Node tests; 833 JVM tests in 69
+classes; 321 instrumented tests in 34 classes; see section 5.13):
+
+| Test file | What it checks |
+| --- | --- |
+| `app/src/test/.../ui/chat/ComposerActionTest.kt` (new) | Idle/running primary-button resolution and the full Send/Stop matrix; running empty draft shows Stop only when Stop is advertised, otherwise a disabled Send; running ready draft shows Send with the effective mode; fallback to the only supported mode without rewriting the saved preference; blocked, uploading/failed, offline, deleted, editing, over-limit and sending states; sending shows a disabled busy Send rather than Stop; legacy hosts keep Stop-replacing-Send and an empty menu; queue-only and steer-only hosts; menu order Queue/Steer/Stop, descriptions, enabled states, hidden unsupported rows and idle empty menu. |
+| `app/src/test/.../ui/chats/ChatListRefreshGateTest.kt` (new) | Pull-to-refresh accepted for the online idle populated list and empty body; rejected offline, loading, refreshing and while search is showing; 500 ms cooldown boundary; specified cooldown constants. |
+| `app/src/androidTest/.../ui/chat/ComposerMenuUiTest.kt` (new) | Long-press opens Queue/Steer/Stop in order and invokes the exact one-shot action; empty draft shows Stop and disables Queue/Steer; a blocked/disabled Send still opens the menu for Stop; unsupported modes hidden and legacy hosts have no menu or long-press; idle long-press does nothing; effective-mode descriptions; accessibility long-click and enabled custom actions; disabled custom actions are no-ops. The outside-tap popup assertion was removed after device testing showed Compose cannot inject an outside tap into the separate popup window; dismissal by outside tap/Back was verified manually. |
+| `app/src/test/.../ui/chat/WorkDetailsTest.kt`, `app/src/androidTest/.../ui/chat/WorkDetailsUiTest.kt`, `ui/chat/FoldedRepliesUiTest.kt`, `ui/chat/ChatContentTest.kt` | Chronological split groups at non-work items; groups split by user/plan/notice/agent-update/turn boundaries; stable keys and turn timing; only the final split group shows duration; final-answer detection, temporary replies and ownership; `Replies After Collapse` modes, Verbose hiding, timing gates, stopped/failed/steered/no-group cases; hidden replies and reveal via the owning group; visible-entry lists, separators and semantics after filtering. |
+| `app/src/test/.../ui/chat/ChatControllerTest.kt`, `ChatStateTest.kt`, `data/SettingsStoreTest.kt`, `ui/settings/SettingsContentTest.kt`, `proto/ProtocolTest.kt`, `AppVersionTest.kt`; `ui/chats/ChatListContentTest.kt`, `ui/chats/ChatListControllerTest.kt`, `OfflineCacheTest.kt` | Running prompt validation order and capability gates; queue/steer delivery only while running; no delivery on idle/edit/retry; queued result keeps the active run and shows the mode notice; no optimistic bubble; busy errors keep the draft; slash command routing while running; Stop uses `sessionStop`; `sendWhileWorking`/`foldedReplies` persistence, fallback and live application; Settings Composer section and `Replies After Collapse` row hidden in Verbose; 27 capability keys and 18 commands; 1.6.1/11; pull-to-refresh and arrow syncing UI; single-flight refresh and error-preserving list behaviour; offline/cached transcript folding parity. |
+| Host tests: `hosts/shared/test`, `hosts/dsh/test`, `hosts/pi/test`, `tests/conformance` | Shared delivery parsing/validation/capability gates and prompt-result validator; DSH queue/steer mode forwarding, queued result and deterministic `userItemId`, durable user-item mapping, uploads consumed, Stop clearing pending inbox (including idle pending); Pi `streamingBehavior` followUp/steer, queued/handled/started dispositions, `queue_update`/`message_start` mapping, upload handling, Stop sending `clear_queue` before abort; cross-host busy-without-delivery compatibility, queued acceptance and stop-discard; capabilities `queue`/`steer`; no new command, error, event or item kind. |
+
 ## 5. Verification record
 
-The following results were observed for the **v1.5.2** release candidate on the
-final source. Commands are run from the repository root unless a `cd` is
-shown. The v1.5.1 device record is in section 5.10, the v1.5 record in section
-5.9, the v1.4 record in section 5.1, and the v1.3, v1.2, v1.1 and v1.0 records
-in sections 5.2, 5.3, 5.4 and 5.5; sections 5.6 and 5.7 record the v1.4 DSH
-launch investigation and local-ai router-state fix, section 5.8 the v1.5
-isolated DSH new-chat stall investigation and section 5.11 the v1.5.2 detailed
-device and release record.
+The table immediately below is the kept **v1.5.2** release-candidate record on
+that final source. Results for later versions are appended below it: the
+latest local **v1.6.1** record is section 5.13, and the **v1.6.0** release
+record is section 5.12. Commands are run from the repository root unless a
+`cd` is shown. The v1.5.1 device record is in section 5.10, the v1.5 record in
+section 5.9, the v1.4 record in section 5.1, and the v1.3, v1.2, v1.1 and v1.0
+records in sections 5.2, 5.3, 5.4 and 5.5; sections 5.6 and 5.7 record the
+v1.4 DSH launch investigation and local-ai router-state fix, section 5.8 the
+v1.5 isolated DSH new-chat stall investigation, and section 5.11 the v1.5.2
+detailed device and release record.
 
 | Check | Command | Result |
 | --- | --- | --- |
@@ -2026,6 +2031,188 @@ Limitations recorded for v1.5:
   block. The v1.6.0 release artifact, tag and push were produced after this QA
   record by the release task; the signed release update check above was part of
   that release task.
+
+### 5.13 v1.6.1 release verification record
+
+- **Scope and status.** v1.6.1 adds the Send/Stop composer matrix, the
+  `Send while working` setting and long-press Queue/Steer/Stop menu,
+  capability-gated queue/steer follow-ups, pull-to-refresh and a syncing
+  refresh arrow, removal of the Theme row from the server menu, chronological
+  Work details groups and the `Replies After Collapse` setting. The app is
+  **1.6.1/versionCode 11**; host package and hello versions stay `0.1.0`.
+  v1.6.1 is published as tag `v1.6.1` and a GitHub release with
+  `AgentLAN-v1.6.1.apk` and `AgentLAN-v1.6.1.apk.sha256`; the previous public
+  release is v1.6.0.
+  Raw QA evidence is local under `.local/dsh-0.4/qa-v161/` (report
+  `qa-report.md`, logs, dumps and unselected screenshots); six sanitised
+  captures are published in [verification/README.md](verification/README.md).
+  Main product docs were updated for v1.6.1 by the lead; host docs were
+  updated by the host implementation. No product source, live host, live
+  profile or model was changed by QA.
+- **Hardware and build.** ASUS `ASUS_AI2302` Android 15 (API 35), 1080x2400,
+  wireless ADB, with the QA fixture host over the fake DSH services seam
+  (`fixture-host.mjs`, seven synthetic chats, test PIN only). The previously
+  installed signed v1.6.0 release was uninstalled and the v1.6.1 debug and test
+  APKs installed fresh; debug app data was not preserved. The build-only SDK
+  workaround was to export `ANDROID_HOME` to the workspace's build-only SDK
+  directory before sourcing `scripts/env.sh` (the workspace `local.properties`
+  points at an absent SDK path). The command
+  `./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest`
+  returned BUILD SUCCESSFUL. JVM: **833 tests in 69 classes**, 0 failures,
+  0 errors, 0 skipped. Lint: **0 errors, 26 warnings, 2 hints**. Version
+  1.6.1/11 (build config, `AppVersionTest` and installed package). The debug APK
+  is 42,020,069 bytes, SHA-256
+  `4c6f900ae864db375083a8f3d7dae9749ba7215fcd14ffee9b219458ccf473c4`;
+  the final androidTest APK is 3,859,022 bytes, SHA-256
+  `f1abca7f52ce6b631773e2284ea92fd62db24a02f75ba5ca89faadcb34609b16`.
+  The debug APK did not change during the final test-only fixes. The
+  androidTest build contains 321 `@Test` methods in 34 classes.
+- **Host and Node suites.** QA ran under Node **v24.22.3** (`AGENTLAN_REAL_DSH`
+  set): shared **137/137**, DSH **181/181**, Pi **104/104**, conformance
+  **32/32**, and root `node --test` **454/454, 0 failed, 0 skipped**. The DSH
+  real test runs the installed DSH 0.4 CLI in an isolated temporary
+  `DSH_HOME`/profile with the current helper and asserts `/info` and `hello`
+  capabilities `queue:true`/`steer:true` (4.9 s). Protocol counts verified:
+  protocol 1, 8 errors, 18 commands, **27 capability keys** (last `queue`,
+  `steer`), 10 event types; no new command, error code or event type.
+  Coverage: shared `session.prompt` delivery parsing/validation (invalid values,
+  mutual exclusion with `editOf`/`retryOf`, capability gates) and optional
+  `queued`/`delivery` result validation; DSH mode forwarding, queued result
+  with active run id and deterministic `userItemId`, no new run at acceptance,
+  durable user-item mapping, uploads consumed, Stop clearing pending inbox
+  (including idle pending `stopped:false`); Pi `streamingBehavior`
+  `followUp`/`steer`, queued/handled/started dispositions, pending
+  `userItemId` mapping through `queue_update`/user `message_start`, upload
+  handling, and Stop sending `clear_queue` before `abort`; cross-host
+  conformance for busy-without-delivery, queued acceptance and stop-discard.
+- **Instrumented suite and test-only fixes.** Raw
+  `adb -s <phone> shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner`
+  on the final androidTest APK: **OK (321 tests), 0 failures, Time 285.206 s**
+  (34 classes). The raw runner prints `INSTRUMENTATION_CODE: -1` and exits 0;
+  the `OK (321 tests)` line is authoritative. Four device-only test
+  assumptions were found and fixed in androidTest code only (no product/debug
+  APK change): `AgentTeamTranscriptUiTest` assumed one `Think` node although
+  split groups now expose three (scoped to the item id),
+  `ChatListContentTest` looked for `refresh-icon` in the merged tree
+  (`useUnmergedTree = true`), `ComposerMenuUiTest` compared popup-local and
+  main-window bounds (removed; manual screen bounds confirmed the menu is
+  above and end-aligned), and the menu's outside-tap assertion was removed
+  because Compose test injection cannot reach the separate popup window on the
+  device (manual outside tap and Back dismiss correctly; product behavior
+  confirmed). The run history was 317/321, then 320/321 twice, then 321/321;
+  only `AgentTeamTranscriptUiTest.kt`, `ChatListContentTest.kt` and
+  `ComposerMenuUiTest.kt` changed. The final installed test APK hash is the
+  one above.
+- **Release asset and clean builds.** The signed v1.6.1 APK was built after QA
+  from two independent clean exports under `.release-v1.6.1/export-a` and
+  `export-b` (463 files each; no `.git`, `.local`, release directories, build
+  caches, keys, APKs or QA/runtime data), and then from a third clean export of
+  the final release tree after the release docs and screenshots were added
+  (469 files). All `./gradlew --offline :app:assembleRelease` runs completed
+  with BUILD SUCCESSFUL and produced byte-identical APKs: **33,035,990 bytes**, SHA-256
+  `1f238410d1491ac322998b2f54b247f2d2bfcfc78d9b173d5fbebe0797b245d3`.
+  Verification passed: APK Signature Scheme v2 true (v1/v3/v3.1/v4 false),
+  one signer with release certificate SHA-256
+  `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`, DN
+  `CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX`;
+  `zipalign -c -v 4` Verification successful; `aapt2 dump badging` package
+  `dev.agentlan.mobile`, versionName 1.6.1, versionCode 11, minSdk 29, targetSdk
+  37, compileSdk 37, label AgentLAN, non-debuggable; and
+  `META-INF/version-control-info.textproto` = `NO_SUPPORTED_VCS_FOUND`. The
+  release signing variables were loaded from the local private credentials
+  file, never printed or copied into the tree. Assets are in
+  `.release-v1.6.1/assets/` (`AgentLAN-v1.6.1.apk` and an 86-byte
+  `.sha256` with two spaces and the filename; `sha256sum -c` OK), with evidence
+  in `.release-v1.6.1/release-evidence.md`, `apk-verification.txt` and
+  `lead-final-build.log`. No
+  v1.6.0 to v1.6.1 release-key device update was run and the ASUS phone was not
+  touched by the release build; the debug APK remains the device-verified
+  artifact for feature QA.
+- **Manual device QA.** On the debug APK with the fixture host: running+empty
+  shows Stop (`Stop response`); running+non-empty shows Send (`Send, queue for
+  after the current reply` / `Send, steer the running reply`); long-press opens
+  Queue/Steer/Stop above and end-aligned to the button (screen bounds menu
+  `(733,1648,1041,2088)` vs button `(909,2163,1041,2295)`), with Queue/Steer
+  disabled for an empty draft and all rows enabled with a draft; outside tap
+  and Back dismiss. Default Queue send records `mode:'queue'`, shows
+  `Queued for after the current reply.`, clears the draft, keeps the active run
+  and adds no optimistic bubble; a one-shot Steer from the menu records
+  `mode:'steer'` with `Sent to steer the running reply.` and does not change
+  the setting; a delivered steer user item appears with the returned id. The
+  Steer setting persists in `settings.json`, survives force-stop/relaunch,
+  applies to an open Running chat, and was restored to Queue afterwards. A
+  forced busy error shows `The chat is already working.`, keeps the draft and
+  records no prompt. Stop (primary and menu) clears pending queue/steer input
+  (`clearedInbox` recorded, inbox empty, later delivery rejected); a settled
+  stopped turn shows Stopped headers with its temporary reply visible.
+  Chat-list pull-to-refresh triggers exactly one `sessions.list` and the arrow
+  announces `Refreshing chats` then `Refresh chats`; arrow refresh also adds
+  exactly one call; a pull while search is active makes no request; search
+  works. The Connections sheet from the server chip has zero Theme/System/
+  Light/Dark nodes and still has Settings; Settings > Appearance keeps its
+  theme rows. Settings order is Chat display, Composer, Notifications;
+  `Send while working` and `Replies After Collapse` dialogs and persistence
+  work; Verbose hides the Replies row while keeping its saved value; settings
+  were restored to defaults. Work details: running chat shows work → temporary
+  reply → work in order; completed two-exchange chat hides temporary replies
+  and shows `Completed` / final `Completed in 1 second`; expanding the owner
+  reveals its tool member and the temporary reply at the chronological
+  top-level position; All replies shows the temporary replies with groups
+  collapsed; Verbose expands all and hides the Replies row; On next message
+  hides the older exchange's temporary reply and keeps the latest visible;
+  Stopped/Failed headers show with temporary replies visible; steered input
+  splits at the user bubble and keeps the temporary reply; a replies-only chat
+  shows both replies with no group; a plan update keeps plan Markdown and the
+  agent update top-level, hides the temporary reply and shows the final answer.
+  History reopen, in-session disconnect, cold offline cache and reconnect
+  reproduce the same presentation. No live host or model was used; the fixture
+  host was stopped (ports 3997/3999 closed), heads-up notifications were
+  restored, Theme remained System, and the debug app plus test package were
+  left installed.
+- **Protocol and backward compatibility.** Additive protocol 1 fields verified
+  in code/tests and on the fixture wire: capabilities `queue`/`steer`
+  (26th/27th), optional `session.prompt.delivery` (`queue`/`steer`), optional
+  result `queued`/`delivery`; an old running prompt without `delivery` still
+  returns `busy`; `delivery` with `editOf`/`retryOf` is rejected; no new
+  command, error, event or item kind. Shared validation gates delivery on
+  capabilities; Android hides the follow-up menu and keeps Stop fallback for
+  hosts without queue/steer and never sends `delivery` while idle or
+  unsupported (JVM/Compose tests). DSH/Pi conformance covers busy-without-
+  delivery and queued acceptance. Chronological grouping and folding use only
+  existing transcript items and run data; no protocol change was made for
+  them and host transcript behaviour is unchanged.
+- **Version, docs and scope check.** App 1.6.1/versionCode 11; host package
+  versions unchanged (`hosts/dsh` 0.1.0, `hosts/pi` 0.1.0; `hosts/shared`
+  1.0.0). After QA, v1.6.1 was published as tag `v1.6.1` and a GitHub release
+  with the signed APK and checksum; `RELEASE-NOTES.md` is the v1.6.1 release
+  record and the release body. The workspace has no `.git`, so QA's own scope
+  had no VCS diff/tag check; publishing used a fresh clone of `main`. QA wrote
+  only under `.local/dsh-0.4/qa-v161/`; the live DSH Web
+  listener on 3080/3083 was not restarted or modified and its profile still
+  runs the v1.6.0 helper. Host docs are updated for v1.6.1
+  (`docs/host-protocol.md`, `docs/adding-harnesses.md`, `hosts/shared/README.md`,
+  `hosts/dsh/README.md`, `hosts/pi/README.md`, `tests/conformance/README.md`);
+  the lead updated `README.md`, `docs/product-brief.md` section 26,
+  `docs/install.md`, `docs/theme.md` section 14, `docs/README.md`,
+  `docs/v1.1-interaction-spec.md`, `docs/verification/README.md`,
+  `app/README.md`, `RELEASE-NOTES.md` and this section.
+- **Limitations.** QA ran only on the ASUS Android 15 phone; Android 17 was not
+  re-run. Feature checks were fixture-driven with synthetic chats and timings;
+  no live DSH/Pi host or model was used, the live profile was not activated and
+  the live DSH helper remains v1.6.0. Legacy no-queue/steer host fallback was
+  verified by JVM/Compose tests, not a separate legacy device fixture. The
+  menu's custom accessibility actions and the refresh arrow rotation were
+  verified by Compose tests and device content descriptions/indicator, not by
+  device uiautomator custom-action or rotation measurements. The outside-tap
+  popup dismissal has no automated Compose assertion after the device-only
+  limitation above; it was verified manually. The release APK was verified by
+  clean builds, signature, `zipalign`, badging and checksum; no v1.6.0 to
+  v1.6.1 release-key update, live-profile activation or live model run was
+  performed. Six sanitised v1.6.1 screenshots were published; raw QA evidence
+  remains local. The debug key differs from the v1.6.0 release key, so the ASUS
+  install was fresh and debug app data was not preserved. No
+  unrelated regressions were observed: existing suites and manual search,
+  plan, settings, theme and offline flows passed.
 
 ## 6. Device and live verification rules
 

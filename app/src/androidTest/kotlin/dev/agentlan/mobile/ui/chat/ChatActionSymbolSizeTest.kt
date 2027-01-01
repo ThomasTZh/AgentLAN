@@ -206,16 +206,27 @@ class ChatActionSymbolSizeTest {
 
         assertGlyphSize("attach-button", "attach-button-glyph", ChatActionSizing.ComposerGlyph)
         assertGlyphSize("remove-attachment-a1", "remove-attachment-a1-glyph", ChatActionSizing.ComposerGlyph)
-        assertGlyphSize("stop-button", "stop-button-glyph", ChatActionSizing.ComposerGlyph)
+        // Running with a non-empty draft shows Send with the effective mode.
+        assertGlyphSize("send-button", "send-button-glyph", ChatActionSizing.ComposerGlyph)
         assertComposerCentered("attach-button", "attach-button-glyph")
-        assertComposerCentered("stop-button", "stop-button-glyph")
-        rule.onNodeWithTag("stop-button").assertContentDescriptionEquals("Stop response")
+        assertComposerCentered("send-button", "send-button-glyph")
+        rule.onNodeWithTag("send-button").assertContentDescriptionEquals("Send, queue for after the current reply")
         rule.onNodeWithTag("attach-button").assertContentDescriptionEquals("Add attachment")
         rule.onNodeWithTag("remove-attachment-a1").assertContentDescriptionEquals("Remove note.txt")
 
-        // Settling the run swaps Stop back to Send; the Send glyph uses the same
+        // Running with an empty draft shows the Stop glyph at the same size/target.
+        holder.value = holder.value.copy(
+            composer = ComposerState(text = ""),
+            activeRun = ActiveRun("r1", 1),
+        )
+        rule.waitForIdle()
+        assertGlyphSize("stop-button", "stop-button-glyph", ChatActionSizing.ComposerGlyph)
+        assertComposerCentered("stop-button", "stop-button-glyph")
+        rule.onNodeWithTag("stop-button").assertContentDescriptionEquals("Stop response")
+
+        // Settling the run swaps back to Send; the Send glyph uses the same
         // composer size and touch target.
-        holder.value = holder.value.copy(activeRun = null)
+        holder.value = holder.value.copy(activeRun = null, composer = ComposerState(text = "Draft"))
         rule.waitForIdle()
         assertGlyphSize("send-button", "send-button-glyph", ChatActionSizing.ComposerGlyph)
         assertComposerCentered("send-button", "send-button-glyph")
@@ -238,8 +249,21 @@ class ChatActionSymbolSizeTest {
             px(1.dp),
         )
 
-        // A running chat replaces Send with Stop at the same centered position.
+        // A running chat with a draft keeps Send (follow-up mode) centered.
         holder.value = holder.value.copy(activeRun = ActiveRun("r1", 1))
+        rule.waitForIdle()
+        assertComposerCentered("attach-button", "attach-button-glyph")
+        assertComposerCentered("send-button", "send-button-glyph")
+        assertEquals(
+            "Add and Send (follow-up) must share one vertical center",
+            touchCenterY("attach-button"),
+            touchCenterY("send-button"),
+            px(1.dp),
+        )
+        rule.onNodeWithTag("send-button").assertContentDescriptionEquals("Send, queue for after the current reply")
+
+        // A running chat with an empty draft shows Stop at the same centered position.
+        holder.value = holder.value.copy(composer = ComposerState(text = ""))
         rule.waitForIdle()
         assertComposerCentered("attach-button", "attach-button-glyph")
         assertComposerCentered("stop-button", "stop-button-glyph")

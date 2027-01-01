@@ -60,9 +60,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.agentlan.mobile.alerts.ChatDeepLink
 import dev.agentlan.mobile.data.ConnectionsFile
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.OfflineCache
 import dev.agentlan.mobile.data.SavedConnection
-import dev.agentlan.mobile.data.ThemeMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.Protocol
 import dev.agentlan.mobile.proto.SessionSummary
@@ -97,15 +98,15 @@ fun ChatListScreen(
     connection: SavedConnection,
     connections: ConnectionsFile,
     cache: OfflineCache,
-    themeMode: ThemeMode,
     workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    sendWhileWorking: FollowUpMode = FollowUpMode.QUEUE,
+    foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     onSwitchConnection: (String) -> Unit,
     onEditConnection: (SavedConnection) -> Unit,
     onRemoveConnection: (SavedConnection) -> Unit,
     onAddConnection: () -> Unit,
     onReconnect: () -> Unit,
-    onThemeChange: (ThemeMode) -> Unit,
     onOpenSettings: () -> Unit = {},
     deepLink: ChatDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {},
@@ -275,6 +276,8 @@ fun ChatListScreen(
             focusInteractionId = focusInteractionId,
             workDetailsMode = workDetailsMode,
             collapseTiming = collapseTiming,
+            sendWhileWorking = sendWhileWorking,
+            foldedReplies = foldedReplies,
             onSessionHistory = { sessionId, summary, activeRun ->
                 controller.observeHistory(sessionId, summary, activeRun)
             },
@@ -468,37 +471,6 @@ fun ChatListScreen(
                 Spacer(Modifier.height(14.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    "Theme",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ThemeMode.entries.forEach { mode ->
-                        val selected = mode == themeMode
-                        val label = when (mode) {
-                            ThemeMode.SYSTEM -> "System"
-                            ThemeMode.LIGHT -> "Light"
-                            ThemeMode.DARK -> "Dark"
-                        }
-                        TextButton(
-                            onClick = { onThemeChange(mode) },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            ),
-                        ) {
-                            Text(
-                                if (selected) "● $label" else label,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
                 TextButton(
                     onClick = {
                         showConnections = false

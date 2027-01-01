@@ -81,6 +81,8 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal(info.body.capabilities.hostCommands, true);
   assert.equal(info.body.capabilities.agentTeams, true);
+  assert.equal(info.body.capabilities.queue, true);
+  assert.equal(info.body.capabilities.steer, true);
   assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
@@ -1912,4 +1914,133 @@ test('DSH: tool result attachment metadata, bounded output and error.reason reac
   assert.equal(big.tool.outputSize, 262150);
   assert.match(big.text, /\[Output truncated by AgentLAN: showing first 262144 of 262150 characters\.\]$/);
   assert.equal(big.tool.output, big.text);
+});
+
+test('DSH: queue/steer follow-ups keep the active run, map user items and stop discards pending input', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  assert.equal(client.hello.capabilities.queue, true);
+  assert.equal(client.hello.capabilities.steer, true);
+  await openSession(client, 's1');
+
+  const first = await client.request('session.prompt', { sessionId: 's1', text: '[hold] first run' });
+  await waitForEvent(client, (message) => message.type === 'run' && message.status === 'started' && message.runId === first.runId);
+  while (!env.fixture.holds('s1')) await sleep(5);
+
+  const queued = await client.request('session.prompt', {
+    sessionId: 's1',
+    text: 'queued follow-up',
+    delivery: 'queue',
+  });
+  assert.equal(queued.sessionId, 's1');
+  assert.equal(queued.runId, first.runId);
+  assert.equal(queued.queued, true);
+  assert.equal(queued.delivery, 'queue');
+  assert.match(queued.userItemId, /^user_req_/);
+  assert.equal(env.fixture.calls.prompt.at(-1).mode, 'queue');
+
+  const steered = await client.request('session.prompt', {
+    sessionId: 's1',
+    text: 'steer follow-up',
+    delivery: 'steer',
+  });
+  assert.equal(steered.runId, first.runId);
+  assert.equal(steered.queued, true);
+  assert.equal(steered.delivery, 'steer');
+  assert.equal(env.fixture.calls.prompt.at(-1).mode, 'steer');
+  assert.equal(env.fixture.inbox('s1').nextTurn.length, 1);
+  assert.equal(env.fixture.inbox('s1').nextStep.length, 1);
+
+  // No optimistic item and no new run at acceptance.
+  await sleep(30);
+  const during = await openSession(client, 's1');
+  assert.equal(during.activeRun.runId, first.runId);
+  assert.equal(
+    during.transcript.items.some((item) => item.id === queued.userItemId || item.id === steered.userItemId),
+    false,
+  );
+  assert.deepEqual(
+    client.allMessages().filter((message) => message.type === 'run' && message.status === 'started').map((message) => message.runId),
+    [first.runId],
+  );
+
+  // Steer delivers into the same turn/run and publishes the returned id.
+  env.fixture.deliverFollowUp('s1', { mode: 'steer' });
+  const steerTranscript = await waitForEvent(
+    client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === steered.userItemId),
+  );
+  const steerItem = steerTranscript.items.find((item) => item.id === steered.userItemId);
+  assert.equal(steerItem.text, 'steer follow-up');
+  assert.equal(steerItem.runId, first.runId);
+  assert.equal('delivery' in steerItem, false, 'follow-up items do not retarget the active run tick');
+
+  // Queue admitted after the first turn starts a new DSH turn/AgentLAN run.
+  env.fixture.finishHeld('s1');
+  await waitForEvent(client, (message) => message.type === 'run' && message.runId === first.runId && message.status === 'finished');
+  env.fixture.deliverFollowUp('s1', { mode: 'queue' });
+  const queuedStart = await waitForEvent(
+    client,
+    (message) => message.type === 'run' && message.status === 'started' && message.runId !== first.runId,
+  );
+  // The seeded session already contains turn 1, the held prompt used turn 2,
+  // and the queued follow-up starts a new DSH turn 3 / AgentLAN run.
+  assert.equal(queuedStart.runId, 'run_turn_3');
+  const queuedTranscript = await waitForEvent(
+    client,
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === queued.userItemId),
+  );
+  const queuedItem = queuedTranscript.items.find((item) => item.id === queued.userItemId);
+  assert.equal(queuedItem.text, 'queued follow-up');
+  assert.equal(queuedItem.runId, queuedStart.runId);
+  env.fixture.endTurn('s1', { turn: 3 });
+  await waitForEvent(client, (message) => message.type === 'run' && message.runId === queuedStart.runId && message.status === 'finished');
+
+  // Stop clears pending queue/steer input and leaves the chat idle.
+  const heldAgain = await client.request('session.prompt', { sessionId: 's1', text: '[hold] stop target' });
+  await waitForEvent(
+    client,
+    (message) => message.type === 'run' && message.status === 'started' && message.runId === heldAgain.runId,
+  );
+  while (!env.fixture.holds('s1')) await sleep(5);
+  const pendingQueue = await client.request('session.prompt', {
+    sessionId: 's1',
+    text: 'discard queued',
+    delivery: 'queue',
+  });
+  const pendingSteer = await client.request('session.prompt', {
+    sessionId: 's1',
+    text: 'discard steer',
+    delivery: 'steer',
+  });
+  assert.equal(env.fixture.inbox('s1').nextTurn.length, 1);
+  assert.equal(env.fixture.inbox('s1').nextStep.length, 1);
+  const stopped = await client.request('session.stop', { sessionId: 's1' });
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.runId, heldAgain.runId);
+  assert.deepEqual(env.fixture.inbox('s1'), { nextTurn: [], nextStep: [] });
+  await waitForEvent(client, (message) => message.type === 'run' && message.runId === heldAgain.runId && message.status === 'stopped');
+  const after = await openSession(client, 's1');
+  assert.equal(after.activeRun, null);
+  assert.equal(
+    after.transcript.items.some((item) => item.id === pendingQueue.userItemId || item.id === pendingSteer.userItemId),
+    false,
+  );
+
+  // Requests without delivery retain the legacy busy rejection.
+  await assert.rejects(
+    async () => {
+      const hold = await client.request('session.prompt', { sessionId: 's1', text: '[hold] busy check' });
+      while (!env.fixture.holds('s1')) await sleep(5);
+      try {
+        await client.request('session.prompt', { sessionId: 's1', text: 'legacy busy' });
+      } finally {
+        env.fixture.finishHeld('s1');
+        await waitForEvent(client, (message) => message.type === 'run' && message.runId === hold.runId && message.status === 'finished');
+      }
+    },
+    (error) => error.code === 'busy' && error.message === 'The chat is already working.',
+  );
 });

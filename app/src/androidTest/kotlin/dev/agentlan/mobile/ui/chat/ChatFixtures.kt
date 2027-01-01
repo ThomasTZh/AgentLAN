@@ -1,6 +1,8 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.AgentUpdate
@@ -30,6 +32,7 @@ object ChatFixtures {
         createdAt: Long = 10,
         delivery: DeliveryState? = null,
         turn: TurnTiming? = null,
+        runId: String? = null,
     ) = TranscriptItem(
         id = id,
         role = "user",
@@ -38,10 +41,24 @@ object ChatFixtures {
         createdAt = createdAt,
         delivery = delivery,
         turn = turn,
+        runId = runId,
     )
 
-    fun assistant(id: String = "a1", text: String = "Hi! I fixed it.", createdAt: Long = 20, status: String = "complete") =
-        TranscriptItem(id = id, role = "assistant", kind = "message", text = text, createdAt = createdAt, status = status)
+    fun assistant(
+        id: String = "a1",
+        text: String = "Hi! I fixed it.",
+        createdAt: Long = 20,
+        status: String = "complete",
+        runId: String? = null,
+    ) = TranscriptItem(
+        id = id,
+        role = "assistant",
+        kind = "message",
+        text = text,
+        createdAt = createdAt,
+        status = status,
+        runId = runId,
+    )
 
     fun thinking(
         id: String = "th1",
@@ -196,6 +213,8 @@ object ChatFixtures {
         thinking: List<ThinkingOption> = this.thinking,
         workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
         collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+        followUpMode: FollowUpMode = FollowUpMode.QUEUE,
+        foldedReplies: FoldedReplies = FoldedReplies.FINAL,
         runOutcomes: Map<String, String> = emptyMap(),
         runTimings: Map<String, RunTiming> = emptyMap(),
         promptSubmitCount: Int = 0,
@@ -226,6 +245,8 @@ object ChatFixtures {
         stopping = stopping,
         workDetailsMode = workDetailsMode,
         collapseTiming = collapseTiming,
+        followUpMode = followUpMode,
+        foldedReplies = foldedReplies,
         runOutcomes = runOutcomes,
         runTimings = runTimings,
         promptSubmitCount = promptSubmitCount,

@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -99,14 +100,20 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -123,6 +130,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentlan.mobile.R
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.proto.AutocompleteCandidate
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.TranscriptItem
@@ -157,6 +166,8 @@ data class ChatActions(
         AutocompleteFetchResult()
     },
     val onSend: () -> Unit = {},
+    /** Long-press menu Queue/Steer action; only hosts advertising the mode send it. */
+    val onFollowUp: (FollowUpMode) -> Unit = {},
     val onStop: () -> Unit = {},
     val onPickImage: () -> Unit = {},
     val onTakePhoto: () -> Unit = {},
@@ -710,6 +721,7 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
         layout,
         state.workDetailsMode,
         state.collapseTiming,
+        state.foldedReplies,
         state.activeRun,
         state.runOutcomes,
         state.promptSubmitCount,
@@ -724,7 +736,59 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
             promptSubmitCount = state.promptSubmitCount,
         )
     }
-    val entries = layout.entries
+    // Chronological split groups (v1.6.1): resolve each group's status and
+    // expansion first so the fold plan can decide which temporary replies are
+    // hidden (owner collapsed) before building the visible entry list.
+    val groupStatuses = remember(layout, state.activeRun, state.runOutcomes) {
+        layout.groups.associate { group ->
+            group.key to WorkDetailsBuilder.groupStatus(
+                group = group,
+                activeRun = state.activeRun,
+                runOutcomes = state.runOutcomes,
+                isCurrentTurn = group.turnIndex == layout.currentTurnIndex,
+            )
+        }
+    }
+    val expandedGroupKeys = remember(layout, workDetailsState, state.workDetailsMode, groupStatuses) {
+        layout.groups.mapNotNull { group ->
+            val status = groupStatuses[group.key] ?: return@mapNotNull null
+            val expanded = WorkDetailsStateMachine.isGroupExpanded(
+                state = workDetailsState,
+                key = group.key,
+                status = status,
+                mode = state.workDetailsMode,
+            )
+            if (expanded) group.key else null
+        }.toSet()
+    }
+    val foldPlan = remember(
+        layout,
+        state.foldedReplies,
+        state.workDetailsMode,
+        state.collapseTiming,
+        state.activeRun,
+        state.runOutcomes,
+        expandedGroupKeys,
+    ) {
+        WorkDetailsFold.plan(
+            layout = layout,
+            foldedReplies = state.foldedReplies,
+            mode = state.workDetailsMode,
+            timing = state.collapseTiming,
+            activeRun = state.activeRun,
+            runOutcomes = state.runOutcomes,
+            expandedGroupKeys = expandedGroupKeys,
+        )
+    }
+    val entries = remember(layout.entries, foldPlan.hiddenEntryKeys) {
+        if (foldPlan.hiddenEntryKeys.isEmpty()) {
+            layout.entries
+        } else {
+            layout.entries.filter { entry ->
+                !(entry is TranscriptEntry.Item && entry.item.id in foldPlan.hiddenEntryKeys)
+            }
+        }
+    }
     val entryCount = entries.size
     // Entry keys only change when the transcript structure changes; this
     // distinguishes a reader scroll from LazyColumn re-anchoring after a new
@@ -1035,7 +1099,7 @@ private fun ChatTranscript(state: ChatUiState, actions: ChatActions) {
                             is TranscriptEntry.WorkGroup -> {
                                 val group = entry.group
                                 val isCurrentTurn = group.turnIndex == layout.currentTurnIndex
-                                val status = WorkDetailsBuilder.groupStatus(
+                                val status = groupStatuses[group.key] ?: WorkDetailsBuilder.groupStatus(
                                     group = group,
                                     activeRun = state.activeRun,
                                     runOutcomes = state.runOutcomes,
@@ -2383,63 +2447,167 @@ private fun ChatComposer(state: ChatUiState, actions: ChatActions) {
                             disabledSupportingTextColor = extra.disabledText,
                         ),
                     )
-                    if (state.running && state.capabilities.stop) {
-                        // Symbol-only Stop: replaces Send exactly while a run is active
-                        // and the host advertises stop. While stopping it is disabled
-                        // and shows a 16dp Accent spinner with the same description.
-                        IconButton(
-                            onClick = actions.onStop,
-                            enabled = state.canStop,
-                            colors = IconButtonDefaults.iconButtonColors(
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                disabledContentColor = extra.disabledText,
-                            ),
-                            modifier = Modifier
-                                .testTag("stop-button")
-                                .semantics { contentDescription = "Stop response" },
-                        ) {
-                            if (state.stopping) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            } else {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_stop),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(composerGlyph)
-                                        .testTag("stop-button-glyph"),
-                                )
-                            }
-                        }
-                    } else {
-                        IconButton(
-                            onClick = actions.onSend,
-                            enabled = state.canSend,
-                            colors = IconButtonDefaults.iconButtonColors(disabledContentColor = extra.disabledText),
-                            modifier = Modifier
-                                .testTag("send-button"),
-                        ) {
-                            if (state.composer.sending) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    Icons.Filled.Send,
-                                    contentDescription = "Send",
-                                    modifier = Modifier
-                                        .size(composerGlyph)
-                                        .testTag("send-button-glyph"),
-                                )
-                            }
-                        }
-                    }
+                    ComposerPrimaryButton(
+                        state = state,
+                        actions = actions,
+                        composerGlyph = composerGlyph,
+                    )
                 }
             }
         }
     }
 }
+/**
+ * Primary composer action (v1.6.1): Send or Stop resolved by the pure
+ * [composerButton] matrix, with a long-press [DropdownMenu] of the host's
+ * follow-up modes (Queue/Steer) and Stop, plus matching accessibility custom
+ * actions. The 48dp touch target and glyph sizes are unchanged; disabled state
+ * and busy spinners follow the resolved action.
+ */
+@Composable
+private fun ComposerPrimaryButton(
+    state: ChatUiState,
+    actions: ChatActions,
+    composerGlyph: Dp,
+) {
+    val extra = LocalAgentLanExtraColors.current
+    val action = composerButton(state)
+    val menuItems = composerMenu(state)
+    val menuAvailable = menuItems.isNotEmpty()
+    var menuOpen by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(menuAvailable) {
+        if (!menuAvailable) menuOpen = false
+    }
+    val primaryEnabled = action.enabled
+    val isStop = action.kind == ComposerButtonKind.STOP
+    val description = when {
+        isStop -> "Stop response"
+        action.followUpMode == FollowUpMode.QUEUE -> "Send, queue for after the current reply"
+        action.followUpMode == FollowUpMode.STEER -> "Send, steer the running reply"
+        else -> "Send"
+    }
+    val primaryAction: () -> Unit = { if (isStop) actions.onStop() else actions.onSend() }
+    val currentPrimary = rememberUpdatedState(primaryAction)
+    val currentActions = rememberUpdatedState(actions)
+    val currentMenuItems = rememberUpdatedState(menuItems)
+    fun performMenu(menuAction: ComposerMenuAction): Boolean {
+        val item = currentMenuItems.value.firstOrNull { it.action == menuAction } ?: return false
+        if (!item.enabled) return false
+        when (menuAction) {
+            ComposerMenuAction.QUEUE -> currentActions.value.onFollowUp(FollowUpMode.QUEUE)
+            ComposerMenuAction.STEER -> currentActions.value.onFollowUp(FollowUpMode.STEER)
+            ComposerMenuAction.STOP -> currentActions.value.onStop()
+        }
+        return true
+    }
+    Box {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(if (isStop) "stop-button" else "send-button")
+                .pointerInput(primaryEnabled, menuAvailable, isStop) {
+                    detectTapGestures(
+                        onTap = { if (primaryEnabled) currentPrimary.value() },
+                        onLongPress = { if (menuAvailable) menuOpen = true },
+                    )
+                }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = description
+                    if (primaryEnabled) {
+                        onClick(label = description) {
+                            currentPrimary.value()
+                            true
+                        }
+                    } else {
+                        disabled()
+                    }
+                    if (menuAvailable) {
+                        onLongClick(label = "Send options") {
+                            menuOpen = true
+                            true
+                        }
+                        customActions = menuItems.map { item ->
+                            val label = when (item.action) {
+                                ComposerMenuAction.QUEUE -> "Queue"
+                                ComposerMenuAction.STEER -> "Steer"
+                                ComposerMenuAction.STOP -> "Stop"
+                            }
+                            CustomAccessibilityAction(label) { performMenu(item.action) }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isStop) {
+                if (action.busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_stop),
+                        contentDescription = null,
+                        tint = if (primaryEnabled) MaterialTheme.colorScheme.primary else extra.disabledText,
+                        modifier = Modifier
+                            .size(composerGlyph)
+                            .testTag("stop-button-glyph"),
+                    )
+                }
+            } else {
+                if (action.busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Send,
+                        contentDescription = null,
+                        tint = if (primaryEnabled) MaterialTheme.colorScheme.onSurface else extra.disabledText,
+                        modifier = Modifier
+                            .size(composerGlyph)
+                            .testTag("send-button-glyph"),
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            modifier = Modifier.testTag("composer-action-menu"),
+        ) {
+            val itemColors = MenuDefaults.itemColors(
+                disabledTextColor = extra.disabledText,
+                disabledLeadingIconColor = extra.disabledText,
+                disabledTrailingIconColor = extra.disabledText,
+            )
+            menuItems.forEach { item ->
+                val tag = when (item.action) {
+                    ComposerMenuAction.QUEUE -> "composer-menu-queue"
+                    ComposerMenuAction.STEER -> "composer-menu-steer"
+                    ComposerMenuAction.STOP -> "composer-menu-stop"
+                }
+                DropdownMenuItem(
+                    text = { Text(item.label) },
+                    onClick = {
+                        menuOpen = false
+                        performMenu(item.action)
+                    },
+                    enabled = item.enabled,
+                    colors = itemColors,
+                    modifier = Modifier
+                        .testTag(tag)
+                        .semantics { contentDescription = item.description },
+                )
+            }
+        }
+    }
+}
+
 /** Composer `/` autocomplete panel state; [Results] can legitimately be empty (no match). */
 private sealed interface AutocompletePanel {
     data object Hidden : AutocompletePanel

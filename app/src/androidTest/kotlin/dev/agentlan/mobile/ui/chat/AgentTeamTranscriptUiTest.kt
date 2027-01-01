@@ -85,26 +85,43 @@ class AgentTeamTranscriptUiTest {
         rule.onNodeWithTag("agent-update-body-update_3520").assertDoesNotExist()
 
         // Main thinking/tool calls are never top-level; the history Work details
-        // group is present, collapsed, and holds every main work item.
+        // groups are present, collapsed, and split at the update row.
         rule.onNodeWithTag("work-details-toggle-think_147_1").assertExists()
+        scrollTo("work-details-toggle-think_147_2")
+        rule.onNodeWithTag("work-details-toggle-think_147_2").assertExists()
         rule.onNodeWithTag("item-think_147_1").assertDoesNotExist()
         rule.onNodeWithTag("item-${toolIds.first()}").assertDoesNotExist()
 
+        scrollTo("work-details-toggle-think_147_1")
         rule.onNodeWithTag("work-details-toggle-think_147_1").performClick()
+        rule.waitForIdle()
+        scrollTo("work-details-toggle-think_147_2")
+        rule.onNodeWithTag("work-details-toggle-think_147_2").performClick()
         rule.waitForIdle()
 
         // All three main-session thinking rows and both tool rows are visible.
         for (id in orderedWorkIds) {
+            scrollTo("item-$id")
             rule.onNodeWithTag("item-$id").assertExists()
         }
-        assertEquals(3, rule.onAllNodesWithText("Think").fetchSemanticsNodes().size)
+        for (id in listOf("think_147_1", "think_147_2", "think_147_3")) {
+            scrollTo("item-$id")
+            rule.onNodeWithTag("thinking-toggle-$id").assertExists()
+        }
+        scrollTo("item-${toolIds.first()}")
         rule.onNodeWithText("Tool · agent_teams_create_task").assertExists()
+        scrollTo("item-${toolIds.last()}")
         rule.onNodeWithText("Tool · agent_teams_edit_plan").assertExists()
 
-        // They keep their host order inside the group: think, tool, think, tool, think.
-        val tops = orderedWorkIds.map { top("item-$it") }
-        assertEquals("main work rows must be strictly ordered top to bottom", tops.sorted(), tops)
-        assertTrue("main work rows must have distinct positions", tops.zipWithNext().all { (a, b) -> a < b })
+        // They keep their host order inside each split group: [think, tool] and
+        // [think, tool, think].
+        scrollTo("item-think_147_1")
+        val firstTops = listOf("think_147_1", toolIds.first()).map { top("item-$it") }
+        assertEquals("first group work rows must be strictly ordered", firstTops.sorted(), firstTops)
+        scrollTo("item-think_147_2")
+        val secondTops = listOf("think_147_2", toolIds.last(), "think_147_3").map { top("item-$it") }
+        assertEquals("second group work rows must be strictly ordered", secondTops.sorted(), secondTops)
+        assertTrue("work rows must have distinct positions", secondTops.zipWithNext().all { (a, b) -> a < b })
 
         // Agent update rows remain collapsed and the answer remains outside the group.
         rule.onNodeWithTag("agent-update-body-update_3512").assertDoesNotExist()
@@ -222,10 +239,11 @@ class AgentTeamTranscriptUiTest {
         rule.onNodeWithTag("agent-update-body-update_5002").assertDoesNotExist()
 
         // Team task tool calls and the image tool render as generic tool rows
-        // inside the same run's expanded Work details group (Verbose).
+        // inside the run's split Work details groups (Verbose).
         scrollTo("work-details-group-think_150_1")
         rule.onNodeWithText("Tool · team_task_create").assertExists()
         rule.onNodeWithText("Tool · team_task_update").assertExists()
+        scrollTo("work-details-group-tool_call_read_image")
         rule.onNodeWithText("Tool · read_image").assertExists()
         rule.onNodeWithTag("tool-attachment-tool_call_read_image-0").assertExists()
         rule.onNodeWithTag("tool-attachment-tool_call_read_image-0").assertTextEquals("shot.png · Image · 12.1 KB")

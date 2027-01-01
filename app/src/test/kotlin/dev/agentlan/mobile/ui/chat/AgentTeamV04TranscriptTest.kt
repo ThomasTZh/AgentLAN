@@ -85,13 +85,24 @@ class AgentTeamV04TranscriptTest {
             }
         }
         assertEquals(
-            listOf("update_5001", "work:think_150_1", "update_5002", "asst_150_1"),
+            listOf(
+                "update_5001",
+                "work:think_150_1",
+                "update_5002",
+                "work:tool_call_read_image",
+                "asst_150_1",
+            ),
             entryKeys,
         )
-        val group = layout.groups.single()
+        assertEquals(2, layout.groups.size)
+        val group = layout.groups[0]
         assertEquals(
-            listOf("think_150_1", "tool_call_task_create", "tool_call_task_update", "tool_call_read_image"),
+            listOf("think_150_1", "tool_call_task_create", "tool_call_task_update"),
             group.items.map { it.id },
+        )
+        assertEquals(
+            listOf("tool_call_read_image"),
+            layout.groups[1].items.map { it.id },
         )
         assertEquals("Coordinating subagents", WorkDetailsHeader.toolActivityTitle("team_task_create"))
     }

@@ -12,6 +12,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.agentlan.mobile.alerts.AlertSettings
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.SavedConnection
 import dev.agentlan.mobile.data.TextSizePreset
 import dev.agentlan.mobile.data.ThemeMode
@@ -59,6 +61,8 @@ class SettingsContentTest {
         textSize: TextSizePreset = TextSizePreset.SMALL,
         workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
         collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+        sendWhileWorking: FollowUpMode = FollowUpMode.QUEUE,
+        foldedReplies: FoldedReplies = FoldedReplies.FINAL,
         connections: List<SavedConnection> = listOf(
             connection("c1", "Desk DSH"),
             connection("c2", "Desk Pi", alertsEnabled = false),
@@ -74,6 +78,8 @@ class SettingsContentTest {
         textSize = textSize,
         workDetailsMode = workDetailsMode,
         collapseTiming = collapseTiming,
+        sendWhileWorking = sendWhileWorking,
+        foldedReplies = foldedReplies,
         connections = connections,
         alertsSummary = AlertSettings.summary(connections),
         notificationsAllowed = notificationsAllowed,
@@ -402,6 +408,76 @@ class SettingsContentTest {
         holder.value = state(workDetailsMode = WorkDetailsMode.STANDARD)
         rule.waitForIdle()
         rule.onNodeWithTag("work-details-value").assertTextEquals("Standard")
+    }
+
+    @Test
+    fun sendWhileWorkingRowShowsQueueDefaultAndPickerSavesImmediately() {
+        val changes = mutableListOf<FollowUpMode>()
+        setContent(state(), SettingsActions(onSendWhileWorkingChange = { changes.add(it) }))
+        rule.onNodeWithText("Composer").assertExists()
+        rule.onNodeWithText("Send while working").assertExists()
+        rule.onNodeWithText(
+            "Queue sends after the current reply; Steer redirects the running reply now. Long-press Send to choose for one message.",
+        ).assertExists()
+        rule.onNodeWithTag("send-while-working-row").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("send-while-working-value").assertTextEquals("Queue")
+
+        rule.onNodeWithTag("send-while-working-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-while-working-option-queue").assertExists()
+        rule.onNodeWithTag("send-while-working-option-steer").assertExists()
+        rule.onNodeWithTag("send-while-working-option-steer").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(FollowUpMode.STEER), changes)
+        rule.onNodeWithTag("send-while-working-option-steer").assertDoesNotExist()
+    }
+
+    @Test
+    fun sendWhileWorkingRowShowsTheSelectedSteerValue() {
+        setContent(state(sendWhileWorking = FollowUpMode.STEER))
+        rule.onNodeWithTag("send-while-working-value").performScrollTo().assertTextEquals("Steer")
+        rule.onNodeWithTag("send-while-working-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-while-working-option-queue").assertExists()
+        rule.onNodeWithTag("send-while-working-option-steer").assertExists()
+        rule.onNodeWithTag("send-while-working-option-queue").performClick()
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun repliesAfterCollapseRowShowsFinalAnswerOnlyDefaultAndPickerSavesImmediately() {
+        val changes = mutableListOf<FoldedReplies>()
+        setContent(state(), SettingsActions(onFoldedRepliesChange = { changes.add(it) }))
+        rule.onNodeWithText("Replies After Collapse").assertExists()
+        rule.onNodeWithText(
+            "Choose which assistant replies stay visible when work details collapse",
+        ).assertExists()
+        rule.onNodeWithTag("folded-replies-row").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("folded-replies-value").assertTextEquals("Final answer only")
+
+        rule.onNodeWithTag("folded-replies-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("folded-replies-option-all").assertExists()
+        rule.onNodeWithTag("folded-replies-option-final").assertExists()
+        rule.onNodeWithTag("folded-replies-option-all").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(FoldedReplies.ALL), changes)
+        rule.onNodeWithTag("folded-replies-option-all").assertDoesNotExist()
+    }
+
+    @Test
+    fun repliesAfterCollapseRowShowsAllRepliesAndIsHiddenInVerbose() {
+        val holder = mutableStateOf(state(foldedReplies = FoldedReplies.ALL, workDetailsMode = WorkDetailsMode.DETAILED))
+        rule.setContent { SettingsContent(state = holder.value, actions = SettingsActions()) }
+        rule.onNodeWithTag("folded-replies-value").performScrollTo().assertTextEquals("All replies")
+
+        holder.value = state(foldedReplies = FoldedReplies.ALL, workDetailsMode = WorkDetailsMode.VERBOSE)
+        rule.waitForIdle()
+        rule.onNodeWithTag("folded-replies-row").assertDoesNotExist()
+        // The saved value is kept; leaving Verbose shows it again.
+        holder.value = state(foldedReplies = FoldedReplies.ALL, workDetailsMode = WorkDetailsMode.DETAILED)
+        rule.waitForIdle()
+        rule.onNodeWithTag("folded-replies-value").performScrollTo().assertTextEquals("All replies")
     }
 
     @Test

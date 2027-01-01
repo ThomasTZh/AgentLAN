@@ -176,6 +176,20 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     continuedAnswers: [],
     webCancelled: [],
   };
+
+  function makeAgentInbox() {
+    return {
+      nextTurn: [],
+      nextStep: [],
+      get hasPending() {
+        return this.nextTurn.length > 0 || this.nextStep.length > 0;
+      },
+      clear() {
+        this.nextTurn.length = 0;
+        this.nextStep.length = 0;
+      },
+    };
+  }
   let sessionSeq = 0;
   let workspaceSeq = 0;
   let environmentSeq = 0;
@@ -385,6 +399,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       session: { id: sessionId, header: { id: sessionId, cwd: resolvedCwd } },
       status: running ? 'running' : 'idle',
       agentPreset,
+      inbox: makeAgentInbox(),
     };
     agent.model = agentModelFor(agent);
     agentsMap.set(sessionId, agent);
@@ -644,6 +659,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
           session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
           status: row.running ? 'running' : 'idle',
           agentPreset: row.agentPreset,
+          inbox: makeAgentInbox(),
         };
         agent.model = agentModelFor(agent);
         agentsMap.set(sessionId, agent);
@@ -1080,6 +1096,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
             id: sessionId,
             session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
             status: row.running ? 'running' : 'idle',
+            inbox: makeAgentInbox(),
           };
           agent.model = agentModelFor(agent);
           agentsMap.set(sessionId, agent);
@@ -1415,9 +1432,28 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
         session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
         status: row.running ? 'running' : 'idle',
         agentPreset: row.agentPreset,
+        inbox: makeAgentInbox(),
       };
       agent.model = agentModelFor(agent);
       agentsMap.set(sessionId, agent);
+    },
+    /** Test helper: replace one live Agent's pending inbox arrays. */
+    setPendingInput(sessionId, { nextTurn = [], nextStep = [] } = {}) {
+      const agent = agentsMap.get(sessionId);
+      if (!agent) throw new Error(`fixture: unknown live agent ${sessionId}`);
+      agent.inbox.nextTurn = [...nextTurn];
+      agent.inbox.nextStep = [...nextStep];
+      return agent.inbox;
+    },
+    /** Test helper: inspect one live Agent's pending inbox. */
+    inboxOf(sessionId) {
+      const agent = agentsMap.get(sessionId);
+      if (!agent) throw new Error(`fixture: unknown live agent ${sessionId}`);
+      return {
+        nextTurn: [...agent.inbox.nextTurn],
+        nextStep: [...agent.inbox.nextStep],
+        hasPending: agent.inbox.hasPending,
+      };
     },
     /** Set the DSH 0.4 Team projections for one fixture Session. */
     setTeamProjection(sessionId, { agentTeam, subagentCatalog } = {}) {

@@ -1,6 +1,8 @@
 package dev.agentlan.mobile.ui.chat
 
 import dev.agentlan.mobile.data.CollapseTiming
+import dev.agentlan.mobile.data.FoldedReplies
+import dev.agentlan.mobile.data.FollowUpMode
 import dev.agentlan.mobile.data.WorkDetailsMode
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
@@ -98,6 +100,10 @@ data class ChatUiState(
     val workDetailsMode: WorkDetailsMode = WorkDetailsMode.DETAILED,
     /** Device-local "When to Collapse Work Details" timing. */
     val collapseTiming: CollapseTiming = CollapseTiming.ON_COMPLETION,
+    /** Device-local normal Send while working mode (v1.6.1, default Queue). */
+    val followUpMode: FollowUpMode = FollowUpMode.QUEUE,
+    /** Device-local Replies After Collapse setting (v1.6.1, default Final answer only). */
+    val foldedReplies: FoldedReplies = FoldedReplies.FINAL,
     /** Terminal run outcomes observed live in this view (runId -> finished/stopped/error). */
     val runOutcomes: Map<String, String> = emptyMap(),
     /** Exact live run boundaries observed in this view (runId -> host startedAt/endedAt). */
@@ -165,6 +171,44 @@ data class ChatUiState(
     val hasFailedAttachment: Boolean get() = composer.attachments.any { it.status is AttachmentStatus.Failed }
     val readyAttachmentIds: List<String>
         get() = composer.attachments.mapNotNull { attachment -> (attachment.status as? AttachmentStatus.Ready)?.let { attachment.uploadId } }
+
+    /** Any non-blank text or any attachment (uploading, failed or ready). */
+    val hasDraft: Boolean
+        get() = composer.text.isNotBlank() || composer.attachments.isNotEmpty()
+
+    /** Follow-up modes this host advertises, in Queue then Steer order. */
+    val supportedFollowUps: List<FollowUpMode>
+        get() = buildList {
+            if (capabilities.queue) add(FollowUpMode.QUEUE)
+            if (capabilities.steer) add(FollowUpMode.STEER)
+        }
+
+    /**
+     * The mode the normal Send uses while running: the saved preference when
+     * supported, otherwise the first supported mode, otherwise null (legacy
+     * host without follow-up support). The saved preference is never rewritten.
+     */
+    val effectiveFollowUpMode: FollowUpMode?
+        get() {
+            val supported = supportedFollowUps
+            return if (followUpMode in supported) followUpMode else supported.firstOrNull()
+        }
+
+    /**
+     * Whether the current draft can be submitted as a follow-up while a run is
+     * active: writable/online, not already sending or stopping, not editing,
+     * no uploading or failed attachments, within the text limit, and with
+     * non-blank text or a ready attachment.
+     */
+    val followUpDraftReady: Boolean
+        get() = canWrite &&
+            !composer.sending &&
+            !stopping &&
+            composer.editing == null &&
+            !hasUploadingAttachment &&
+            !hasFailedAttachment &&
+            composer.text.length <= 200_000 &&
+            (composer.text.isNotBlank() || readyAttachmentIds.isNotEmpty())
 
     val canSend: Boolean
         get() = canWrite &&

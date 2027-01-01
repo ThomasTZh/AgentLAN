@@ -117,6 +117,8 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
     autocomplete: true,
     hostCommands: true,
     agentTeams: true,
+    queue: true,
+    steer: true,
   });
   // The host default policy for new sessions travels on the authenticated hello.
   assert.deepEqual(hello.sandbox, {
@@ -632,6 +634,109 @@ test('session.prompt starts a run, rejects busy prompts, publishes user items an
   const retryPrompt = await client.sendCommand('session.prompt', { sessionId: 's1', retryOf: 'asst_1_1' });
   assert.equal(retryPrompt.code, 'not-supported');
   assert.equal(retryPrompt.message, 'Not supported yet: retrying messages.');
+});
+
+test('session.prompt queue/steer follow-ups keep the active run and publish durable user items; stop discards pending input', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+  await client.request('sessions.open', { sessionId: 's1' });
+
+  const first = await client.request('session.prompt', { sessionId: 's1', text: 'Opening prompt' });
+  const firstRequestId = first.runId.slice('run_'.length);
+  await client.waitFor((message) => message.type === 'run' && message.runId === first.runId && message.status === 'started');
+  server.fixture.beginTurn('s1', { turn: 1, rpcId: firstRequestId, text: 'Opening prompt' });
+  await client.waitFor((message) => message.type === 'transcript' && message.items.some((item) => item.id === first.userItemId));
+
+  // Queue while running: accepted into DSH's next-turn inbox, active run kept.
+  const queued = await client.request('session.prompt', { sessionId: 's1', text: 'After this reply', delivery: 'queue' });
+  assert.equal(queued.sessionId, 's1');
+  assert.equal(queued.runId, first.runId);
+  assert.equal(queued.queued, true);
+  assert.equal(queued.delivery, 'queue');
+  assert.match(queued.userItemId, /^user_req_/);
+  const queueCall = server.fixture.calls.prompt.at(-1);
+  assert.equal(queueCall.mode, 'queue');
+  assert.deepEqual(queueCall.content, [{ type: 'text', text: 'After this reply' }]);
+  assert.deepEqual(server.fixture.inbox('s1').nextTurn.map((entry) => entry.requestId), [queued.userItemId.slice('user_'.length)]);
+
+  // No optimistic transcript item or new AgentLAN run at acceptance.
+  await sleep(30);
+  const afterQueue = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(afterQueue.activeRun.runId, first.runId);
+  assert.equal(afterQueue.transcript.items.some((item) => item.id === queued.userItemId), false);
+  assert.equal(client.allMessages().filter((message) => message.type === 'run' && message.status === 'started').length, 1);
+
+  // Steer while running: accepted into DSH's next-step inbox for the same turn.
+  const steered = await client.request('session.prompt', { sessionId: 's1', text: 'Change course', delivery: 'steer' });
+  assert.equal(steered.runId, first.runId);
+  assert.equal(steered.queued, true);
+  assert.equal(steered.delivery, 'steer');
+  assert.equal(server.fixture.calls.prompt.at(-1).mode, 'steer');
+  assert.deepEqual(server.fixture.inbox('s1').nextStep.map((entry) => entry.requestId), [steered.userItemId.slice('user_'.length)]);
+
+  server.fixture.deliverFollowUp('s1', { mode: 'steer', turn: 1 });
+  const steerTranscript = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === steered.userItemId),
+  );
+  const steerItem = steerTranscript.items.find((item) => item.id === steered.userItemId);
+  assert.equal(steerItem.text, 'Change course');
+  assert.equal(steerItem.role, 'user');
+  assert.equal(steerItem.kind, 'message');
+  assert.equal(steerItem.runId, first.runId);
+
+  // Finish the turn, then let DSH admit the queued follow-up as turn 2. It
+  // starts a new AgentLAN run at turn/start and carries the returned id.
+  server.fixture.appendAssistant('s1', { turn: 1, step: 1, text: 'First answer.' });
+  server.fixture.endTurn('s1', { turn: 1, reason: { kind: 'completed' } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === first.runId && message.status === 'finished');
+
+  server.fixture.deliverFollowUp('s1', { mode: 'queue' });
+  const secondStarted = await client.waitFor(
+    (message) => message.type === 'run' && message.status === 'started' && message.runId === 'run_turn_2',
+  );
+  assert.equal(secondStarted.runId, 'run_turn_2');
+  const queueTranscript = await client.waitFor(
+    (message) => message.type === 'transcript' && message.items.some((item) => item.id === queued.userItemId),
+  );
+  const queuedItem = queueTranscript.items.find((item) => item.id === queued.userItemId);
+  assert.equal(queuedItem.text, 'After this reply');
+  assert.equal(queuedItem.runId, 'run_turn_2');
+
+  // Stop discards every pending follow-up accepted for the session.
+  const pendingQueue = await client.request('session.prompt', { sessionId: 's1', text: 'Discard queue', delivery: 'queue' });
+  const pendingSteer = await client.request('session.prompt', { sessionId: 's1', text: 'Discard steer', delivery: 'steer' });
+  assert.equal(pendingQueue.queued, true);
+  assert.equal(pendingSteer.queued, true);
+  assert.equal(server.fixture.inbox('s1').nextTurn.length, 1);
+  assert.equal(server.fixture.inbox('s1').nextStep.length, 1);
+  const stopped = await client.request('session.stop', { sessionId: 's1' });
+  assert.deepEqual(stopped, { sessionId: 's1', stopped: true, runId: 'run_turn_2' });
+  assert.deepEqual(server.fixture.inbox('s1'), { nextTurn: [], nextStep: [] });
+  server.fixture.endTurn('s1', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+  await client.waitFor((message) => message.type === 'run' && message.runId === 'run_turn_2' && message.status === 'stopped');
+  const reopened = await client.request('sessions.open', { sessionId: 's1' });
+  assert.equal(
+    reopened.transcript.items.some((item) => item.id === pendingQueue.userItemId || item.id === pendingSteer.userItemId),
+    false,
+  );
+});
+
+test('session.stop clears pending DSH inbox input for an idle agent and reports stopped:false', async (t) => {
+  const server = await startDshTestHost();
+  t.after(() => server.close());
+  const { client } = await openClient(server, t);
+
+  // A live but idle DSH agent with pending inbox input and no AgentLAN run.
+  server.fixture.setRunning('s1', true);
+  const idlePending = await client.request('session.prompt', { sessionId: 's1', text: 'Idle pending', delivery: 'queue' });
+  assert.equal(idlePending.queued, true);
+  assert.equal(idlePending.runId, '');
+  assert.equal(server.fixture.inbox('s1').nextTurn.length, 1);
+  server.fixture.setRunning('s1', false);
+  const idleStop = await client.request('session.stop', { sessionId: 's1' });
+  assert.deepEqual(idleStop, { sessionId: 's1', stopped: false });
+  assert.deepEqual(server.fixture.inbox('s1'), { nextTurn: [], nextStep: [] });
 });
 
 test('rename, pin and archive update sessions and publish session events to open chats', async (t) => {
