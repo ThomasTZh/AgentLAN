@@ -21,6 +21,7 @@ import {
   normalizeAttachment,
   normalizeSandboxPolicy,
   normalizeSessionSummary,
+  normalizeTeamState,
   normalizeWorkspace,
   resolveModelThinking,
   notSupportedError,
@@ -354,6 +355,10 @@ export class DshAdapter {
     this.interactions = new InteractionStore({ now });
     this.interactionRecords = new Map();
     this.interactionSubscription = null;
+    // Last normalized built-in Agent Teams state per root Session (protocol
+    // 1 additive v1.6) and the serialized key used for change detection.
+    this.teamStates = new Map();
+    this.teamKeys = new Map();
 
     // The shared host server validates that the adapter is a plain object, so
     // it receives this bound handler map instead of the class instance.
@@ -398,6 +403,11 @@ export class DshAdapter {
     if (typeof this.services.listSkills !== 'function') available.autocomplete = false;
     if (typeof this.services.listCommands !== 'function' || typeof this.services.executeCommand !== 'function') {
       available.hostCommands = false;
+    }
+    if (typeof this.services.readTeamState !== 'function') {
+      available.agentTeams = false;
+    } else if (available.agentTeams === undefined) {
+      available.agentTeams = true;
     }
     this.available = available;
     this.capabilities = computeDshCapabilities({
@@ -511,8 +521,9 @@ export class DshAdapter {
 
   /**
    * Refresh the model/thinking catalog from the same DSH runtime source the
-   * DSH picker uses (`sessionController.modelCatalog`). The current catalog is
-   * kept when the runtime call fails or times out.
+   * DSH picker uses (the DshServices `modelCatalog` seam: DSH 0.4
+   * `ctx.modelController.catalog()`, with legacy fallbacks). The current
+   * catalog is kept when the runtime call fails or times out.
    *
    * @param {{ context?: string, broadcast?: boolean, refreshSessions?: boolean }} [options]
    * @returns {Promise<boolean>} true when the host catalog changed
@@ -617,6 +628,51 @@ export class DshAdapter {
     this.host = host;
   }
 
+  /**
+   * Refresh one root Session's built-in Agent Teams state from DSH's
+   * projections and publish a full-replacement `team` event when the wire
+   * value changed. Returns the current normalized state, or undefined when
+   * the deployment cannot serve team state or the Session is a child.
+   */
+  async refreshTeamState(sessionId, { broadcast = true, updatedAt } = {}) {
+    if (this.capabilities?.agentTeams !== true || typeof this.services.readTeamState !== 'function') {
+      return undefined;
+    }
+    let raw;
+    try {
+      raw = await this.services.readTeamState(sessionId, {
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+      });
+    } catch (error) {
+      this.logger.warn('DSH Agent Teams state read failed', {
+        sessionId,
+        message: error?.message ?? String(error),
+      });
+      return undefined;
+    }
+    if (raw === undefined || raw === null) {
+      this.teamStates.delete(sessionId);
+      this.teamKeys.delete(sessionId);
+      return undefined;
+    }
+    let team;
+    try {
+      team = normalizeTeamState(raw);
+    } catch (error) {
+      this.logger.warn('DSH Agent Teams state normalization failed', {
+        sessionId,
+        message: error?.message ?? String(error),
+      });
+      return undefined;
+    }
+    const key = JSON.stringify(team);
+    const changed = this.teamKeys.get(sessionId) !== key;
+    this.teamStates.set(sessionId, team);
+    this.teamKeys.set(sessionId, key);
+    if (changed && broadcast) this.publish(sessionId, { type: 'team', team });
+    return team;
+  }
+
   /** Register the loopback pairing page handler (served through handleHttp). */
   setPairingHandler(handler) {
     this.pairingHandler = typeof handler === 'function' ? handler : null;
@@ -645,6 +701,8 @@ export class DshAdapter {
       }
       this.subscription = null;
     }
+    this.teamStates.clear();
+    this.teamKeys.clear();
     this.started = false;
   }
 
@@ -843,6 +901,15 @@ export class DshAdapter {
         const summary = this.summaryFromInfo(info);
         if (summary) this.host.broadcastSession(sessionId, 'updated', summary);
       }
+      // Member activity in TeamState may change when a child Agent's status
+      // flips (running -> idle); refresh any root whose roster names it.
+      if (this.capabilities?.agentTeams === true) {
+        for (const [rootId, team] of [...this.teamStates]) {
+          if (rootId === sessionId) continue;
+          if (!Array.isArray(team.members) || !team.members.some((member) => member.id === sessionId)) continue;
+          await this.refreshTeamState(rootId, { broadcast: true });
+        }
+      }
     });
   }
 
@@ -863,6 +930,22 @@ export class DshAdapter {
       this.lastSeq.set(sessionId, event.seq);
     }
     const state = this.transcripts.get(sessionId);
+
+    if (event.type === 'team/mode' || event.type === 'team/task') {
+      // Durable built-in Agent Teams records are log-only and never transcript
+      // rows; they drive the Session's TeamState instead.
+      await this.refreshTeamState(sessionId, {
+        ...(typeof event.time === 'number' ? { updatedAt: event.time } : {}),
+      });
+      return;
+    }
+    if (event.type === 'subagent/catalog') {
+      // The parent-owned catalog feeds both the Team roster and the transcript
+      // agentUpdate label resolution (the latter runs in the fallthrough).
+      await this.refreshTeamState(sessionId, {
+        ...(typeof event.time === 'number' ? { updatedAt: event.time } : {}),
+      });
+    }
 
     if (event.type === 'session/title') {
       const title = typeof event.data?.title === 'string' ? event.data.title : undefined;
@@ -955,6 +1038,8 @@ export class DshAdapter {
         now: this.now,
         runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
         agentUpdates: this.capabilities?.agentUpdates !== false,
+        teamEnabled: () => this.teamStates.get(sessionId)?.enabled === true,
+        rootSessionId: sessionId,
       });
       this.transcripts.set(sessionId, state);
       this.transientTranscripts.add(sessionId);
@@ -1463,6 +1548,11 @@ export class DshAdapter {
       const log = await this.services.readSessionEvents(sessionId);
       const events = Array.isArray(log?.events) ? log.events : [];
 
+      // Load the root Session's built-in Agent Teams state before rebuilding
+      // the transcript so reopened history and live updates classify
+      // agentUpdate rows with the same Team context.
+      await this.refreshTeamState(sessionId, { broadcast: true });
+
       // A cold session's list row only carries its preset hint; the durable log
       // read for this open resolves the exact effective policy (notably for a
       // `custom` preset with no matching bundle). A live session resolves from
@@ -1497,6 +1587,8 @@ export class DshAdapter {
         now: this.now,
         runIdForTurn: (turn) => this.lookupRunId(sessionId, turn),
         agentUpdates: this.capabilities?.agentUpdates !== false,
+        teamEnabled: () => this.teamStates.get(sessionId)?.enabled === true,
+        rootSessionId: sessionId,
       });
       // The durable log has no in-flight assistant stream until the attempt
       // settles. Carry the live thinking/answer rows and attempt registrations
@@ -1530,12 +1622,17 @@ export class DshAdapter {
         this.flushRunDelivery(sessionId, run);
       }
       const activeRun = this.activeRunFor(sessionId);
-      return {
+      // Recompute after replaying buffered events so the snapshot reflects
+      // team changes that landed while the durable log was being read.
+      const team = await this.refreshTeamState(sessionId, { broadcast: true });
+      const result = {
         session: this.summaryFromInfo(info),
         transcript: { items: state.snapshot() },
         pendingInteractions: this.interactions.pendingInteractions(sessionId),
         activeRun: activeRun ? { runId: activeRun.runId, startedAt: activeRun.startedAt } : null,
       };
+      if (this.capabilities?.agentTeams === true && team !== undefined) result.team = team;
+      return result;
     } finally {
       opening.count -= 1;
       if (opening.count === 0) {

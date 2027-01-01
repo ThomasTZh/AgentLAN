@@ -1,6 +1,7 @@
 package dev.agentlan.mobile.ui.chat
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +17,7 @@ import dev.agentlan.mobile.proto.AgentUpdate
 import dev.agentlan.mobile.proto.ProtocolJson
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
+import dev.agentlan.mobile.data.WorkDetailsMode
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,6 +51,12 @@ class AgentTeamTranscriptUiTest {
     private fun savedItems(): List<TranscriptItem> {
         val context = InstrumentationRegistry.getInstrumentation().context
         val raw = context.assets.open("saved-agent-team-transcript.json").bufferedReader().use { it.readText() }
+        return ProtocolJson.decodeFromString(ListSerializer(TranscriptItem.serializer()), raw)
+    }
+
+    private fun savedV04Items(): List<TranscriptItem> {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val raw = context.assets.open("saved-agent-team-v04-transcript.json").bufferedReader().use { it.readText() }
         return ProtocolJson.decodeFromString(ListSerializer(TranscriptItem.serializer()), raw)
     }
 
@@ -177,4 +185,56 @@ class AgentTeamTranscriptUiTest {
         rule.onNodeWithTag("item-think_147_1").assertDoesNotExist()
         rule.onNodeWithTag("item-${toolIds.first()}").assertDoesNotExist()
     }
+
+    @Test
+    fun savedDsh04TeamTranscriptShowsNativeUpdatesTaskToolsAndAttachmentMetadata() {
+        val items = savedV04Items()
+        assertEquals(
+            listOf(
+                "update_5001",
+                "think_150_1",
+                "tool_call_task_create",
+                "tool_call_task_update",
+                "update_5002",
+                "tool_call_read_image",
+                "asst_150_1",
+            ),
+            items.map { it.id },
+        )
+        rule.setContent {
+            ChatContent(
+                state = ChatFixtures.state(items = items, workDetailsMode = WorkDetailsMode.VERBOSE),
+                actions = ChatActions(),
+            )
+        }
+        rule.waitForIdle()
+
+        // Native DSH 0.4 update rows stay collapsed top-level rows (unless the
+        // test expands them) with the DSH web titles and labels.
+        scrollTo("agent-update-toggle-update_5001")
+        rule.onNodeWithTag("agent-update-title-update_5001").assertTextEquals("Task message received")
+        rule.onNodeWithTag("agent-update-summary-update_5001").assertTextEquals("reviewer · The patch is ready for review.")
+        assertEquals("collapsed", stateDescription("agent-update-toggle-update_5001"))
+        scrollTo("agent-update-toggle-update_5002")
+        rule.onNodeWithTag("agent-update-title-update_5002").assertTextEquals("Subagent run completed")
+        rule.onNodeWithTag("agent-update-status-update_5002").assertTextEquals("Completed")
+        assertEquals("collapsed", stateDescription("agent-update-toggle-update_5002"))
+        rule.onNodeWithTag("agent-update-body-update_5002").assertDoesNotExist()
+
+        // Team task tool calls and the image tool render as generic tool rows
+        // inside the same run's expanded Work details group (Verbose).
+        scrollTo("work-details-group-think_150_1")
+        rule.onNodeWithText("Tool · team_task_create").assertExists()
+        rule.onNodeWithText("Tool · team_task_update").assertExists()
+        rule.onNodeWithText("Tool · read_image").assertExists()
+        rule.onNodeWithTag("tool-attachment-tool_call_read_image-0").assertExists()
+        rule.onNodeWithTag("tool-attachment-tool_call_read_image-0").assertTextEquals("shot.png · Image · 12.1 KB")
+        // The final assistant answer remains outside the group.
+        scrollTo("item-asst_150_1")
+        rule.onNodeWithText("The task board is updated", substring = true).assertExists()
+    }
+
+    private fun stateDescription(tag: String): String? =
+        rule.onNodeWithTag(tag).fetchSemanticsNode().config
+            .getOrNull(androidx.compose.ui.semantics.SemanticsProperties.StateDescription)
 }

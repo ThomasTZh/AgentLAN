@@ -37,7 +37,8 @@ test('package is a dependency-free DSH bundle for the AgentLAN host', async () =
   const { packageJson } = await load();
   assert.equal(packageJson.name, '@agentlan/dsh-host');
   assert.equal(packageJson.type, 'module');
-  assert.equal(packageJson.engines.node, '>=22');
+  assert.equal(packageJson.engines.node, '^24.22.3 || >=26.13.1');
+  assert.equal(packageJson.engines.dsh, '>=0.4.0-rc.2 <0.5.0');
   assert.equal(packageJson.dependencies, undefined);
   assert.equal(packageJson.scripts.test, 'node --test');
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml');
@@ -158,7 +159,7 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'sessionQuery',
     'agent/assistant-stream',
     'session/event',
-    '0.2.1-rc.2',
+    '0.4.0-rc.2',
     'delete',
     'editMessage',
     'retryMessage',
@@ -171,6 +172,14 @@ test('README documents the DSH helper install, configuration, pairing and limita
     'multiSelect',
     'agentUpdate',
     'agent_teams_create',
+    'agentTeams',
+    'TeamState',
+    'modelController',
+    'sessionSearch',
+    'agent.model.select',
+    'outputTruncated',
+    'attachments',
+    'team',
     'subagent-settled',
     'subagent/catalog',
     'src/agent-updates.js',
@@ -200,6 +209,7 @@ test('README documents the DSH helper install, configuration, pairing and limita
     '| `agentUpdates` | `true` |',
     '| `fileDownload` | `true` |',
     '| `questionCustomAnswers` | `true` |',
+    '| `agentTeams` | `true` when DSH 0.4\'s built-in `agentTeams` service and `sessionQuery` are mounted |',
   ]) {
     assert.ok(readme.includes(row), `README must document capability row ${row}`);
   }
@@ -223,6 +233,9 @@ test('DSH agent update normalization covers subagent and Agent Teams main-sessio
     'teamNotice',
     'teamCreated',
     'memberMessage',
+    'settlementForStopReason',
+    'STOP_REASON_UPDATES',
+    'parseAgentMessageSender',
     'kind: \'notice\'',
     'agentUpdate',
     'subject:',

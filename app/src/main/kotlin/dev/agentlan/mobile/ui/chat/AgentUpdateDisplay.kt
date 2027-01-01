@@ -56,7 +56,7 @@ object AgentUpdateDisplay {
     }
 
     fun statusTone(update: AgentUpdate): AgentUpdateTone = when (update.status) {
-        "running", "claimed", "in_progress" -> AgentUpdateTone.ACTIVE
+        "running", "claimed", "in_progress", "active" -> AgentUpdateTone.ACTIVE
         "completed" -> AgentUpdateTone.COMPLETED
         "failed" -> AgentUpdateTone.FAILED
         else -> AgentUpdateTone.NEUTRAL
@@ -68,6 +68,8 @@ object AgentUpdateDisplay {
     fun statusTokenLabel(token: String): String = when (token) {
         "pending" -> "Pending"
         "running" -> "Running"
+        "active" -> "Active"
+        "inactive" -> "Inactive"
         "completed" -> "Completed"
         "failed" -> "Failed"
         "stopped" -> "Stopped"

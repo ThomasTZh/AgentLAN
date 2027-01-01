@@ -158,7 +158,8 @@ const RESULT_VALIDATORS = Object.freeze({
     isPlainObject(data.session) &&
     isPlainObject(data.transcript) &&
     Array.isArray(data.transcript.items) &&
-    Array.isArray(data.pendingInteractions),
+    Array.isArray(data.pendingInteractions) &&
+    (data.team === undefined || isPlainObject(data.team)),
   'sessions.rename': (data) => isPlainObject(data.session),
   'sessions.delete': () => true,
   'sessions.archive': (data) => isPlainObject(data.session),

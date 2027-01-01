@@ -58,6 +58,7 @@ export const CAPABILITY_KEYS = Object.freeze([
   'rename', 'delete', 'pin', 'archive', 'search', 'create', 'browse', 'modelPicker', 'thinkingPicker',
   'images', 'files', 'editMessage', 'retryMessage', 'stop', 'interactions', 'alerts', 'deliveryTicks', 'liveFollow',
   'sandboxPolicy', 'agentUpdates', 'fileDownload', 'questionCustomAnswers', 'autocomplete', 'hostCommands',
+  'agentTeams',
 ]);
 
 function captureLogger(logs) {
@@ -77,6 +78,18 @@ function captureLogger(logs) {
  */
 export async function startDsh({ config = {}, now } = {}) {
   const fixture = await createFakeDshServices();
+  // DSH 0.4 seam: the real host reads Team state from its projections; the
+  // independent conformance fixture exposes the equivalent service hook.
+  const teamStates = new Map();
+  fixture.services.available.agentTeams = true;
+  fixture.services.readTeamState = async (sessionId) => {
+    const state = teamStates.get(sessionId);
+    return state === undefined ? null : JSON.parse(JSON.stringify(state));
+  };
+  fixture.setTeamState = (sessionId, state) => {
+    if (state === null || state === undefined) teamStates.delete(sessionId);
+    else teamStates.set(sessionId, JSON.parse(JSON.stringify(state)));
+  };
   const dataDir = path.join(fixture.home, '.config', 'agentlan', 'dsh');
   const pinFile = path.join(dataDir, 'pin');
   const logs = [];

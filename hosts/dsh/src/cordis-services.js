@@ -8,7 +8,8 @@
  * `adapter.js`. It does not import any @deepseek-ai package: services are read
  * from the Cordis context by name so hosts/dsh can be tested standalone.
  *
- * DSH reference version: @deepseek-ai/dsh 0.2.1-rc.2 (web profile).
+ * DSH reference version: @deepseek-ai/dsh 0.4.0-rc.2 (web profile), with
+ * backward-compatible fallbacks for older DSH host shapes.
  */
 
 import { createHash } from 'node:crypto';
@@ -28,10 +29,12 @@ import {
   sandboxKnobsFromEvents,
   sandboxPresetOptions,
 } from './sandbox.js';
+import { buildTeamState, isRootSessionHeader } from './team-state.js';
 
-// DSH's shipped web profile mounts session-query-sqlite with openAt "never", so
-// full-text search is disabled and sessionController.search fails with
-// gateway/internal (SESSION_QUERY_SEARCH_DISABLED). The provider-independent
+// DSH 0.4 serves search through ctx.sessionSearch (dsh-base mounts
+// session-search-sqlite). Older deployments had no provider and their
+// sessionController.search failed with gateway/internal
+// (SESSION_QUERY_SEARCH_DISABLED); the provider-independent
 // sessionQuery.filterEvents scan below keeps agentlan search working there.
 const SEARCH_FALLBACK_MAX_SESSIONS = 200;
 const SEARCH_FALLBACK_CONCURRENCY = 4;
@@ -95,6 +98,31 @@ function listingFromHostBrowser(listing, homeDir) {
   const result = { path: target, home: homeDir, crumbs: ancestryCrumbs(target), entries };
   if (listing.truncated === true) result.truncated = true;
   return result;
+}
+
+/**
+ * DSH 0.4 moved a Workspace's directory into its default environment;
+ * `workspace.path` and `workspace.status()` no longer exist. Prefer the
+ * environment main directory and fall back to the legacy `path` property only
+ * for older DSH shapes.
+ */
+function workspaceMainDirectory(reg, workspace) {
+  if (!workspace || typeof workspace !== 'object') return undefined;
+  try {
+    const environments = reg && reg.environments;
+    const environmentId = workspace.defaultEnvironmentId;
+    if (
+      environmentId !== undefined &&
+      environments &&
+      typeof environments.mainDirectory === 'function'
+    ) {
+      const directory = environments.mainDirectory(environmentId);
+      if (typeof directory === 'string' && directory.length > 0) return directory;
+    }
+  } catch {
+    // fall through to the legacy workspace shape
+  }
+  return typeof workspace.path === 'string' && workspace.path.length > 0 ? workspace.path : undefined;
 }
 
 /** Marker for DSH RemoteError-like failures (name + slash code). */
@@ -277,13 +305,15 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
 
   function searchCapability() {
     const query = sessionQuery();
-    // FTS needs the session-query service, and the filterEvents fallback does
-    // too; without either, search cannot answer in this deployment.
+    const provider = readService(ctx, 'sessionSearch');
+    // DSH 0.4 serves search through ctx.sessionSearch; older deployments have
+    // no provider and use the bounded sessionQuery.filterEvents scan.
     return (
       Boolean(readService(ctx, 'sessionController')) &&
-      Boolean(query) &&
-      typeof query.listSessions === 'function' &&
-      typeof query.filterEvents === 'function'
+      (Boolean(provider) ||
+        (Boolean(query) &&
+          typeof query.listSessions === 'function' &&
+          typeof query.filterEvents === 'function'))
     );
   }
 
@@ -518,6 +548,10 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     // Host commands need DSH's command registry and an agent-resolution path
     // (`sessionController.resolveAgent` activates a cold session like a prompt).
     hostCommands: Boolean(readService(ctx, 'commands')) && Boolean(readService(ctx, 'sessionController')),
+    // DSH 0.4 built-in Agent Teams: the TeamService owns the `agentTeam`
+    // projection and the session query exposes it (and `subagentCatalog`).
+    agentTeams:
+      Boolean(readService(ctx, 'agentTeams')) && Boolean(readService(ctx, 'sessionQuery')),
   };
 
   async function listSessions({ signal } = {}) {
@@ -548,7 +582,8 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     const workspaces = reg && typeof reg.list === 'function' ? reg.list() : [];
     const workspaceByPath = new Map();
     for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
-      if (typeof workspace?.path === 'string') workspaceByPath.set(workspace.path, workspace);
+      const mainDirectory = workspaceMainDirectory(reg, workspace);
+      if (mainDirectory) workspaceByPath.set(mainDirectory, workspace);
     }
 
     const titles = new Map();
@@ -578,7 +613,19 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
       if (item.origin === 'subagent' || (typeof item.parentSessionId === 'string' && item.parentSessionId.length > 0)) continue;
       const header = headers.get(item.sessionId);
       const cwd = typeof item.cwd === 'string' ? item.cwd : typeof header?.cwd === 'string' ? header.cwd : undefined;
-      const workspace = cwd ? workspaceByPath.get(cwd) : undefined;
+      // DSH 0.4 accounts Session membership by workspace id, not by directory.
+      // Prefer resolveBySession and fall back to the main-directory map for
+      // legacy shapes or registries without that read.
+      let workspace;
+      if (reg && typeof reg.resolveBySession === 'function') {
+        try {
+          workspace = reg.resolveBySession(item.sessionId);
+        } catch {
+          workspace = undefined;
+        }
+      }
+      if (!workspace && cwd) workspace = workspaceByPath.get(cwd);
+      const workspaceDirectory = workspace ? workspaceMainDirectory(reg, workspace) : undefined;
       const selectedModel =
         selectionFromProjection(item.projections?.values?.modelSelection) ?? defaultSelection;
       const permissions = item.projections?.values?.permissions;
@@ -594,7 +641,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
         title: titles.get(item.sessionId) ?? '',
         cwd,
         workspaceId: workspace?.id,
-        workspacePath: workspace?.path ?? cwd,
+        workspacePath: workspaceDirectory ?? cwd,
         workspaceTitle: workspace?.title,
         createdAt: typeof header?.createdAt === 'number' ? header.createdAt : item.updatedAt,
         updatedAt: item.updatedAt,
@@ -879,13 +926,78 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
 
   async function searchSessions(query) {
     const useSignal = new AbortController().signal;
+    // DSH 0.4: session content search moved to ctx.sessionSearch (the base and
+    // web bundles mount session-search-sqlite). Query options mirror the
+    // sidebar row scope: exclude subagent children, side conversations and
+    // cwd-less Sessions, while keeping rewind children.
+    const searchProvider = readService(ctx, 'sessionSearch');
+    if (searchProvider && typeof searchProvider.search === 'function') {
+      try {
+        const caps =
+          typeof searchProvider.capabilities === 'function' ? searchProvider.capabilities() : undefined;
+        if (caps === undefined || caps.enabled !== false) {
+          const result = await searchProvider.search(
+            {
+              query,
+              origins: [null, 'rewind'],
+              requireCwd: true,
+              limit: SEARCH_FALLBACK_LIMIT,
+            },
+            { signal: useSignal, preferContentExcerpt: true },
+          );
+          return Array.isArray(result?.items)
+            ? result.items
+                .filter((item) => item && typeof item.sessionId === 'string')
+                .map((item) => ({
+                  sessionId: item.sessionId,
+                  snippet: typeof item.match?.snippet === 'string' ? item.match.snippet : '',
+                }))
+            : [];
+        }
+      } catch (error) {
+        logger?.warn?.('agentlan: DSH session search failed; using the fallback scan', {
+          message: error?.message ?? String(error),
+        });
+      }
+    }
+    // DSH 0.4 exposes sessionController.searchStream; older DSH releases had
+    // the unary sessionController.search. Keep both, then the literal scan.
     let primaryError = null;
+    const ctrl = controller();
     if (searchPrimaryUsable) {
       try {
-        const result = await controller().search({ query }, useSignal);
-        return Array.isArray(result?.items)
-          ? result.items.filter((item) => item && typeof item.sessionId === 'string').map((item) => ({ sessionId: item.sessionId, snippet: item.snippet }))
-          : [];
+        if (typeof ctrl.searchStream === 'function') {
+          const items = [];
+          let available = true;
+          let sawDone = false;
+          for await (const frame of ctrl.searchStream({ query, archived: 'include' }, useSignal)) {
+            if (frame?.type === 'done') {
+              sawDone = true;
+              available = frame.available !== false;
+              break;
+            }
+            if (frame?.type === 'matches') {
+              for (const item of Array.isArray(frame.items) ? frame.items : []) {
+                if (!item || typeof item.sessionId !== 'string') continue;
+                items.push({
+                  sessionId: item.sessionId,
+                  snippet: typeof item.snippet === 'string' ? item.snippet : '',
+                });
+              }
+            }
+          }
+          // `done.available: false` means the provider is not serving search
+          // (for example a disabled index); use the literal scan fallback.
+          if (sawDone && available) return items.slice(0, SEARCH_FALLBACK_LIMIT);
+        }
+        if (typeof ctrl.searchStream !== 'function' && typeof ctrl.search === 'function') {
+          const result = await ctrl.search({ query }, useSignal);
+          return Array.isArray(result?.items)
+            ? result.items
+                .filter((item) => item && typeof item.sessionId === 'string')
+                .map((item) => ({ sessionId: item.sessionId, snippet: item.snippet }))
+            : [];
+        }
       } catch (error) {
         primaryError = error;
         if (error?.code !== 'gateway/internal') throw mapDshError(error);
@@ -947,39 +1059,60 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     const ctrl = controller();
     const selected = await resolveSessionSelection({ provider, model, reasoningEffort });
     const sessionAgents = ctrl?.agents;
-    if (
-      sessionAgents &&
-      typeof sessionAgents.resolveAgent === 'function' &&
-      typeof sessionAgents.selectForNextRequest === 'function'
-    ) {
-      let found;
-      try {
-        found = await sessionAgents.resolveAgent(sessionId);
-      } catch (error) {
-        throw mapDshError(error);
-      }
-      if (found && found.error) throw mapDshError(found.error);
-      const agent = found?.agent;
-      if (!agent) throw new HostError('not-found', 'Chat not found.');
-      const install = () => {
-        sessionAgents.selectForNextRequest(agent, selected);
-        return { selected: { ...selected } };
-      };
-      return typeof sessionAgents.serializeImageAdmission === 'function'
-        ? sessionAgents.serializeImageAdmission(agent, install)
-        : install();
-    }
+    let found;
     try {
-      const result = await ctrl.selectModel({
-        sessionId,
-        provider: selected.provider,
-        model: selected.model,
-        ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
-      });
-      return { selected: result?.selected };
+      found =
+        typeof ctrl.resolveAgent === 'function'
+          ? await ctrl.resolveAgent(sessionId)
+          : sessionAgents && typeof sessionAgents.resolveAgent === 'function'
+            ? await sessionAgents.resolveAgent(sessionId)
+            : undefined;
     } catch (error) {
       throw mapDshError(error);
     }
+    if (found && found.error) throw mapDshError(found.error);
+    const agent = found?.agent ?? found;
+    if (agent) {
+      if (agent.model && typeof agent.model.select === 'function') {
+        // DSH 0.4: AgentModel.select appends the durable model/selection event
+        // without saving the global agentDefaultModel default (which would
+        // rewrite the profile patch and can trigger a live profile reload).
+        const install = () => {
+          agent.model.select(selected);
+          return { selected: { ...selected } };
+        };
+        return sessionAgents && typeof sessionAgents.serializeImageAdmission === 'function'
+          ? sessionAgents.serializeImageAdmission(agent, install)
+          : install();
+      }
+      if (sessionAgents && typeof sessionAgents.selectForNextRequest === 'function') {
+        const install = () => {
+          sessionAgents.selectForNextRequest(agent, selected);
+          return { selected: { ...selected } };
+        };
+        return typeof sessionAgents.serializeImageAdmission === 'function'
+          ? sessionAgents.serializeImageAdmission(agent, install)
+          : install();
+      }
+    }
+    // Last-resort legacy path: older controllers expose selectModel but no
+    // session-local API. DSH 0.4 never reaches this because Agent.model.select
+    // exists on every resolved Agent.
+    if (typeof ctrl.selectModel === 'function') {
+      try {
+        const result = await ctrl.selectModel({
+          sessionId,
+          provider: selected.provider,
+          model: selected.model,
+          ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
+        });
+        return { selected: result?.selected };
+      } catch (error) {
+        throw mapDshError(error);
+      }
+    }
+    if (!agent) throw new HostError('not-found', 'Chat not found.');
+    throw new HostError('not-supported', 'Not supported yet: model selection.');
   }
 
   async function createSession({ workspaceId, cwd, selection } = {}) {
@@ -1085,11 +1218,75 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
   }
 
   async function modelCatalog() {
-    try {
-      return await controller().modelCatalog();
-    } catch (error) {
-      throw mapDshError(error);
+    // DSH 0.4: the model catalog moved from sessionController.modelCatalog to
+    // the api-settings-controller modelController service (models Remote).
+    const modelController = readService(ctx, 'modelController');
+    if (modelController && typeof modelController.catalog === 'function') {
+      try {
+        return await modelController.catalog();
+      } catch (error) {
+        throw mapDshError(error);
+      }
     }
+    const ctrl = controller();
+    if (typeof ctrl.modelCatalog === 'function') {
+      try {
+        return await ctrl.modelCatalog();
+      } catch (error) {
+        throw mapDshError(error);
+      }
+    }
+    // Minimal LLM-registry fallback for custom profiles that mount neither
+    // settings-controller nor the legacy session-controller catalog.
+    const llm = readService(ctx, 'llm');
+    if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
+      const defaultSelection = readService(ctx, 'agentDefaultModel')?.currentSelection?.();
+      const failures = [];
+      const groups = [];
+      for (const provider of llm.listProviders() ?? []) {
+        try {
+          const models = [];
+          for (const model of await llm.listModels(provider.id)) {
+            let reasoning;
+            if (typeof llm.resolveModelInfo === 'function') {
+              const info = await llm.resolveModelInfo(provider.id, model.id);
+              if (info?.reasoning) {
+                reasoning = {
+                  efforts: (info.reasoning.efforts ?? []).map((effort) => ({
+                    id: effort.id,
+                    name: effort.name,
+                    ...(effort.description === undefined ? {} : { description: effort.description }),
+                  })),
+                  ...(info.reasoning.defaultEffort === undefined
+                    ? {}
+                    : { defaultEffort: info.reasoning.defaultEffort }),
+                };
+              }
+            }
+            models.push({
+              id: model.id,
+              name: model.name,
+              ...(model.description === undefined ? {} : { description: model.description }),
+              ...(reasoning === undefined ? {} : { reasoning }),
+            });
+          }
+          if (models.length > 0) groups.push({ id: provider.id, name: provider.name, models });
+        } catch (error) {
+          failures.push({
+            id: provider.id,
+            name: provider.name,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      return {
+        ...(defaultSelection ? { default: { ...defaultSelection } } : {}),
+        groups,
+        failures,
+        routableProviders: groups.map((group) => group.id),
+      };
+    }
+    throw new HostError('not-supported', 'Not supported yet: DSH model catalog is unavailable.');
   }
 
   async function selectModel({ sessionId, provider, model, reasoningEffort }) {
@@ -1100,7 +1297,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     const reg = registry();
     return (typeof reg.list === 'function' ? reg.list() : []).map((workspace) => ({
       id: workspace.id,
-      path: workspace.path,
+      path: workspaceMainDirectory(reg, workspace),
       title: workspace.title,
     }));
   }
@@ -1143,7 +1340,11 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
       if (error?.code === 'ENOTDIR' || error?.code === 'EINVAL') throw new HostError('workspace-invalid', 'That path is not a folder.');
       throw mapDshError(error);
     }
-    return { workspaceId: workspace.id, path: workspace.path, title: workspace.title };
+    return {
+      workspaceId: workspace.id,
+      path: workspaceMainDirectory(reg, workspace),
+      title: workspace.title,
+    };
   }
 
   async function saveUpload({ sessionId, kind, filename, mime, data }) {
@@ -1265,7 +1466,7 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
    * request once AgentLAN answers it first. The gateway cancels the pending
    * event and sends a cancel frame to connected web pages, which closes their
    * approval/question sheet. Uses the gateway pending-event registry behind
-   * capability guards (DSH 0.2.1-rc.2); returns false when unavailable.
+   * capability guards (present in DSH 0.4.0-rc.2); returns false when unavailable.
    */
   function cancelForwardedInteraction({ event, request } = {}) {
     if (event !== 'approval/request' && event !== 'user-questions/request') return false;
@@ -1330,6 +1531,70 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
       throw error;
     }
     return accepted === true;
+  }
+
+  /**
+   * Read the built-in Agent Teams state for one root Session from the
+   * `agentTeam` and `subagentCatalog` projections. Returns null when the
+   * deployment cannot serve team state or the Session is a child/subagent.
+   *
+   * Rich member activity is not persisted by DSH; only a live running child is
+   * reported, and inactivity/completion is omitted rather than guessed.
+   */
+  async function readTeamState(sessionId, { updatedAt } = {}) {
+    if (!available.agentTeams) return null;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+    const query = sessionQuery();
+    if (!query || typeof query.observeSession !== 'function') return null;
+    let observation;
+    try {
+      observation = await query.observeSession(sessionId);
+    } catch {
+      return null;
+    }
+    try {
+      if (!isRootSessionHeader(observation?.header)) return null;
+      const values = observation?.projections?.values;
+      if (!values || !Object.prototype.hasOwnProperty.call(values, 'agentTeam')) return null;
+      let stateUpdatedAt = updatedAt;
+      if (stateUpdatedAt === undefined && Array.isArray(observation.events)) {
+        for (let index = observation.events.length - 1; index >= 0; index -= 1) {
+          const event = observation.events[index];
+          if (event && (event.type === 'team/mode' || event.type === 'team/task')) {
+            stateUpdatedAt = typeof event.time === 'number' ? event.time : stateUpdatedAt;
+            break;
+          }
+        }
+      }
+      const team = buildTeamState({
+        sessionId,
+        agentTeam: values.agentTeam,
+        subagentCatalog: values.subagentCatalog,
+        memberStatus: (childId) => {
+          const agents = readService(ctx, 'agents');
+          try {
+            const agent = agents && typeof agents.get === 'function' ? agents.get(childId) : undefined;
+            return agent && agent.status === 'running' ? 'running' : undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        updatedAt: stateUpdatedAt,
+      });
+      return team;
+    } catch (error) {
+      logger?.warn?.('agentlan: DSH Agent Teams state unavailable', {
+        sessionId,
+        message: error?.message ?? String(error),
+      });
+      return null;
+    } finally {
+      try {
+        observation?.[Symbol.dispose]?.();
+      } catch {
+        // observation release is best effort
+      }
+    }
   }
 
   function subscribe(handlers = {}) {
@@ -1433,5 +1698,6 @@ export function createCordisServices(ctx, { uploadsDir, logger, roots, home } = 
     answerContinuedQuestion,
     hostSandboxPolicy,
     sessionSandboxPolicy,
+    readTeamState,
   };
 }

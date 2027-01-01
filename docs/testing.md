@@ -1889,6 +1889,144 @@ Limitations recorded for v1.5:
   and the v1.5.1-release → v1.5.2-release update on the phone (including one
   whole-plan chat render), not a full feature re-run.
 
+### 5.12 v1.6.0 DSH 0.4 release verification record
+
+- **Scope and status.** v1.6.0 adapts the DSH helper to DSH 0.4.0-rc.2 and adds
+  read-only built-in Agent Teams and safe generic tool cards. App version is
+  1.6.0 (versionCode 10); host package and hello versions stay 0.1.0. v1.6.0 is
+  published as tag `v1.6.0` and a GitHub release with `AgentLAN-v1.6.0.apk`
+  (32,954,070 bytes, SHA-256
+  `1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`) and
+  `AgentLAN-v1.6.0.apk.sha256`; the release asset is built from a clean export
+  and signed with release certificate `ff761f60...ee63` (APK Signature Scheme
+  v2, `zipalign`, `NO_SUPPORTED_VCS_FOUND`, badging 1.6.0/10). Raw QA evidence
+  is kept in the local workspace; the public-safe captures are in
+  [verification/README.md](verification/README.md). Earlier v1.0-v1.5.2 tags,
+  releases, assets and history are preserved.
+- **Hardware and build.** ASUS `ASUS_AI2302` Android 15 (API 35) testing phone
+  on private LAN, with the QA fixture host using the current-source DSH fake
+  service seam. No live DSH/Pi host was reloaded or prompted and no model was
+  loaded. `ANDROID_HOME` was pointed at the build-only workspace SDK because
+  the local `local.properties` SDK path was absent; the debug APK is
+  41,905,377 bytes, SHA-256
+  `d3ca7cdd76f6fe7edbc7fcd1fb7ef5c8e77ff39dbc93ebe1fbf9bc3127b8a6fa`;
+  the final androidTest APK is 3,897,610 bytes, SHA-256
+  `f24f8dab9da1516ffc48f3252cde00edde9c7aeecdfc97bc397e222d43a46b7a`.
+  `aapt2` badging reported package `dev.agentlan.mobile`, versionName 1.6.0,
+  versionCode 10, minSdk 29, targetSdk 37, compileSdk 37. Gradle ran offline
+  with `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+  :app:assembleDebugAndroidTest`: BUILD SUCCESSFUL, 792 JVM tests in 67
+  classes (0 failures/errors/skipped), lint 0 errors (26 warnings, 2 hints).
+  The build also compiles 296 Android instrumented test methods.
+- **Host and Node suites.** QA ran under Node v24.22.3 (`/usr/bin/node-24`):
+  shared 134/134, DSH 179/179, Pi 100/100, conformance 29/29; root
+  `node --test` with `AGENTLAN_REAL_DSH` set: 442/442 passed, 0 skipped. The
+  DSH real test boots the installed DSH 0.4.0-rc.2 CLI in a temporary
+  `DSH_HOME`/profile with the current helper and checks `/info`/`hello`
+  (`agentTeams`, model catalog, search), TeamState, title/content search,
+  session-local model and thinking selection without rewriting the profile or
+  global default, uploads, autocomplete and `session.command`. The task-8
+  test-client fix also passes shared 134/134 and root 441 pass + 1 opt-in skip
+  under Node v22.22.2. The DSH 0.2.x host API is not supported by the v1.6
+  helper; DSH 0.4 requires Node `^24.22.3 || >=26.13.1`.
+- **Instrumented suite and fixes.** Raw
+  `adb shell am instrument -w -r dev.agentlan.mobile.test/androidx.test.runner.AndroidJUnitRunner`
+  on the final androidTest APK: **OK (296 tests), 0 failures, Time 260.995 s**.
+  Two test-side defects found during QA were fixed and the
+  suites rerun: the Node 24 anonymous-upload test saw the expected early 401
+  as `fetch` EPIPE (fixed with the raw `node:http` test client and a bodyless
+  auth request; server behavior unchanged), and
+  `TeamSheetUiTest.sheetShowsModeFailureMembersCountsAndTaskFieldsReadOnly`
+  expected lowercase `pending` instead of the product's `Pending`. The raw
+  runner prints `INSTRUMENTATION_CODE: -1` and exits 0 even on failure; the
+  `OK (296 tests)` line is authoritative. No product code changed for either
+  fix. Android coverage additions include TeamBoardTest (9), ToolTextTest (7),
+  ProtocolTest (+5), ChatControllerTest (+4), ChatStateTest (+2),
+  OfflineCacheTest (+1), WorkDetails/AgentUpdateDisplay additions,
+  AgentTeamV04TranscriptTest, TeamSheetUiTest (5), GenericToolUiTest (6),
+  AgentTeamTranscriptUiTest (+1), ApprovalSheetContentTest (+2) and
+  ChatListContentTest (+1).
+- **Device manual QA.** On the ASUS phone with the current-source fixture host:
+  the read-only `Team` chip and sheet showed Team mode, failure, members,
+  counts and task status/owner/Ready/Blocked/blockers/warnings with word-bounded
+  and expanded descriptions, and no edit/toggle controls. A live `team` event
+  updated the open sheet and chip (1/4 → 3/4 tasks and a new member); a failure
+  chat showed the failure banner and Off state; offline cold start hid the
+  chip while cached transcript/plan stayed readable, in-session disconnect kept
+  the cached sheet, and reconnect restored state. Whole-plan Markdown rendered
+  at top level (H1, lists, kotlin code with Copy code, quote) with no Work
+  details group; partial/raw plans stayed tool rows. The plan-review Markdown
+  sheet rendered and was answered `Keep planning`. Generic rows were expanded
+  for `team_task_list` JSON/Copy, ANSI/CRLF sanitised `terminal_send`,
+  `read_image` attachment metadata, host-truncated `run_code` output
+  (300,042 characters shown; wire 262,220 with `outputTruncated`/`outputSize`),
+  a `bash` error with `error.reason` and `justification`, and an unknown
+  `future_mcp_tool` with extra args. DSH `/` ordering (Goal, Plan, Feedback,
+  Compact), Plan insertion, `/plan` success notice, `/compact` error with draft
+  kept, `/export` refusal and `/code-review` prompt fall-through; search
+  "release" → result, workspace picker/browse/use folder, and new-chat on
+  `proj-b` all passed. The fixture hosts were stopped after QA.
+- **Audit, protocol and docs.** The tool audit and
+  [dsh-0.4-tools.md](dsh-0.4-tools.md) cover 37/37 DSH 0.4 tool packages and
+  84/84 unique model-facing tool names. Protocol counts verified: protocol 1,
+  8 errors, 18 commands, 25 capability keys (including `agentTeams`), 10 event
+  types; TeamState, `team`, tool attachments/truncation/outputSize were
+  wire-verified, and old-host/Pi/child/malformed additive compatibility was
+  covered by shared, conformance and Android tests. Docs were checked for
+  current versions and links; the published tool review is the repo copy.
+- **Live helper activation (after QA).** The updated helper was installed in
+  the live DSH 0.4 web profile with the real installer (real pnpm link,
+  pre/post `--dump-config` validation and profile backups), without restarting
+  DSH Web. The helper was selected in `dsh.profile.bundles`;
+  `http://127.0.0.1:3083/agentlan/v1/info` returned 200 with 25 capabilities
+  including `agentTeams`, `modelPicker`, `thinkingPicker` and `search`; the
+  DSH Web listener remained up on 3080 and the existing web session stayed
+  intact. QA itself had not modified the live profile.
+- **Release asset and v1.5.2 → v1.6.0 update.** The signed release APK was
+  built from a clean export (no `.git`) with the release key and was
+  byte-identical across two clean builds: 32,954,070 bytes, SHA-256
+  `1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`.
+  `apksigner verify --verbose --print-certs` reported v2 true (v1/v3 false),
+  signer `CN=AgentLAN Release, OU=AgentLAN, O=AgentLAN contributors, C=XX`,
+  certificate SHA-256
+  `ff761f6032de70378fd7c7fc0b56e1bc1d1efa3cd6871b2907d08ad5c324ee63`; `zipalign
+  -c -v 4` succeeded; `aapt2 dump badging` reported package
+  `dev.agentlan.mobile`, versionName 1.6.0, versionCode 10, minSdk 29,
+  targetSdk 37; `META-INF/version-control-info.textproto` carried
+  `NO_SUPPORTED_VCS_FOUND`. On the ASUS Android 15 phone, the QA debug/test
+  packages were uninstalled and the official `AgentLAN-v1.5.2.apk`
+  (32,855,766 bytes, SHA-256 `ce32c55b...bef7`, release certificate
+  `ff761f60...`) was installed fresh: version 1.5.2/9, pulled `base.apk` hash
+  equal to the official asset. A fixture connection (`AgentLAN QA DSH` on
+  test port 3999) was saved and Theme set to Dark; `adb install -r
+  AgentLAN-v1.6.0.apk` succeeded: version 1.6.0/10, original
+  `firstInstallTime` unchanged, `lastUpdateTime` updated, pulled `base.apk`
+  SHA-256 equal to the release asset, same release certificate. Launching
+  showed the saved connection and it connected with its sealed PIN without
+  re-entry (`Connected`); Connections showed `● Dark`; opening `Release
+  checklist` rendered the new Team chip `Team 1/4` (description `Agent Teams,
+  on, 1 of 4 tasks completed, 1 in progress, 2 pending, 1 blocked`) and the
+  read-only Team sheet (On, members, counts, tasks with owner/Blocked/Ready/
+  warning) plus whole-plan Markdown. Theme was restored to System, the fixture
+  host stopped and the app left installed as signed v1.6.0. Raw device
+  evidence is local under the release preparation area, not published.
+- **Limitations.** QA ran only on Android 15; the daily Android 17 phone was
+  unavailable and its unchanged local-network path was not re-run. Feature
+  checks were fixture-driven; no real harness or model was loaded and live
+  DSH/Pi hosts were not reloaded. The QA sandbox's read-only pnpm store blocked
+  the real `pnpm add` installer step; installer behavior was covered by
+  `install-profile.test.js` stubs and an isolated real-DSH 0.4 `--dump-config`
+  pass. The post-QA live activation used the real installer and succeeded.
+  The installed v1.5.2 debug build had a different debug signing key, so
+  the app/test packages were uninstalled and installed fresh; debug app data
+  was not preserved. The 262,144-character truncation banner text was not
+  manually observed above a tall preview (covered by `GenericToolUiTest` and
+  protocol fields). The collapsed `team_task_list` brief has a cosmetic `{`
+  and pre-existing user-message navigation arrows can overlay a plan code
+  block. The v1.6.0 release artifact, tag and push were produced after this QA
+  record by the release task; the signed release update check above was part of
+  that release task.
+
 ## 6. Device and live verification rules
 
 - **Fake hosts first.** Deterministic device checks use fake DSH and Pi hosts

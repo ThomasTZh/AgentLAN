@@ -632,6 +632,10 @@ private fun SearchResultRow(result: SearchResultItem, onClick: () -> Unit) {
     val matchLabel = when (result.match) {
         "title" -> "Title match"
         "content" -> "Message match"
+        "prompt", "response" -> "Message match"
+        "thinking" -> "Thinking match"
+        "tool-call" -> "Tool call match"
+        "tool-result" -> "Tool result match"
         else -> result.match.ifBlank { "Match" }
     }
     Card(

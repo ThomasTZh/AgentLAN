@@ -275,6 +275,53 @@ class ApprovalSheetContentTest {
     }
 
     @Test
+    fun expiredTimedQuestionRemainsAnswerableAndIsNeverApproval() {
+        var answer: InteractionAnswer? = null
+        setContent(
+            ChatFixtures.interaction(
+                id = "i_timed",
+                kind = "choice",
+                title = "Choose a branch",
+                prompt = "Which branch should I use?",
+                options = listOf(InteractionOption("main", "Main"), InteractionOption("dev", "Dev")),
+                expiresAt = System.currentTimeMillis() - 1_000,
+            ),
+            onAnswer = { answer = it },
+        )
+        rule.onNodeWithText("Timed out").assertExists()
+        rule.onNodeWithTag("approval-option-main").assertIsEnabled().performClick()
+        assertEquals(InteractionAnswer(optionId = "main"), answer)
+    }
+
+    @Test
+    fun fixedApprovalIntentChoiceHasNoCustomRowOrSkipAndAnswersAnOption() {
+        var answer: InteractionAnswer? = null
+        setContent(
+            ChatFixtures.interaction(
+                id = "i_approval",
+                kind = "choice",
+                title = "Computer use approval",
+                prompt = "Allow the assistant to control the mouse and keyboard?",
+                options = listOf(
+                    InteractionOption("approve", "Allow once"),
+                    InteractionOption("reject", "Deny"),
+                    InteractionOption("remember_approve", "Always allow"),
+                ),
+                allowCustom = false,
+                allowEmpty = null,
+            ),
+            onAnswer = { answer = it },
+        )
+        rule.onNodeWithText("Allow once").assertExists()
+        rule.onNodeWithText("Deny").assertExists()
+        rule.onNodeWithTag("approval-custom").assertDoesNotExist()
+        rule.onNodeWithTag("approval-skip").assertDoesNotExist()
+        rule.onNodeWithText("Skip").assertDoesNotExist()
+        rule.onNodeWithTag("approval-option-approve").assertIsEnabled().performClick()
+        assertEquals(InteractionAnswer(optionId = "approve"), answer)
+    }
+
+    @Test
     fun moreWaitingOnlyAppearsForQueuedRequests() {
         val holder = mutableStateOf(ChatFixtures.interaction(id = "i10"))
         val pending = mutableStateOf(3)

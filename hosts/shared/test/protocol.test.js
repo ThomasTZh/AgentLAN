@@ -54,8 +54,9 @@ test('protocol constants are frozen v1 values', () => {
     'upload-failed',
   ]);
   for (const code of ERROR_CODES) assert.ok(ERROR_HTTP_STATUS[code] >= 400, `status for ${code}`);
-  assert.deepEqual([...EVENT_TYPES], ['session', 'transcript', 'assistant', 'thinking', 'tool', 'run', 'delivery', 'interaction', 'catalog']);
+  assert.deepEqual([...EVENT_TYPES], ['session', 'transcript', 'assistant', 'thinking', 'tool', 'run', 'delivery', 'interaction', 'team', 'catalog']);
   assert.ok(PUBLISHABLE_EVENT_TYPES.includes('assistant'));
+  assert.ok(PUBLISHABLE_EVENT_TYPES.includes('team'));
   assert.ok(!PUBLISHABLE_EVENT_TYPES.includes('session'));
   assert.ok(!PUBLISHABLE_EVENT_TYPES.includes('catalog'));
 });
@@ -107,10 +108,11 @@ test('capabilities normalize to the complete known set', () => {
   assert.equal(caps.questionCustomAnswers, false);
   assert.equal(caps.autocomplete, false);
   assert.equal(caps.hostCommands, false);
+  assert.equal(caps.agentTeams, false);
   assert.ok(!('unknownFlag' in caps));
   assert.equal(Object.keys(caps).length, CAPABILITY_KEYS.length);
-  assert.equal(CAPABILITY_KEYS.length, 24);
-  assert.equal(CAPABILITY_KEYS.at(-1), 'hostCommands');
+  assert.equal(CAPABILITY_KEYS.length, 25);
+  assert.equal(CAPABILITY_KEYS.at(-1), 'agentTeams');
   assert.deepEqual(normalizeCapabilities(undefined), Object.fromEntries(CAPABILITY_KEYS.map((key) => [key, false])));
 });
 
@@ -132,6 +134,7 @@ test('HostError enforces the frozen error code list and serializes', () => {
   assert.equal(notSupportedError('questionCustomAnswers').message, 'Not supported yet: custom question answers.');
   assert.equal(notSupportedError('autocomplete').message, 'Not supported yet: skill and tool autocomplete.');
   assert.equal(notSupportedError('hostCommands').message, 'Not supported yet: host commands.');
+  assert.equal(notSupportedError('agentTeams').message, 'Not supported yet: Agent Teams.');
 });
 
 test('capability gates reject disabled commands before parameter validation', () => {

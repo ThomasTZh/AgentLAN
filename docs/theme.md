@@ -923,3 +923,29 @@ is introduced and the documented Muted/outline exceptions are unchanged.
 `ThemeTest` (16) and `ThemeContentColorTest` (2) continue to assert the
 unchanged tokens. The v1.1-v1.5.2 palette applies to the Android app; host
 pairing/desktop pages keep their existing colours.
+
+## 13. v1.6 DSH 0.4 controls (no new tokens)
+
+v1.6 adds no colour tokens and changes no existing role. The read-only DSH 0.4
+Agent Teams surface reuses the existing palette: the top-bar `Team` chip and
+the sheet header use `primary` for the enabled state and `onSurfaceVariant`
+for the neutral/off state, with `error` for failures and `surface`/`surfaceVariant`
+for the sheet and group surfaces; member statuses reuse the existing active,
+completed and muted roles (`primary`, `extra.success` and `onSurfaceVariant`)
+already used by agent-update rows. Task rows use `onSurface` for subject and
+description, `onSurfaceVariant` for metadata, blockers and warnings, and the
+existing `extra.success` for Ready. The chip has the same 48dp target and
+label typography as the other top-bar actions, and the sheet follows the
+existing modal sheet geometry and 6dp spacing.
+
+The v1.6 generic tool cards reuse the existing collapsed tool-row colours,
+monospace code palette and notice/error styling; the extra Arguments/Output
+Show-all rows use the existing transcript action treatment. Attachment
+references, truncation notices and copied terminal/tool text use the same
+`onSurfaceVariant`/`onSurface` roles, with no new chrome beyond the existing
+card and button shapes. Plan Markdown, plan-review Markdown, work-details rows,
+approvals and the rest of the app keep the v1.1-v1.5.2 mappings in sections
+2 and 7-12. `ThemeTest` and `ThemeContentColorTest` continue to assert the
+existing tokens; the Team sheet and generic tool rendering reuse the roles
+above without introducing a new token. The v1.1-v1.6 palette applies to the
+Android app; host pairing/desktop pages keep their existing colours.

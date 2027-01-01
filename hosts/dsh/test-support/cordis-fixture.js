@@ -3,9 +3,11 @@
  * entry without a live DSH installation.
  *
  * The fake services mimic the host services the web profile mounts in
- * @deepseek-ai/dsh 0.2.1-rc.2:
- *   ctx.sessionController (list/search/create/prompt/cancel/rename/selectModel/modelCatalog)
- *   ctx.workspaceRegistry (list/get/resolveByPath/create/archive/pin...)
+ * @deepseek-ai/dsh 0.4.0-rc.2 (with legacy 0.2 shapes retained behind
+ * explicit fallback seams):
+ *   ctx.sessionController (list/create/prompt/cancel/rename/selectModel/resolveAgent/searchStream)
+ *   ctx.modelController (catalog), ctx.sessionSearch (search/stream), ctx.agentTeams
+ *   ctx.workspaceRegistry (list/get/resolveByPath/resolveBySession/environments/create/archive/pin...)
  *   ctx.directoryPickerController.list
  *   ctx.fileUploads.uploadStream
  *   ctx.agents (get/status)
@@ -168,12 +170,15 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     uploadStream: [],
     list: 0,
     search: 0,
+    searchStream: 0,
+    searchProvider: 0,
     directoryPickerList: 0,
     continuedAnswers: [],
     webCancelled: [],
   };
   let sessionSeq = 0;
   let workspaceSeq = 0;
+  let environmentSeq = 0;
   let receiptSeq = 0;
   let webSeq = 0;
   let replySeq = 0;
@@ -253,10 +258,33 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     const resolved = path.resolve(workspacePath);
     if (workspaceByPath.has(resolved)) return workspaceByPath.get(resolved);
     workspaceSeq += 1;
-    const workspace = { id: `ws_${workspaceSeq}`, path: resolved, title: title ?? path.basename(resolved), sessionIds: [] };
+    environmentSeq += 1;
+    const environmentId = `env_${environmentSeq}`;
+    const workspace = {
+      id: `ws_${workspaceSeq}`,
+      path: resolved,
+      title: title ?? path.basename(resolved),
+      sessionIds: [],
+      defaultEnvironmentId: environmentId,
+      environment: { id: environmentId, resources: [{ kind: 'dir', path: resolved }] },
+    };
     workspaces.set(workspace.id, workspace);
     workspaceByPath.set(resolved, workspace);
     return workspace;
+  }
+
+  function workspaceEntity(workspace) {
+    if (!workspace) return workspace;
+    // DSH 0.4 Workspace view: no `path`, no `status()`; the directory lives
+    // on its default environment.
+    return {
+      id: workspace.id,
+      title: workspace.title,
+      defaultEnvironmentId: workspace.defaultEnvironmentId,
+      sessionIds: [...workspace.sessionIds],
+      createdAt: new Date(baseTime).toISOString(),
+      updatedAt: new Date(baseTime).toISOString(),
+    };
   }
 
   // DSH's permission model: the sandbox-policy service owns the file-effect
@@ -298,7 +326,22 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     return derivePreset(permissionKnobs(row));
   }
 
-  function addSession({ id, title, cwd, createdAt = baseTime, updatedAt = baseTime, running = false, origin, parentSession, events = [], modelSelection, blank = false, agentPreset = 'general' } = {}) {
+  function addSession({
+    id,
+    title,
+    cwd,
+    createdAt = baseTime,
+    updatedAt = baseTime,
+    running = false,
+    origin,
+    parentSession,
+    events = [],
+    modelSelection,
+    blank = false,
+    agentPreset = 'general',
+    agentTeam = { enabled: false, tasks: [] },
+    subagentCatalog = [],
+  } = {}) {
     sessionSeq += 1;
     const sessionId = id ?? `dsh_s_${sessionSeq}`;
     const resolvedCwd = path.resolve(cwd ?? projectA);
@@ -325,6 +368,8 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       time: baseTime,
       agentPreset,
       modelSelection: modelSelection ?? { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' } },
+      agentTeam: clone(agentTeam),
+      subagentCatalog: clone(subagentCatalog),
     };
     for (const event of row.events) {
       if (typeof event.seq === 'number' && event.seq > row.seq) row.seq = event.seq;
@@ -333,14 +378,16 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     sessions.set(sessionId, row);
     const workspace = workspaceByPath.get(resolvedCwd);
     if (workspace) workspace.sessionIds.push(sessionId);
-    agentsMap.set(sessionId, {
+    const agent = {
       id: sessionId,
       // A live DSH Agent borrows its Session object; the sandbox/approval
       // services read the session's immutable header cwd.
       session: { id: sessionId, header: { id: sessionId, cwd: resolvedCwd } },
       status: running ? 'running' : 'idle',
       agentPreset,
-    });
+    };
+    agent.model = agentModelFor(agent);
+    agentsMap.set(sessionId, agent);
     return row;
   }
 
@@ -509,6 +556,31 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       }
       return { items: items.slice(0, 20), hasMore: false };
     },
+    async *searchStream(request, signal) {
+      calls.searchStream += 1;
+      void signal;
+      if (searchState.mode === 'disabled') {
+        yield { type: 'done', hasMore: false, available: false, complete: true };
+        return;
+      }
+      const needle = String(request?.query ?? '').toLowerCase();
+      const items = [];
+      for (const row of sessions.values()) {
+        if (row.origin === 'subagent') continue;
+        for (const event of row.events) {
+          let text = '';
+          if (event.type === 'user/message') text = textOfContent(event.data?.content);
+          else if (event.type === 'assistant/message') text = textOfContent(event.data?.message?.content);
+          else if (event.type === 'tool/result') text = textOfContent(event.data?.message?.content);
+          const index = text.toLowerCase().indexOf(needle);
+          if (index === -1) continue;
+          items.push({ sessionId: row.sessionId, snippet: text.slice(Math.max(0, index - 40), index + 120) });
+          break;
+        }
+      }
+      if (items.length > 0) yield { type: 'matches', items: items.slice(0, 20) };
+      yield { type: 'done', hasMore: false, available: true, complete: true };
+    },
     async create(request) {
       calls.create.push(clone(request));
       if (request.workspaceId !== undefined && request.cwd !== undefined) {
@@ -573,6 +645,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
           status: row.running ? 'running' : 'idle',
           agentPreset: row.agentPreset,
         };
+        agent.model = agentModelFor(agent);
         agentsMap.set(sessionId, agent);
       }
       return agent;
@@ -593,10 +666,16 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     list() {
       return [...workspaces.values()]
         .sort((left, right) => (left.id < right.id ? -1 : 1))
-        .map((workspace) => ({ id: workspace.id, path: workspace.path, title: workspace.title, sessionIds: [...workspace.sessionIds], createdAt: new Date(baseTime).toISOString(), updatedAt: new Date(baseTime).toISOString() }));
+        .map(workspaceEntity);
     },
     get(id) {
-      return workspaces.get(id);
+      return workspaceEntity(workspaces.get(id));
+    },
+    resolveBySession(sessionId) {
+      for (const workspace of workspaces.values()) {
+        if (workspace.sessionIds.includes(sessionId)) return workspaceEntity(workspace);
+      }
+      return undefined;
     },
     async resolveByPath(workspacePath) {
       const resolved = path.resolve(workspacePath);
@@ -606,7 +685,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
         error.code = 'ENOTDIR';
         throw error;
       }
-      return workspaceByPath.get(resolved);
+      return workspaceEntity(workspaceByPath.get(resolved));
     },
     async create(workspacePath, title) {
       const resolved = path.resolve(workspacePath);
@@ -617,7 +696,21 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
         throw error;
       }
       const workspace = addWorkspace(resolved, title);
-      return { id: workspace.id, path: workspace.path, title: workspace.title };
+      return workspaceEntity(workspace);
+    },
+    environments: {
+      mainDirectory(environmentId) {
+        for (const workspace of workspaces.values()) {
+          if (workspace.defaultEnvironmentId === environmentId) return workspace.path;
+        }
+        throw new Error(`no environment has the id '${environmentId}'`);
+      },
+      get(environmentId) {
+        for (const workspace of workspaces.values()) {
+          if (workspace.defaultEnvironmentId === environmentId) return clone(workspace.environment);
+        }
+        return undefined;
+      },
     },
     async archiveSession(sessionId, options = {}) {
       calls.archive.push({ sessionId, stopActivity: options.stopActivity === true });
@@ -815,7 +908,15 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
       }
       return {
         header: sessionHeaderOf(row),
-        projections: { values: { agentPreset: row.agentPreset, workingDirectory: row.header.cwd } },
+        events: row.events.map((event) => ({ ...event })),
+        projections: {
+          values: {
+            agentPreset: row.agentPreset,
+            workingDirectory: row.header.cwd,
+            agentTeam: clone(row.agentTeam),
+            subagentCatalog: clone(row.subagentCatalog),
+          },
+        },
         [Symbol.dispose]: () => {
           calls.observationDisposals.push(sessionId);
         },
@@ -949,6 +1050,23 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
   // durable model/selection event and installs the pending selection without
   // saving the global agentDefaultModel default (which would rewrite the DSH
   // profile patch and trigger a live reload).
+  function agentModelFor(agent) {
+    return {
+      current() {
+        const row = sessions.get(agent.id);
+        const selection = row?.modelSelection?.next ?? row?.modelSelection?.lastUsed ?? null;
+        return selection ? clone(selection) : undefined;
+      },
+      select(selection) {
+        calls.sessionLocalSelections.push({ sessionId: agent.id, selection: clone(selection) });
+        const row = sessions.get(agent.id);
+        if (!row) throw new RemoteError('session/not-found', `session "${agent.id}" not found`, { sessionId: agent.id });
+        row.modelSelection = { lastUsed: null, next: clone(selection) };
+        appendEvent(agent.id, 'model/selection', clone(selection));
+      },
+    };
+  }
+
   function sessionLocalAgentApi() {
     return {
       async resolveAgent(sessionId) {
@@ -963,6 +1081,7 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
             session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
             status: row.running ? 'running' : 'idle',
           };
+          agent.model = agentModelFor(agent);
           agentsMap.set(sessionId, agent);
         }
         return { agent };
@@ -1072,9 +1191,114 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     },
   };
 
+  // DSH 0.4 model catalog owner (`models` Remote namespace). The legacy
+  // `sessionController.modelCatalog` stays on the fixture so fallback tests
+  // can omit this service (or provide the legacy-only shape).
+  const modelController = {
+    async catalog() {
+      return clone(modelCatalog);
+    },
+  };
+
+  // DSH 0.4 standalone search provider. Its search shape mirrors the real
+  // session-search service: `{items:[{sessionId, ..., match:{snippet}}],
+  // hasMore, complete}`.
+  function providerSearchRows(query, options = {}) {
+    const needle = String(query ?? '').toLowerCase();
+    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 20;
+    const origins = Array.isArray(options.origins) ? options.origins : undefined;
+    const exclude = new Set(Array.isArray(options.excludeSessionIds) ? options.excludeSessionIds : []);
+    const include = Array.isArray(options.includeSessionIds) ? new Set(options.includeSessionIds) : undefined;
+    const hits = [];
+    for (const row of sessions.values()) {
+      const origin = row.origin ?? null;
+      if (origins && !origins.includes(origin)) continue;
+      if (options.requireCwd === true && !row.header.cwd) continue;
+      if (exclude.has(row.sessionId)) continue;
+      if (include && !include.has(row.sessionId)) continue;
+      const title = row.title ?? '';
+      if (title.toLowerCase().includes(needle)) {
+        const index = title.toLowerCase().indexOf(needle);
+        hits.push({
+          sessionId: row.sessionId,
+          title,
+          cwd: row.header.cwd,
+          createdAt: row.header.createdAt,
+          match: { field: 'title', seq: null, time: row.updatedAt, snippet: title, highlights: [{ start: index, end: index + needle.length }] },
+        });
+        continue;
+      }
+      let matched;
+      for (const event of row.events) {
+        let text = '';
+        let field = 'prompt';
+        if (event.type === 'user/message') text = textOfContent(event.data?.content);
+        else if (event.type === 'assistant/message') {
+          text = textOfContent(event.data?.message?.content);
+          field = 'response';
+        } else if (event.type === 'tool/result') {
+          text = textOfContent(event.data?.message?.content);
+          field = 'tool-result';
+        }
+        if (!text) continue;
+        const index = text.toLowerCase().indexOf(needle);
+        if (index === -1) continue;
+        const start = Math.max(0, index - 40);
+        const snippet = text.slice(start, start + 160);
+        matched = {
+          sessionId: row.sessionId,
+          ...(row.title ? { title: row.title } : {}),
+          cwd: row.header.cwd,
+          createdAt: row.header.createdAt,
+          match: { field, seq: event.seq, time: event.time, snippet, highlights: [{ start: index - start, end: index - start + needle.length }] },
+        };
+        break;
+      }
+      if (matched) hits.push(matched);
+    }
+    return hits.slice(0, limit);
+  }
+
+  const sessionSearch = {
+    capabilities() {
+      return {
+        enabled: searchState.mode !== 'disabled',
+        indexedFields: ['title', 'prompt', 'response', 'thinking', 'tool-call', 'tool-result'],
+        maxLimit: 100,
+      };
+    },
+    async search(query, options = {}) {
+      calls.searchProvider += 1;
+      if (searchState.mode === 'disabled') {
+        throw Object.assign(new Error('session search is disabled'), {
+          name: 'SessionSearchError',
+          code: 'SESSION_SEARCH_DISABLED',
+        });
+      }
+      const items = providerSearchRows(query?.query, { ...query, ...options });
+      return { items, hasMore: false, complete: true };
+    },
+    async *stream(query, options = {}) {
+      calls.searchProvider += 1;
+      if (searchState.mode === 'disabled') return;
+      const items = providerSearchRows(query?.query, { ...query, ...options });
+      if (items.length > 0) yield { type: 'matches', items };
+      yield { type: 'done', hasMore: false, complete: true };
+    },
+  };
+
+  const agentTeams = {
+    isEnabled(sessionId) {
+      return sessions.get(sessionId)?.agentTeam?.enabled === true;
+    },
+  };
+
   const allServices = {
     sessionController,
     workspaceRegistry,
+    modelController,
+    sessionSearch,
+    agentTeams,
     directoryPickerController,
     directoryPicker,
     fileUploads,
@@ -1186,12 +1410,21 @@ export async function createFakeDshCordis({ omit = [] } = {}) {
     attachAgent(sessionId) {
       const row = sessions.get(sessionId);
       if (!row) return;
-      agentsMap.set(sessionId, {
+      const agent = {
         id: sessionId,
         session: { id: sessionId, header: { id: sessionId, cwd: row.header.cwd } },
         status: row.running ? 'running' : 'idle',
         agentPreset: row.agentPreset,
-      });
+      };
+      agent.model = agentModelFor(agent);
+      agentsMap.set(sessionId, agent);
+    },
+    /** Set the DSH 0.4 Team projections for one fixture Session. */
+    setTeamProjection(sessionId, { agentTeam, subagentCatalog } = {}) {
+      const row = sessions.get(sessionId);
+      if (!row) return;
+      if (agentTeam !== undefined) row.agentTeam = clone(agentTeam);
+      if (subagentCatalog !== undefined) row.subagentCatalog = clone(subagentCatalog);
     },
     /** Change the agent preset a (cold or live) session's scope resolves to. */
     setAgentPreset(sessionId, agentPreset) {

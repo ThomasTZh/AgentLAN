@@ -250,7 +250,8 @@ object WorkDetailsHeader {
         return when {
             tool.isEmpty() -> CALLING_TOOLS
             tool == "bash" || tool == "pwsh" || tool == "exec_command" ||
-                tool == "write_stdin" || tool.startsWith("terminal_") -> RUNNING_COMMANDS
+                tool == "write_stdin" || tool.startsWith("terminal_") ||
+                tool.startsWith("job_") || tool.startsWith("user_terminal_") -> RUNNING_COMMANDS
             tool == "read" -> READING_FILES
             tool == "read_image" || tool == "view_image" -> READING_IMAGES
             tool == "write" -> WRITING_FILES
@@ -259,7 +260,10 @@ object WorkDetailsHeader {
             tool == "run_code" -> RUNNING_CODE
             tool == "web_search" -> SEARCHING_WEB
             tool == "web_fetch" -> VISITING_PAGES
-            tool.startsWith("subagent") -> COORDINATING_SUBAGENTS
+            tool.startsWith("subagent") || tool.startsWith("team_task_") ||
+                tool == "list_agents" || tool == "send_message" ||
+                tool == "wait_agent" || tool == "interrupt_agent" ||
+                tool == "session_send_message" || tool == "list_subagent_models" -> COORDINATING_SUBAGENTS
             tool == "todo_write" || tool == "create_goal" ||
                 tool == "update_goal" || tool == "get_goal" -> UPDATING_PLAN
             tool == "ask_user_question" || tool == "request_user_input" -> WAITING_ACTION

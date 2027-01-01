@@ -40,10 +40,11 @@ desktop page ┘                                         │
 
 A new harness is therefore a new adapter package plus a new `harness`
 identifier, for example `acme`. You do not change the app's transport or auth,
-and you do not add commands or event types beyond the documented set: v1.5.2
+and you do not add commands or event types beyond the documented set: v1.6
 has 18 commands (the additive, capability-gated `session.autocomplete` and
-`session.command` joined the frozen base set), 8 error codes, 24 capability
-keys and 9 event types.
+`session.command` joined the frozen base set), 8 error codes, 25 capability
+keys and 10 event types (v1.6 adds the additive `agentTeams` capability and
+the non-alert `team` event, with no new command).
 
 Adding a harness has two parts:
 
@@ -169,7 +170,7 @@ return the documented `data` objects and call `host.publish()`.
 | `sessions.list` | `sessionsList` | none | `{ sessions, nextCursor? }` |
 | `sessions.search` | `sessionsSearch` | `search` | `{ results }` |
 | `sessions.create` | `sessionsCreate` | `create` | `{ session }` |
-| `sessions.open` | `sessionsOpen` | none | `{ session, transcript, pendingInteractions, activeRun }` |
+| `sessions.open` | `sessionsOpen` | none | `{ session, transcript, pendingInteractions, activeRun, team? }` |
 | `sessions.rename` | `sessionsRename` | `rename` | `{ session }` |
 | `sessions.delete` | `sessionsDelete` | `delete` | `{ sessionId, deleted }` |
 | `sessions.archive` | `sessionsArchive` | `archive` | `{ session }` |
@@ -252,7 +253,7 @@ keys.
 | Capability | Meaning | Implement when | v1 harnesses |
 | --- | --- | --- | --- |
 | `rename` | `sessions.rename` works | You implement `sessionsRename` | DSH, Pi: `true` |
-| `delete` | `sessions.delete` works | You implement `sessionsDelete` | Pi: `true`; DSH helper with DSH 0.2.1-rc.2: `false` (DSH exposes archiving, not permanent deletion) |
+| `delete` | `sessions.delete` works | You implement `sessionsDelete` | Pi: `true`; DSH helper with DSH 0.4.0-rc.2: `false` (DSH exposes archiving, not permanent deletion) |
 | `pin` | `sessions.pin` works | You implement `sessionsPin` | DSH: `true`, Pi: `false` |
 | `archive` | `sessions.archive` works | You implement `sessionsArchive` | DSH: `true`, Pi: `false` |
 | `search` | `sessions.search` searches titles and message text | You implement `sessionsSearch` | DSH, Pi: `true` |
@@ -274,10 +275,11 @@ keys.
 | `fileDownload` | `GET /agentlan/v1/download` streams any regular readable host file to an authenticated LAN client | Built into `HostServer`; advertise `true` when the host should offer local-file downloads | DSH, Pi: `true` (shared server) |
 | `questionCustomAnswers` | Option-based question interactions may carry `allowCustom`/`multiSelect`/`allowEmpty` and accept `custom` typed answers plus `selected` option ids (host-protocol section 8.6) | Advertise `true` only if your harness accepts DSH web-style custom option answers, multi-select labels and skip; emit the additive fields on `choice` interactions/questions and map answers to your harness | DSH: `true`; Pi: `false` (no ask-questions batch/custom option row) |
 | `hostCommands` | The composer offers non-skill host commands (`session.autocomplete` with `include: ["commands"]` and `session.command`); v1.5.2 additive | You can enumerate the session's command catalog without activating a cold agent/session and execute one complete slash-command line; implement `sessionCommand` and prepend host candidates when `include` contains `"commands"` | DSH: `true` when its `commands` service and agent-resolution path are mounted (DSH web order, `/export` excluded); Pi: `true` (`/compact` built-in only) |
+| `agentTeams` | Host serves built-in Agent Teams state through optional `sessions.open.team` (`TeamState`) and non-alert full-replacement `team` events; v1.6 additive | You can read root-session team state (mode, shared task board and roster) and publish it read-only; include `team` in `sessionsOpen` for root Sessions with state and call `host.publish(sessionId, { type: "team", team })` when the wire state changes; never for child/subagent Sessions | DSH: `true` when DSH 0.4's `agentTeams` service and Session query are mounted; Pi: `false` (no agent-team runtime) |
 
 The "v1 harnesses" column describes the shipped adapters. For any connection,
 the actions a client offers are exactly those its host advertises through
-capabilities. In v1, the DSH helper with DSH 0.2.1-rc.2 does not advertise
+capabilities. In v1, the DSH helper with DSH 0.4.0-rc.2 does not advertise
 `delete` (its DSH host services expose archiving rather than permanent
 deletion), while Pi advertises `delete`; future harnesses or future DSH
 versions get Delete when their host advertises it.
@@ -380,7 +382,8 @@ documented defaults and throw `TypeError` for malformed adapter data. A
 | --- | --- | --- | --- |
 | `SessionSummary` | `normalizeSessionSummary` | `id`, `createdAt` | `title` defaults to `Untitled` if it is not a string (an empty string is kept), `workspaceId`/`workspaceName` become `null` when absent, `updatedAt` defaults to `createdAt`, booleans default `false`, `pendingInteractions` defaults `0`. Optional: `preview`, `model`, `thinking`, `sandbox` (v1.3 effective `SandboxPolicy`). |
 | `SandboxPolicy` | `normalizeSandboxPolicy` | `mode` | Optional `modeLabel`, `workspaceRoot`, `approval`, `approvalLabel`, `preset`, `presetLabel`, and host-level `presets` (`[{ id, label, description? }]`, never per session); `editable` defaults `false` and no v1.3 host sets it `true`. Sent as `hello.sandbox`/`catalog.sandbox` (host default for new sessions) and `SessionSummary.sandbox` (session effective) only when `sandboxPolicy: true`; `/info` never carries it. |
-| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `turn` (`{ startedAt, endedAt?, status }` on user items), `editOf`, `retryOf`, `meta`, and (v1.3) `agentUpdate` (the structured payload on a `notice` row). |
+| `TranscriptItem` | `normalizeTranscriptItem` | `id`, `role`, `kind`, `createdAt` | `role`: `user`/`assistant`/`system`; `kind`: `message`/`thinking`/`tool`/`notice`/`error`; `text` defaults to `""`; optional `status` (`streaming`/`complete`/`failed`/`stopped`), `runId`, `model`, `attachments`, `tool`, `delivery`, `turn` (`{ startedAt, endedAt?, status }` on user items), `editOf`, `retryOf`, `meta`, and (v1.3) `agentUpdate` (the structured payload on a `notice` row). v1.6 adds optional `tool.attachments` (`{ id, name, mime, size, kind }` metadata only), `tool.outputTruncated` and `tool.outputSize`; cap displayed output at 262144 characters with the protocol marker and use `error.reason` when a failed result has no text. |
+| `TeamState` | `normalizeTeamState` (plus `normalizeTeamTask`/`normalizeTeamMember`) | `enabled` (boolean), `tasks` (array) | Optional `members`, `failure`, `teamId`, `updatedAt`; task `id`/`subject`/`status` required, `blockedBy`/`writeScopes`/`warnings` default `[]`, `revision` optional integer, `owner`/`ownerId`/`description`/`ready` optional; member `name` required, `id`/`role`/`status` optional. Sent as `sessions.open.team` (root Sessions only) and `team` events; read-only in v1.6. |
 | `Workspace` | `workspaceFromPath` / `normalizeWorkspace` | `path` (or `id`) | `id` equals the absolute folder path, `name` is the folder name, `known` marks a host-curated recent workspace, `exists` optional. |
 | `Attachment` | `normalizeAttachment` | `id`, `name`, `size` | `mime` defaults to `application/octet-stream`, `kind` is `image` or `file`. Optional `sha256`, `workspacePath`. |
 | `Interaction` | `normalizeInteraction` | `id`, `kind`, `createdAt` | `status` defaults to `pending`; `confirm` gets `yes`/`no` options when omitted; `choice` needs at least two options; `questions` needs at least one question; `resolution` is present once settled. |
@@ -449,7 +452,8 @@ event type and basic shape, then routes it:
 - A connection that both opened the session and watches alerts receives the
   event once, as the opened-session copy (without the extra summary).
 - Non-alert events (`assistant`, `thinking`, `tool`, `transcript`, `delivery`
-  and non-terminal `run`) never go to alert-only connections.
+  and non-terminal `run`; plus the v1.6 `team` event) never go to alert-only
+  connections.
 - `session` events are generated by the server after successful
   `sessions.rename`, `sessions.archive`, `sessions.pin` and `sessions.delete`
   commands. Do not publish `session` yourself; `host.publish` rejects it.
@@ -465,6 +469,7 @@ event type and basic shape, then routes it:
 | `run` | `{ type, runId, status, startedAt? | endedAt? | error? }` | `started` when a prompt is accepted; `finished`, `stopped` or `error` when the run ends. `error` carries `{ code, message, data? }` with a frozen code. |
 | `delivery` | `{ type, itemId, runId?, phase, at, error? }` | Only if `deliveryTicks: true` (Pi and DSH in v1.2). `phase`: `sent`, `read` or `failed`. |
 | `interaction` | `{ type, action: "requested" | "resolved", interaction }` | When the harness asks an approval/question, and when the interaction settles (answer, expiry or cancellation). |
+| `team` | `{ type, team: TeamState }` (v1.6) | Full replacement of a root Session's Team state when it changes; routed only to connections that opened the Session and never to alert-only connections. |
 
 Unsolicited errors use `host.publishError({ code, message, sessionId?, data? })`.
 With a `sessionId` the payload is delivered to connections that opened the
@@ -614,6 +619,13 @@ hosts/<harness>/
     host.test.js        node:test tests with a stub harness
   README.md             install/run/uninstall, config, limitations
 ```
+
+DSH 0.4 host packages additionally declare the DSH runtime requirements in
+`engines`: `node: "^24.22.3 || >=26.13.1"` and `dsh: ">=0.4.0-rc.2 <0.5.0"` (see
+`hosts/dsh/package.json`). DSH evaluates `engines.dsh` in its plugin
+compatibility preflight; a mismatch denies the plugin row at boot until an
+exact-version exemption is recorded with `dsh plugin --profile <name>
+allow-version`.
 
 `hosts/shared` is imported by relative path from adapters in this repository:
 
@@ -1552,6 +1564,14 @@ A new host conforms to v1 when every item holds:
       `transcript` events with stable ids, label/title/summary/status,
       grouping/order and timing; history, live and reconnect agree; other hosts
       advertise `false` and send no `agentUpdate` payloads.
+- [ ] Agent Teams (v1.6): hosts with built-in team state advertise
+      `agentTeams: true` and return the optional `sessions.open.team`
+      `TeamState` for root Sessions only; `team` events are full replacements
+      routed only to opened Sessions, never alert-only connections, and child
+      Sessions never carry team state. Hosts without the runtime advertise
+      `false` and send no `team` data. Tool items may carry metadata-only
+      `attachments` and bounded-output flags (`outputTruncated`/`outputSize`)
+      with the 262144-character cap and failed-result `error.reason` fallback.
 - [ ] Uploads are authenticated multipart uploads with kind, size and count
       limits; Pi general files land inside the chosen workspace and carry
       `workspacePath`; uploaded bytes are not served back over HTTP.
@@ -1584,6 +1604,12 @@ A new host conforms to v1 when every item holds:
   optional `agentUpdate` payload on `notice` transcript items follow this rule;
   a new harness advertises `agentUpdates: false` unless it normalizes those
   rows.
+- v1.6 adds the additive `agentTeams` capability, the optional
+  `sessions.open.team` `TeamState` object, the non-alert `team` event and the
+  additive tool-result fields `attachments`, `outputTruncated` and
+  `outputSize`; it adds no command, error code or transcript item kind. A new
+  harness advertises `agentTeams: false` and sends no `team` data unless it
+  can read its own Agent Teams state.
 - A v1 Android app that does not know your harness id shows a clear
   "not supported yet" message. Your host must still serve `/info`, mDNS and
   `hello` so the client can identify it.

@@ -29,6 +29,7 @@ object TestCapabilities {
         questionCustomAnswers = true,
         autocomplete = true,
         hostCommands = true,
+        agentTeams = true,
     )
 
     /** A host without pin/archive/edit/retry and with delivery ticks (Pi-like in v1). */
@@ -40,6 +41,7 @@ object TestCapabilities {
         deliveryTicks = true,
         agentUpdates = false,
         questionCustomAnswers = false,
+        agentTeams = false,
     )
 
     val none = Capabilities()

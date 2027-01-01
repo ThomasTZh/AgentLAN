@@ -32,6 +32,7 @@ object UiFixtures {
         questionCustomAnswers = true,
         autocomplete = true,
         hostCommands = true,
+        agentTeams = true,
     )
 
     /** Pi-like host: no pin/archive, delivery ticks on. */
@@ -43,6 +44,7 @@ object UiFixtures {
         deliveryTicks = true,
         agentUpdates = false,
         questionCustomAnswers = false,
+        agentTeams = false,
     )
 
     fun session(

@@ -1,8 +1,10 @@
 /**
  * DSH live-shape regression tests for two shipped-profile conditions:
- *   1. The real DSH 0.2.1-rc.2 web profile mounts session-query-sqlite with
- *      openAt "never", so sessionController.search throws gateway/internal
- *      (SESSION_QUERY_SEARCH_DISABLED). AgentLAN search must still work.
+ *   1. DSH 0.4 mounts ctx.sessionSearch, but a deployment can leave the
+ *      provider disabled/unavailable; the controller searchStream then ends
+ *      with `available: false` (and legacy controller.search throws
+ *      gateway/internal SESSION_QUERY_SEARCH_DISABLED). AgentLAN search must
+ *      still work through the bounded literal fallback.
  *   2. The adaptive directory picker resolves to "native" on a desktop host,
  *      so directoryPickerController.list refuses with directory-picker/unavailable
  *      ("the composed picker serves native"). AgentLAN browse must still work.
@@ -35,7 +37,7 @@ function pluginConfig(fixture) {
   };
 }
 
-test('live DSH shapes: disabled FTS search and a native picker still serve search and workspace browse', async (t) => {
+test('live DSH shapes: disabled search provider and a native picker still serve search and workspace browse', async (t) => {
   const fixture = await createFakeDshCordis();
   t.after(() => fixture.cleanup());
   fixture.setSearchMode('disabled');
@@ -64,7 +66,8 @@ test('live DSH shapes: disabled FTS search and a native picker still serve searc
   assert.equal(title.results[0].match, 'title');
   const none = await client.request('sessions.search', { query: 'zz-no-such-text' });
   assert.deepEqual(none.results, []);
-  assert.equal(fixture.calls.search, 1, 'the disabled DSH search is attempted once, then the fallback scan is used');
+  assert.equal(fixture.calls.searchProvider, 0, 'the disabled search provider is not called');
+  assert.equal(fixture.calls.search, 0, 'the fallback scan answers without a legacy controller.search');
 
   // workspace.browse works without the DSH browse picker, bounded by roots.
   const root = await client.request('workspace.browse', {});

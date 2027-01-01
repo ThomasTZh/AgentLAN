@@ -4,7 +4,8 @@ This guide covers the reproduction environment, how to run the shared host
 toolkit, how to install and run the DSH and Pi hosts, how to build and install
 the Android app, how to pair a phone (including the first-run local-network
 and nearby-device permissions), and how to stop and uninstall each part. The
-app version described here is **1.5.2** (`versionCode` 9, targetSdk 37).
+current app release described here is **1.6.0** (`versionCode` 10, targetSdk
+37). The previous release is v1.5.2.
 
 Commands that change your system or your DSH/Pi configuration are written to be
 run by you, deliberately. Nothing in the automated test suites restarts DSH,
@@ -12,20 +13,23 @@ installs a plugin, edits your Pi configuration or loads a language model.
 
 ## 1. Reproduction environment
 
-What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4, v1.5, v1.5.1 and v1.5.2:
+What was used to develop and verify v1, v1.1, v1.2, v1.3, v1.4, v1.5, v1.5.1,
+v1.5.2 and v1.6.0:
 
 | Part | Requirement | Verified with |
 | --- | --- | --- |
-| Hosts (shared, DSH, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
+| Hosts (shared, Pi) | Node.js 22 or newer; no third-party npm dependencies; no `npm install` | Node.js 22.22.2 on Linux |
+| DSH host | Node.js `^24.22.3 || >=26.13.1` for DSH 0.4; no third-party npm dependencies | DSH 0.4.0-rc.2 runtime; host suites also exercised with Node.js 22.22.2 fixtures |
 | Android build | JDK 17; Android SDK platform 37 (`compileSdk = 37`); build-tools `36.0.0`; network access on first Gradle run | Temurin 17.0.20.1; Gradle 9.6.0 (wrapper); platform `android-37.0`, build-tools `36.0.0` |
-| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
-| DSH host | Installed DSH with the `web` profile; the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
+| Android device | Android 10+ (`minSdk = 29`); camera optional for QR scanning and camera attachments; Android 13+ for the nearby-device discovery permission; Android 17+ for the local-network permission | ASUS Android 15 (API 35) testing phone for v1.6.0 and for v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2 and v1.1 (daily phone unavailable to QA; the user verified the v1.5 Android 17 flow on the Android 17 phone); Android 15 testing phone for v1.0 |
+| DSH host | Installed DSH **0.4.0-rc.2** with the `web` profile (Node `^24.22.3 || >=26.13.1`); the AgentLAN DSH helper installed into that profile | See [`hosts/dsh/README.md`](../hosts/dsh/README.md) |
 | Pi host | The Pi coding agent (`pi`) installed and on `PATH` (or passed with `--pi-bin`), tested with Pi 1.4.0; a model configured in Pi only for real conversations | Pi 1.4.0 |
 | Network | Phone and computer on the same private LAN/Wi-Fi; multicast working for mDNS discovery (typed address does not need it). Hosts bind mDNS to the detected LAN interface, so a VPN/overlay default route (Tailscale, WireGuard) does not hide them. | Private LAN |
 
 The examples use a bash-compatible shell. The hosts use POSIX file modes for
 PIN and upload files (`0600`/`0700`), so Linux, macOS and other POSIX-like
-systems are the natural targets. Node.js 22 and `pi`/DSH are runtime
+systems are the natural targets. Node.js 22+ for the shared toolkit/Pi host,
+Node.js 24.22.3+ for the DSH 0.4 host, and `pi`/DSH are runtime
 prerequisites; they are not bundled in this repository (see
 [`THIRD_PARTY.md`](../THIRD_PARTY.md)).
 
@@ -49,7 +53,11 @@ For the full test story, see [docs/testing.md](testing.md).
 The DSH host is the `@agentlan/dsh-host` helper plugin in
 [`hosts/dsh`](../hosts/dsh). It is a DSH plugin loaded into the DSH `web`
 profile. The helper runs inside the `dsh web` process and starts the AgentLAN
-protocol listener; it is not a separate daemon.
+protocol listener; it is not a separate daemon. The current helper supports
+**DSH 0.4.0-rc.2** (`engines.dsh >=0.4.0-rc.2 <0.5.0`) and DSH 0.4's Node
+requirement; the DSH 0.2.x host API is retired. DSH 0.4 stores workspaces and
+sessions in v3/v4 formats that older DSH releases refuse, so keep pre-0.4
+backups before any downgrade.
 
 ### What it exposes
 
@@ -101,12 +109,19 @@ protocol listener; it is not a separate daemon.
   `session.command` runs a matched `/` line (refusing `/export` with a clear
   message) while `matched: false` falls through to `session.prompt`. See
   [`hosts/dsh/README.md`](../hosts/dsh/README.md).
+- From v1.6 the helper advertises `agentTeams` when DSH 0.4's built-in
+  Agent Teams service and Session query are mounted. For root Sessions,
+  `sessions.open` can carry a read-only `TeamState` (Team mode, shared task
+  board and optional members) and changed state arrives as non-alert `team`
+  events. The phone cannot mutate task state or toggle Team mode. See
+  [product-brief.md](product-brief.md) section 25 and
+  [host-protocol.md](host-protocol.md) section 8.11.
 
 ### Install the helper
 
 The helper is installed into a DSH `web` profile. It requires a working DSH
-installation with a `web` profile and `pnpm` available (the profile manages
-plugins as a pnpm workspace). From the AgentLAN checkout, run:
+0.4.0-rc.2 installation with a `web` profile and `pnpm` available (the profile
+manages plugins as a pnpm workspace). From the AgentLAN checkout, run:
 
 ```sh
 bash hosts/dsh/scripts/install-into-profile.sh
@@ -491,7 +506,7 @@ the build does not download a JDK for you.) The first build downloads Gradle
 see [`THIRD_PARTY.md`](../THIRD_PARTY.md) for the library list.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk` (application id
-`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.5.2`, versionCode 9,
+`dev.agentlan.mobile`, label **AgentLAN**, versionName `1.6.0`, versionCode 10,
 minSdk 29, targetSdk 37).
 
 ### Install and uninstall
@@ -518,16 +533,20 @@ lose access permanently.
 
 ### Release build
 
-The app version is **1.5.2** (`versionCode` 9, targetSdk 37). The v1.5.2
-GitHub Release publishes a signed APK named `AgentLAN-v1.5.2.apk` with an
-`AgentLAN-v1.5.2.apk.sha256` checksum file; the v1.5.1, v1.5, v1.4, v1.3,
-v1.2, v1.1 and v1.0 releases and their artifacts remain available and
-unchanged. All releases are signed with the same release key, so v1.5.2
-installs as an update over v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 or v1.0. The
-official v1.5.1 release to v1.5.2 release update was checked on the ASUS
-Android 15 testing phone: `adb install -r` succeeded with the original
-`firstInstallTime`, and the saved connection with its sealed PIN and the
-changed appearance setting were preserved. Build it from source with:
+The current release is **1.6.0** (`versionCode` 10, targetSdk 37). Its GitHub
+Release publishes a signed APK named `AgentLAN-v1.6.0.apk` with an
+`AgentLAN-v1.6.0.apk.sha256` checksum file; the v1.5.2, v1.5.1, v1.5, v1.4,
+v1.3, v1.2, v1.1 and v1.0 releases and their artifacts remain available and
+unchanged. All releases are signed with the same release key, so v1.6.0
+installs as an update over v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 or
+v1.0. The official v1.5.2 release to v1.6.0 release update was checked on the
+ASUS Android 15 testing phone: `adb install -r` succeeded with the original
+`firstInstallTime`, and the saved connection with its sealed PIN, the changed
+Dark appearance setting and the new Team chip/sheet were preserved. The
+v1.6.0 release APK is 32,954,070 bytes, SHA-256
+`1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`, signed
+with release certificate `ff761f60...ee63` (APK Signature Scheme v2) and
+`zipalign`-verified. Build it from source with:
 
 ```sh
 source scripts/env.sh
@@ -557,10 +576,10 @@ APK is built from the same source and signed with the release key. The release
 disables the Play-only SDK dependency metadata block
 (`android.includeDependencyInfoInApks=false` in `gradle.properties`), so two
 clean builds of the same source produce the same release APK
-(32,855,766 bytes; SHA-256
-`ce32c55b7ddbcf40d3993b89ffdd4610470cbf7ab4583918b527a3d09eb4bef7`). The
-release asset is built from a clean export without `.git` (the v1.5.1 and
-v1.5.2 assets record `NO_SUPPORTED_VCS_FOUND` in
+(32,954,070 bytes; SHA-256
+`1b88fc1f674053f3ec6f325897f4c74cdfcf43f3cfb1eba9572c7a8bc6bd6d43`). The
+release asset is built from a clean export without `.git` (the v1.5.1, v1.5.2
+and v1.6.0 assets record `NO_SUPPORTED_VCS_FOUND` in
 `META-INF/version-control-info.textproto`); a build inside a git checkout
 embeds the checkout revision in that entry and has a different APK hash.
 The app icon is the monochrome lazy-robot adaptive icon, unchanged from v1.0:
@@ -568,15 +587,44 @@ the dark-surface variant (mint `#57c896` glyph on `#0b1a14`) is wired into the
 app, with the white-alpha themed-icon layer for Android 13+. The light-surface
 alternative (`#082a1c` on `#e8eee9`) is kept in
 `assets/icon/monochrome/light/` and is not wired, because Android does not
-switch app icons with the system theme. The v1.5.2 app uses the v1.1 theme
+switch app icons with the system theme. The v1.6.0 app uses the v1.1 theme
 palette specified in [v1.1-interaction-spec.md](v1.1-interaction-spec.md)
 section 2 with the v1.2, v1.3, v1.4, v1.5 and v1.5.1 element mappings in
-[theme.md](theme.md) sections 7-11 and the v1.5.2 control reuse in section 12
-(v1.0 record is sections 1-6 of [theme.md](theme.md)); the launcher icon
-provenance is in [assets/icon/README.md](../assets/icon/README.md). v1.5.2
-adds no colour tokens.
+[theme.md](theme.md) sections 7-11 and the v1.5.2 and v1.6 control reuse in
+sections 12-13 (v1.0 record is sections 1-6 of [theme.md](theme.md)); the
+launcher icon provenance is in [assets/icon/README.md](../assets/icon/README.md).
+v1.5.2 and v1.6.0 add no colour tokens.
 
-### App behaviour (v1.5.2 current; v1.5.1 and earlier kept)
+### App behaviour (v1.6.0 current release; v1.5.2 and earlier kept)
+
+- **DSH 0.4 built-in Agent Teams (v1.6, read-only):** on a DSH 0.4 root chat
+  whose host advertises `agentTeams`, the top bar shows a `Team` chip. It opens
+  a modal sheet with Team mode On/Off status (no switch), any board failure,
+  members, counts and the shared task board: subject, status, owner or
+  unassigned, Ready/Blocked, blockers, write scopes, warnings, descriptions and
+  metadata, with bounded expanded text. The sheet updates live from `team`
+  events, restores from `sessions.open`, is cached offline, and disappears
+  when the host no longer advertises `agentTeams` or the chat is deleted.
+  Claiming, editing, completing, assigning or deleting tasks and toggling Team
+  mode remain DSH web/agent actions. Subagent/child chats never show Team
+  state.
+- **Safe generic rendering for new DSH 0.4 tools (v1.6):** tool rows show a
+  bounded brief, Arguments and Output previews with Show all, an in-text host
+  truncation notice when the 262,144-character cap applies, and metadata-only
+  image/file attachment rows. Unknown tools and extra arguments such as
+  `sandbox_permissions`/`justification` are rendered safely; terminal-style
+  output has ANSI/control sequences stripped for display/copy and stays
+  untrusted text. Plan Markdown, plan-review Markdown, Team data and existing
+  tool cards keep their dedicated views. No attachment bytes, preview or
+  auto-download are added. See [product-brief.md](product-brief.md) section 25
+  and [dsh-0.4-tools.md](dsh-0.4-tools.md).
+- **DSH 0.4 host update (v1.6):** the helper uses DSH 0.4's model catalog,
+  session search, workspace environments and session-local model selection,
+  and maps the built-in Agent Teams data. DSH 0.4 requires Node
+  `^24.22.3 || >=26.13.1`; the DSH 0.2.x host API is retired. Goal/schedule
+  wake-up turns are not yet part of the phone transcript mapping; other new
+  tool surfaces are generic/future, as recorded in
+  [product-brief.md](product-brief.md) section 25.
 
 - **Host-command autocomplete and command routing (v1.5.2):** on a host that
   advertises `autocomplete` and `hostCommands`, the `/` menu lists the host's
@@ -709,7 +757,8 @@ adds no colour tokens.
   gray off / Error red failed. From v1.2 assistant prose is unlabelled
   Markdown in Body colours (`#202124` light / `#E8EAED` dark), not Success.
   Tokens: [v1.1-interaction-spec.md](v1.1-interaction-spec.md); current
-  mappings: [theme.md](theme.md) sections 7-12 (v1.5.2 adds no tokens).
+  mappings: [theme.md](theme.md) sections 7-13 (v1.5.2 and v1.6.0 add no
+  tokens).
 - **Whole-app text size (v1.4):** Settings > Appearance has a `Text size`
   section with `Small` (the current default), `Normal` and `Large` radio rows
   and a live preview card. The choice applies immediately across the whole app
@@ -917,10 +966,16 @@ physical LAN interfaces and exclude overlay/CGNAT routes, so a VPN default
 route no longer hides them. Discovery also needs the Wi-Fi access point to
 forward multicast between the phone and the computer; typed address entries and
 QR pairing do not. After updating host code, run
-`bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it links
-both packages and triggers the live reload) or restart `dsh web` once if the
-helper does not return (that ends active DSH sessions); for Pi run
-`hosts/pi/scripts/stop.sh` and `serve.sh`. The host-side v1.5.2 changes
+`bash hosts/dsh/scripts/install-into-profile.sh` for the DSH helper (it
+validates the profile and links both packages without restarting DSH); restart
+`dsh web` once only if the helper does not return (that ends active DSH
+sessions); for Pi run `hosts/pi/scripts/stop.sh` and `serve.sh` only if you
+updated the Pi host (unchanged in v1.6.0). The v1.6 DSH 0.4 changes (model
+catalog, session search, workspace environments, session-local model/thinking
+selection, read-only built-in Agent Teams, generic tool result enrichment,
+DSH 0.4 installer/diagnostic and Node `^24.22.3 || >=26.13.1` requirement;
+DSH 0.2.x is no longer supported) load only after that reload/restart. The
+host-side v1.5.2 changes
 (host-command catalog and `session.command`, plan-review `detailFormat`, DSH
 bundle-managed helper install), the v1.5.1 changes (skill autocomplete and DSH
 re-entry work details), the v1.5 changes (file
@@ -1008,7 +1063,8 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
 ## 8. Verification notes for this guide
 
 - The shared toolkit commands are verified (see
-  [docs/testing.md](testing.md) section 5.11 for the v1.5.2 record and
+  [docs/testing.md](testing.md) section 5.12 for the v1.6.0 record,
+  section 5.11 for the v1.5.2 record and
   release checks, section 5.10 for the v1.5.1 record, section 5.9 for v1.5,
   section 5.1 for v1.4, section 5.2 for v1.3 and sections 5.3, 5.4 and 5.5
   for the kept v1.2, v1.1 and v1.0 records).
@@ -1070,8 +1126,36 @@ generates a new six-digit PIN on the next start. All hosts read the PIN from
   rendered as Markdown. The Android 17 local-network path is unchanged from
   v1.5 and was not re-run on a device. See [testing.md](testing.md) section
   5.11 and [verification/README.md](verification/README.md).
+- The v1.6.0 release was verified on the ASUS Android 15 testing phone with
+  the 1.6.0/10 debug/test APKs and a current-source fixture host: the raw
+  instrumented suite passed `OK (296 tests)` (Time 260.995 s); the read-only
+  Team chip/sheet, live Team updates, failure state, offline and reconnect
+  behavior, whole-plan and plan-review Markdown, host-command
+  autocomplete/send path, search/workspace/new-chat and generic tool rows
+  (attachment metadata, truncation, ANSI sanitisation, error fallback, unknown
+  tools) were checked. Host suites passed shared 134, DSH 179 (isolated real
+  DSH 0.4 included), Pi 100, conformance 29 and root 442/442 under Node
+  24.22.3; Android JVM 792/792 and lint 0 errors; the test-only fix for the
+  Node 24 upload-auth EPIPE is covered in section 5.12 of
+  [testing.md](testing.md). No live DSH/Pi host was reloaded or prompted and no
+  local model was loaded. The QA sandbox's read-only pnpm store blocked the
+  real `pnpm add` installer step; installer checks used stubs and an isolated
+  real-DSH `--dump-config` pass; the post-QA live profile activation with the
+  real installer succeeded. The debug signing key differs from QA's v1.5.2
+  install, so the phone was installed fresh for the debug QA (app data not
+  preserved). The signed release APK (32,954,070 bytes, SHA-256
+  `1b88fc1f...bd6d43`, release certificate `ff761f60...`) was built from a
+  clean export, verified by APK Signature Scheme v2, `zipalign`, badging,
+  checksum and `NO_SUPPORTED_VCS_FOUND` checks, and installed with
+  `adb install -r` over the official v1.5.2 release on the phone: version
+  1.6.0/10, original `firstInstallTime`, saved connection with sealed PIN and
+  Dark theme preserved, pulled `base.apk` identical to the release asset, and
+  the fixture `Release checklist` chat rendered the Team chip/sheet and
+  whole-plan Markdown. Full limits are in [testing.md](testing.md) section
+  5.12.
 - `app/build.gradle.kts` and `gradle.properties` are the source for the version
-  (1.5.2/9, targetSdk 37), the release signing variables and
-  `android.includeDependencyInfoInApks=false`. The release APK named in
-  section 6 is the v1.5.2 artifact; the v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1
-  and v1.0 records are in their releases and in repository history.
+  (1.6.0/10, targetSdk 37), the release signing variables and
+  `android.includeDependencyInfoInApks=false`. The current public release is
+  v1.6.0; the release APK named in section 6 is that v1.6.0 artifact. The
+  v1.5.2, v1.5.1, v1.5, v1.4, v1.3, v1.2, v1.1 and v1.0 records are in their
+  releases and in repository history.

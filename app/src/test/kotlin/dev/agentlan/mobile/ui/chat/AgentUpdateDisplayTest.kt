@@ -106,6 +106,13 @@ class AgentUpdateDisplayTest {
         assertEquals("Cancelled", AgentUpdateDisplay.statusText(update(status = "cancelled", statusLabel = null)))
         assertEquals("Pending", AgentUpdateDisplay.statusText(update(status = "pending", statusLabel = null)))
         assertEquals("Completed", AgentUpdateDisplay.statusText(update(status = "completed", statusLabel = null)))
+        // DSH 0.4 member activity tokens and settlement status labels.
+        assertEquals("Active", AgentUpdateDisplay.statusText(update(status = "active", statusLabel = null)))
+        assertEquals("Inactive", AgentUpdateDisplay.statusText(update(status = "inactive", statusLabel = null)))
+        assertEquals(
+            "Out of room",
+            AgentUpdateDisplay.statusText(update(status = "stopped", statusLabel = "Out of room")),
+        )
         assertNull(AgentUpdateDisplay.statusText(update(status = null, statusLabel = null)))
     }
 
@@ -114,11 +121,13 @@ class AgentUpdateDisplayTest {
         assertEquals(AgentUpdateTone.ACTIVE, AgentUpdateDisplay.statusTone(update(status = "running")))
         assertEquals(AgentUpdateTone.ACTIVE, AgentUpdateDisplay.statusTone(update(status = "claimed")))
         assertEquals(AgentUpdateTone.ACTIVE, AgentUpdateDisplay.statusTone(update(status = "in_progress")))
+        assertEquals(AgentUpdateTone.ACTIVE, AgentUpdateDisplay.statusTone(update(status = "active")))
         assertEquals(AgentUpdateTone.COMPLETED, AgentUpdateDisplay.statusTone(update(status = "completed")))
         assertEquals(AgentUpdateTone.FAILED, AgentUpdateDisplay.statusTone(update(status = "failed")))
         assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = "pending")))
         assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = "stopped")))
         assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = "cancelled")))
+        assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = "inactive")))
         assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = "future-token")))
         assertEquals(AgentUpdateTone.NEUTRAL, AgentUpdateDisplay.statusTone(update(status = null)))
     }

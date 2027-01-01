@@ -3,8 +3,11 @@ package dev.agentlan.mobile.data
 import dev.agentlan.mobile.proto.ActiveRun
 import dev.agentlan.mobile.proto.Capabilities
 import dev.agentlan.mobile.proto.Interaction
+import dev.agentlan.mobile.proto.ProtocolJson
 import dev.agentlan.mobile.proto.SessionOpen
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamState
+import dev.agentlan.mobile.proto.TeamTask
 import dev.agentlan.mobile.proto.Transcript
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.TurnTiming
@@ -99,6 +102,50 @@ class OfflineCacheTest {
         assertEquals(777L, loaded.savedAt)
         assertNull(cache.loadTranscript("c1", "s2"))
         assertNull(cache.loadTranscript("c2", "s1"))
+    }
+
+    @Test
+    fun teamStateRoundTripsInCachedTranscriptAndOldCachesDefaultToNull() = runBlocking {
+        val team = TeamState(
+            enabled = true,
+            teamId = "s1",
+            tasks = listOf(
+                TeamTask(
+                    id = "task-1",
+                    revision = 2,
+                    subject = "Audit search API",
+                    description = "Complete details",
+                    status = "in_progress",
+                    owner = "reviewer",
+                    blockedBy = listOf("task-0"),
+                    writeScopes = listOf("hosts/dsh/src"),
+                    ready = false,
+                    warnings = listOf("write scopes overlap with task-2"),
+                ),
+            ),
+        )
+        val cache = OfflineCache(File(temp.root, "offline"))
+        val snapshot = OfflineCache.snapshot(
+            connectionId = "c1",
+            sessionId = "s1",
+            open = open("s1", "Team chat", listOf(item("m1", "Hello", role = "user"))).copy(team = team),
+            now = 42,
+        )
+        assertEquals(team, snapshot.team)
+        cache.saveTranscript(snapshot)
+        val loaded = cache.loadTranscript("c1", "s1")
+        assertNotNull(loaded)
+        assertEquals(team, loaded!!.team)
+        assertEquals("task-1", loaded.team!!.tasks.single().id)
+        assertEquals("reviewer", loaded.team!!.tasks.single().owner)
+        assertEquals(listOf("write scopes overlap with task-2"), loaded.team!!.tasks.single().warnings)
+
+        // Caches written before v1.6 omit team and decode with null.
+        val legacy = ProtocolJson.decodeFromString(
+            CachedTranscript.serializer(),
+            """{"connectionId":"c1","sessionId":"s1","savedAt":1}""",
+        )
+        assertNull(legacy.team)
     }
 
     @Test

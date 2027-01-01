@@ -91,6 +91,7 @@ test('Pi: info, PIN auth, session cookie, hello and logout follow the protocol',
   assert.equal(info.body.capabilities.fileDownload, true);
   assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal(info.body.capabilities.hostCommands, true);
+  assert.equal(info.body.capabilities.agentTeams, false);
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.equal(info.body.endpoints.ws, '/agentlan/v1/ws');
   assert.equal(info.body.endpoints.download, '/agentlan/v1/download');

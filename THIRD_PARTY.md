@@ -37,14 +37,16 @@ provider credentials.
 DeepSeek Harness (DSH) is a separate application that the user installs and
 runs. The DSH host adapter (`hosts/dsh`) integrates with DSH's own host
 services and keeps the DSH web UI; DSH itself is not bundled or redistributed
-by AgentLAN. Check the DSH distribution for its own licence and terms.
+by AgentLAN. Version used for the v1.6 update: DSH `0.4.0-rc.2`. Check the DSH
+distribution for its own licence and terms.
 
 ### Node.js
 
-The host adapters run on Node.js 22 or newer. Node.js is a prerequisite
-installed by the user in this repository's setup; it is not redistributed
-here. Node.js is MIT-licensed and includes its own third-party notices in the
-Node distribution.
+The shared toolkit and Pi host run on Node.js 22 or newer; the DSH 0.4 host
+requires Node.js `^24.22.3 || >=26.13.1` (DSH's own runtime requirement).
+Node.js is a prerequisite installed by the user in this repository's setup; it
+is not redistributed here. Node.js is MIT-licensed and includes its own
+third-party notices in the Node distribution.
 
 ## 2. Third-party code adapted or vendored into AgentLAN
 

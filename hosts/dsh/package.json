@@ -6,7 +6,8 @@
   "description": "AgentLAN host for DSH: exposes DSH sessions on the local network through the AgentLAN host protocol.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.4.0-rc.2 <0.5.0"
   },
   "main": "./src/index.js",
   "exports": {
@@ -17,6 +18,8 @@
     "./sandbox": "./src/sandbox.js",
     "./agent-updates": "./src/agent-updates.js",
     "./transcript": "./src/transcript.js",
+    "./team-state": "./src/team-state.js",
+    "./tool-results": "./src/tool-results.js",
     "./pairing": "./src/pairing.js",
     "./cordis-services": "./src/cordis-services.js",
     "./host": "./src/host.js",

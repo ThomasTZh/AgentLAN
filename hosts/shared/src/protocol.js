@@ -74,6 +74,7 @@ export const EVENT_TYPES = Object.freeze([
   'run',
   'delivery',
   'interaction',
+  'team',
   'catalog',
 ]);
 
@@ -86,6 +87,7 @@ export const PUBLISHABLE_EVENT_TYPES = Object.freeze([
   'run',
   'delivery',
   'interaction',
+  'team',
 ]);
 
 /** Run statuses that count as finished and wake alert subscribers. */
@@ -129,6 +131,7 @@ export const CAPABILITY_KEYS = Object.freeze([
   'questionCustomAnswers',
   'autocomplete',
   'hostCommands',
+  'agentTeams',
 ]);
 
 /** Human labels used in "Not supported yet" messages. */
@@ -157,6 +160,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   questionCustomAnswers: 'custom question answers',
   autocomplete: 'skill and tool autocomplete',
   hostCommands: 'host commands',
+  agentTeams: 'Agent Teams',
 });
 
 /** Commands accepted in a `command` message, in protocol documentation order. */

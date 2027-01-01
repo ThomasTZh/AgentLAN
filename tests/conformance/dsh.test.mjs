@@ -80,6 +80,7 @@ test('DSH: info, PIN auth, session cookie, hello and logout follow the protocol'
   assert.equal(info.body.capabilities.questionCustomAnswers, true);
   assert.equal(info.body.capabilities.autocomplete, true);
   assert.equal(info.body.capabilities.hostCommands, true);
+  assert.equal(info.body.capabilities.agentTeams, true);
   assert.equal('sandbox' in info.body, false, '/info never carries the sandbox policy (workspace paths)');
   assert.deepEqual(info.body.auth, { cookie: 'agentlan_session', pinLength: 6 });
   assert.deepEqual(info.body.endpoints, {
@@ -1801,4 +1802,114 @@ test('DSH: plan review carries detailFormat markdown and hostCommands is capabil
     'not-supported',
     /^Not supported yet: host commands\.$/,
   );
+});
+
+test('DSH: built-in Agent Teams state is root-only snapshots and non-alert replacement events', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  const alerts = await openClient(env);
+  t.after(() => alerts.client.close());
+  await alerts.client.request('alerts.watch', { enabled: true });
+
+  const team = {
+    enabled: true,
+    tasks: [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: 'Ship the host migration',
+        description: 'Read-only phone board',
+        status: 'in_progress',
+        owner: 'reviewer',
+        ownerId: 'child-1',
+        blockedBy: [],
+        writeScopes: ['hosts/dsh'],
+        ready: true,
+        warnings: [],
+      },
+    ],
+    members: [{ id: 'child-1', name: 'reviewer', role: 'Review the patch' }],
+    teamId: 's1',
+    updatedAt: 2000,
+  };
+  env.fixture.setTeamState('s1', team);
+  const opened = await openSession(client, 's1');
+  assert.deepEqual(opened.team, team);
+  // A session without team state omits the field rather than sending null.
+  const plain = await openSession(client, 's2');
+  assert.equal('team' in plain, false);
+
+  const changed = { ...team, enabled: false, tasks: [] };
+  env.fixture.setTeamState('s1', changed);
+  env.fixture.emit('s1', 'team/mode', { enabled: false });
+  const event = await waitForEvent(client, (message) => message.type === 'team');
+  assert.equal(event.sessionId, 's1');
+  assert.deepEqual(event.team, changed);
+  await sleep(60);
+  assert.equal(alerts.client.allMessages().some((message) => message.type === 'team'), false);
+  assert.equal(client.allMessages().filter((message) => message.type === 'team').length, 1);
+
+  // Capability false omits team and suppresses events.
+  const gated = await startDsh({ config: { capabilities: { agentTeams: false } } });
+  t.after(() => gated.stop());
+  const gatedClient = await openClient(gated);
+  t.after(() => gatedClient.client.close());
+  assert.equal(gatedClient.client.hello.capabilities.agentTeams, false);
+  gated.fixture.setTeamState('s1', team);
+  const gatedOpened = await openSession(gatedClient.client, 's1');
+  assert.equal('team' in gatedOpened, false);
+  gated.fixture.emit('s1', 'team/mode', { enabled: true });
+  await sleep(60);
+  assert.equal(gatedClient.client.allMessages().some((message) => message.type === 'team'), false);
+});
+
+test('DSH: tool result attachment metadata, bounded output and error.reason reach the wire', async (t) => {
+  const env = await startDsh();
+  t.after(() => env.stop());
+  env.fixture.emit('s1', 'tool/call', { turn: 1, step: 1, callId: 'call_att', name: 'document_render', arguments: '{}' });
+  env.fixture.emit('s1', 'tool/result', {
+    turn: 1,
+    step: 1,
+    message: {
+      id: 'msg_tool_att',
+      role: 'tool',
+      source: { kind: 'tool', callId: 'call_att' },
+      toolCallId: 'call_att',
+      content: [
+        { type: 'text', text: 'rendered 1 page' },
+        { type: 'image', attachment: { attachmentId: 'sha256:img', mediaType: 'image/png', bytes: 44, name: 'page.png' } },
+      ],
+    },
+  });
+  env.fixture.emit('s1', 'tool/call', { turn: 1, step: 1, callId: 'call_err', name: 'read', arguments: '{}' });
+  env.fixture.emit('s1', 'tool/result', {
+    turn: 1,
+    step: 1,
+    message: { id: 'msg_tool_err', role: 'tool', source: { kind: 'tool', callId: 'call_err' }, toolCallId: 'call_err', isError: true, content: [] },
+    error: { name: 'FsError', code: 'ENOENT', reason: 'That file does not exist.' },
+  });
+  env.fixture.emit('s1', 'tool/call', { turn: 1, step: 1, callId: 'call_big', name: 'bash', arguments: '{}' });
+  env.fixture.emit('s1', 'tool/result', {
+    turn: 1,
+    step: 1,
+    message: { id: 'msg_tool_big', role: 'tool', source: { kind: 'tool', callId: 'call_big' }, toolCallId: 'call_big', content: [{ type: 'text', text: 'z'.repeat(262150) }] },
+  });
+  const { client } = await openClient(env);
+  t.after(() => client.close());
+  const opened = await openSession(client, 's1');
+  const render = opened.transcript.items.find((item) => item.id === 'tool_call_att');
+  assert.equal(render.text, 'rendered 1 page');
+  assert.deepEqual(render.tool.attachments, [{ id: 'sha256:img', name: 'page.png', mime: 'image/png', size: 44, kind: 'image' }]);
+  assert.equal('outputTruncated' in render.tool, false);
+  const failed = opened.transcript.items.find((item) => item.id === 'tool_call_err');
+  assert.equal(failed.tool.status, 'error');
+  assert.equal(failed.text, 'That file does not exist.');
+  assert.equal(failed.tool.output, 'That file does not exist.');
+  const big = opened.transcript.items.find((item) => item.id === 'tool_call_big');
+  assert.equal(big.tool.outputTruncated, true);
+  assert.equal(big.tool.outputSize, 262150);
+  assert.match(big.text, /\[Output truncated by AgentLAN: showing first 262144 of 262150 characters\.\]$/);
+  assert.equal(big.tool.output, big.text);
 });

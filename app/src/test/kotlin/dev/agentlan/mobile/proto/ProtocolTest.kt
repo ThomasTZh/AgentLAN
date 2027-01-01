@@ -30,8 +30,8 @@ class ProtocolTest {
         )
         assertEquals(18, Protocol.COMMANDS.size)
         assertEquals(18, Protocol.COMMANDS.toSet().size)
-        assertEquals(24, Protocol.CAPABILITY_KEYS.size)
-        assertEquals(24, Protocol.CAPABILITY_KEYS.toSet().size)
+        assertEquals(25, Protocol.CAPABILITY_KEYS.size)
+        assertEquals(25, Protocol.CAPABILITY_KEYS.toSet().size)
         assertTrue(Protocol.COMMANDS.contains("session.autocomplete"))
         assertTrue(Protocol.COMMANDS.contains("session.command"))
         assertEquals("session.command", Protocol.COMMANDS.last())
@@ -41,7 +41,8 @@ class ProtocolTest {
         assertTrue(Protocol.CAPABILITY_KEYS.contains("questionCustomAnswers"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("autocomplete"))
         assertTrue(Protocol.CAPABILITY_KEYS.contains("hostCommands"))
-        assertEquals("hostCommands", Protocol.CAPABILITY_KEYS.last())
+        assertTrue(Protocol.CAPABILITY_KEYS.contains("agentTeams"))
+        assertEquals("agentTeams", Protocol.CAPABILITY_KEYS.last())
         assertEquals("/agentlan/v1/download", Protocol.DOWNLOAD_PATH)
     }
 
@@ -79,6 +80,7 @@ class ProtocolTest {
         assertFalse(caps.questionCustomAnswers)
         assertFalse(caps.autocomplete)
         assertFalse(caps.hostCommands)
+        assertFalse(caps.agentTeams)
     }
 
     @Test
@@ -109,6 +111,7 @@ class ProtocolTest {
         assertTrue(caps.questionCustomAnswers)
         assertTrue(caps.autocomplete)
         assertTrue(caps.hostCommands)
+        assertTrue(caps.agentTeams)
     }
 
     @Test
@@ -924,5 +927,281 @@ class ProtocolTest {
         assertEquals(0, summary.pendingInteractions)
         assertNull(summary.preview)
         assertNotNull(summary)
+    }
+
+    @Test
+    fun teamStateDecodesWithDefaultsUnknownFieldsAndUnknownStatuses() {
+        val team = ProtocolJson.decodeFromString(
+            TeamState.serializer(),
+            """
+            {"enabled":true,"teamId":"s_root","members":[{"id":"s_child","name":"reviewer","role":"review","status":"running"}],
+             "tasks":[
+               {"id":"task-1","revision":2,"subject":"Audit search API","description":"Complete details","status":"in_progress",
+                "owner":"reviewer","ownerId":"s_child","blockedBy":["task-0"],"writeScopes":["hosts/dsh/src"],
+                "ready":false,"warnings":["write scopes overlap with task-2"],"futureField":{"x":1}},
+               {"id":"task-2","subject":"Future task","status":"future-status"}
+             ],
+             "futureTopLevel":true}
+            """.trimIndent(),
+        )
+        assertTrue(team.enabled)
+        assertEquals("s_root", team.teamId)
+        assertNull(team.failure)
+        assertNull(team.updatedAt)
+        assertEquals(2, team.tasks.size)
+        val task = team.tasks[0]
+        assertEquals("task-1", task.id)
+        assertEquals(2, task.revision)
+        assertEquals("Audit search API", task.subject)
+        assertEquals("Complete details", task.description)
+        assertEquals("in_progress", task.status)
+        assertEquals("reviewer", task.owner)
+        assertEquals("s_child", task.ownerId)
+        assertEquals(listOf("task-0"), task.blockedBy)
+        assertEquals(listOf("hosts/dsh/src"), task.writeScopes)
+        assertEquals(false, task.ready)
+        assertEquals(listOf("write scopes overlap with task-2"), task.warnings)
+        // Unknown statuses are preserved verbatim for neutral generic rendering.
+        assertEquals("future-status", team.tasks[1].status)
+        assertEquals(listOf("task-0"), task.blockedBy)
+        assertEquals(1, team.members.size)
+        assertEquals("reviewer", team.members[0].name)
+        assertEquals("running", team.members[0].status)
+
+        // Missing fields decode to safe defaults; unknown members/tasks are still tolerated.
+        val minimal = ProtocolJson.decodeFromString(TeamState.serializer(), """{"enabled":false}""")
+        assertFalse(minimal.enabled)
+        assertTrue(minimal.tasks.isEmpty())
+        assertTrue(minimal.members.isEmpty())
+        assertNull(minimal.failure)
+        val emptyObject = ProtocolJson.decodeFromString(TeamState.serializer(), "{}")
+        assertFalse(emptyObject.enabled)
+        val partialTask = ProtocolJson.decodeFromString(TeamTask.serializer(), """{"id":"t","unknown":1}""")
+        assertEquals("t", partialTask.id)
+        assertEquals("", partialTask.subject)
+        assertEquals("", partialTask.status)
+        assertNull(partialTask.ready)
+        assertTrue(partialTask.blockedBy.isEmpty())
+        assertTrue(partialTask.warnings.isEmpty())
+        val partialMember = ProtocolJson.decodeFromString(TeamMember.serializer(), "{}")
+        assertEquals("", partialMember.name)
+        assertNull(partialMember.status)
+    }
+
+    @Test
+    fun toolStateCarriesAttachmentMetadataAndTruncationDefaultsSafely() {
+        val item = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """
+            {"id":"t1","role":"assistant","kind":"tool","text":"<path>/home/me/shot.png</path>","createdAt":10,"status":"complete",
+             "tool":{"callId":"c1","name":"read_image","status":"completed",
+                     "output":"<path>/home/me/shot.png</path>",
+                     "attachments":[
+                       {"id":"sha256:abc","name":"shot.png","mime":"image/png","size":12345,"kind":"image"},
+                       {"id":"","name":"partial"}
+                     ],
+                     "outputTruncated":true,"outputSize":262144,"futureField":1}}
+            """.trimIndent(),
+        )
+        val tool = item.tool!!
+        assertEquals(2, tool.attachments.size)
+        assertEquals("sha256:abc", tool.attachments[0].id)
+        assertEquals("shot.png", tool.attachments[0].name)
+        assertEquals("image/png", tool.attachments[0].mime)
+        assertEquals(12345L, tool.attachments[0].size)
+        assertEquals("image", tool.attachments[0].kind)
+        // A partial attachment entry still decodes with defaults.
+        assertEquals("", tool.attachments[1].id)
+        assertEquals("application/octet-stream", tool.attachments[1].mime)
+        assertEquals("file", tool.attachments[1].kind)
+        assertTrue(tool.outputTruncated)
+        assertEquals(262144L, tool.outputSize)
+
+        // Old hosts omit the fields: defaults keep the existing tool rendering.
+        val legacy = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """{"id":"t2","role":"assistant","kind":"tool","text":"out","createdAt":11,"tool":{"name":"bash","output":"out","status":"completed"}}""",
+        )
+        val legacyTool = legacy.tool!!
+        assertTrue(legacyTool.attachments.isEmpty())
+        assertFalse(legacyTool.outputTruncated)
+        assertNull(legacyTool.outputSize)
+        val emptyAttachment = ProtocolJson.decodeFromString(ToolAttachment.serializer(), "{}")
+        assertEquals("", emptyAttachment.id)
+        assertEquals("", emptyAttachment.name)
+        assertEquals(0L, emptyAttachment.size)
+        assertEquals("file", emptyAttachment.kind)
+    }
+
+    @Test
+    fun sessionOpenDecodesOptionalTeamAndDegradesMalformedTeamToNull() {
+        val base = """
+            {"session":{"id":"s1","title":"Team chat","createdAt":1,"updatedAt":2},
+             "transcript":{"items":[]},"pendingInteractions":[],"activeRun":null
+        """.trimIndent()
+        val valid = ProtocolJson.parseToJsonElement(
+            """$base,"team":{"enabled":true,"teamId":"s1","tasks":[{"id":"task-1","subject":"Audit","status":"pending","ready":true}]}}""",
+        ) as JsonObject
+        val open = decodeSessionOpen(valid)
+        assertNotNull(open.team)
+        assertEquals("s1", open.session.id)
+        assertTrue(open.team!!.enabled)
+        assertEquals("Audit", open.team!!.tasks.single().subject)
+        assertEquals(true, open.team!!.tasks.single().ready)
+
+        // Absent team (older host / Pi / child chat) decodes with team=null.
+        val absent = ProtocolJson.parseToJsonElement("""$base}""") as JsonObject
+        assertNull(decodeSessionOpen(absent).team)
+
+        // A malformed additive team object must not fail the whole open.
+        val malformedString = ProtocolJson.parseToJsonElement("""$base,"team":"not-an-object"}""") as JsonObject
+        val recovered = decodeSessionOpen(malformedString)
+        assertEquals("s1", recovered.session.id)
+        assertNull(recovered.team)
+        val malformedTemplates = ProtocolJson.parseToJsonElement("""$base,"team":{"enabled":"yes","tasks":"bad"}}""") as JsonObject
+        val recovered2 = decodeSessionOpen(malformedTemplates)
+        assertEquals("s1", recovered2.session.id)
+        assertNull(recovered2.team)
+    }
+
+    @Test
+    fun teamReplacementEventParsesAndMalformedPayloadsAreIgnored() {
+        val parsed = ProtocolMessages.parseRecord(
+            """
+            {"type":"team","sessionId":"s1",
+             "team":{"enabled":true,"tasks":[{"id":"task-1","subject":"Audit","status":"in_progress","ready":false}],
+                     "members":[{"name":"reviewer","status":"running"}]}}
+            """.trimIndent(),
+        )
+        assertTrue(parsed is ServerMessage.Event)
+        val event = (parsed as ServerMessage.Event).event
+        assertTrue(event is TeamEvent)
+        event as TeamEvent
+        assertEquals("s1", event.sessionId)
+        assertNull(event.session)
+        assertEquals("task-1", event.team.tasks.single().id)
+        assertEquals("in_progress", event.team.tasks.single().status)
+        assertEquals("reviewer", event.team.members.single().name)
+
+        // Missing sessionId/team or an undecodable team payload is ignored, not malformed.
+        assertNull(ProtocolMessages.parseEvent(ProtocolMessages.jsonObject("""{"type":"team","team":{"enabled":true}}""")))
+        assertNull(ProtocolMessages.parseEvent(ProtocolMessages.jsonObject("""{"type":"team","sessionId":"s1"}""")))
+        assertNull(
+            ProtocolMessages.parseEvent(
+                ProtocolMessages.jsonObject("""{"type":"team","sessionId":"s1","team":{"enabled":"not-bool"}}"""),
+            ),
+        )
+        assertTrue(
+            ProtocolMessages.parseLine("""{"type":"team","sessionId":"s1","team":"bad"}""") is ParsedLine.Ignored,
+        )
+        // Old hosts never send `team`; old clients ignore the unknown type.
+        assertTrue(ProtocolMessages.parseLine("""{"type":"future-event","sessionId":"s1"}""") is ParsedLine.Ignored)
+    }
+
+    @Test
+    fun decodesTask4HostWireFixturesForTeamAndToolEnrichment() {
+        // Wire samples shared by the DSH 0.4 host implementation (task-4).
+        val openJson = """
+            {
+              "session": { "id": "s1", "title": "Release checklist" },
+              "transcript": { "items": [] },
+              "pendingInteractions": [],
+              "activeRun": null,
+              "team": {
+                "enabled": true,
+                "tasks": [
+                  {
+                    "id": "task-1",
+                    "revision": 1,
+                    "subject": "Ship the host migration",
+                    "description": "Read-only phone board",
+                    "status": "in_progress",
+                    "owner": "reviewer",
+                    "ownerId": "child-1",
+                    "blockedBy": [],
+                    "writeScopes": ["hosts/dsh"],
+                    "ready": true,
+                    "warnings": []
+                  }
+                ],
+                "members": [{ "id": "child-1", "name": "reviewer", "role": "Review the patch", "status": "running" }],
+                "teamId": "s1",
+                "updatedAt": 2000
+              }
+            }
+        """.trimIndent()
+        val open = decodeSessionOpen(ProtocolJson.parseToJsonElement(openJson) as JsonObject)
+        assertEquals("Release checklist", open.session.title)
+        val team = open.team!!
+        assertTrue(team.enabled)
+        assertEquals("s1", team.teamId)
+        assertEquals(2000L, team.updatedAt)
+        val task = team.tasks.single()
+        assertEquals("task-1", task.id)
+        assertEquals(1, task.revision)
+        assertEquals("in_progress", task.status)
+        assertEquals("reviewer", task.owner)
+        assertEquals("child-1", task.ownerId)
+        assertEquals(listOf("hosts/dsh"), task.writeScopes)
+        assertEquals(true, task.ready)
+        assertTrue(task.warnings.isEmpty())
+        assertEquals(1, team.members.size)
+        assertEquals("reviewer", team.members[0].name)
+        assertEquals("Review the patch", team.members[0].role)
+        assertEquals("running", team.members[0].status)
+
+        val teamEvent = ProtocolMessages.parseRecord(
+            """
+            {"type":"team","sessionId":"s1","team":{"enabled":false,"tasks":[],"teamId":"s1","updatedAt":2001}}
+            """.trimIndent(),
+        )
+        val parsedEvent = ((teamEvent as ServerMessage.Event).event as TeamEvent)
+        assertEquals("s1", parsedEvent.sessionId)
+        assertFalse(parsedEvent.team.enabled)
+        assertTrue(parsedEvent.team.tasks.isEmpty())
+        assertEquals("s1", parsedEvent.team.teamId)
+        assertEquals(2001L, parsedEvent.team.updatedAt)
+
+        val toolItem = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """
+            {
+              "id": "tool_call_att", "role": "assistant", "kind": "tool", "text": "rendered 1 page", "createdAt": 1, "status": "complete",
+              "tool": {
+                "callId": "call_att", "name": "document_render", "output": "rendered 1 page", "status": "completed",
+                "attachments": [{ "id": "sha256:img", "name": "page.png", "mime": "image/png", "size": 44, "kind": "image" }]
+              }
+            }
+            """.trimIndent(),
+        )
+        val attachment = toolItem.tool!!.attachments.single()
+        assertEquals("sha256:img", attachment.id)
+        assertEquals("page.png", attachment.name)
+        assertEquals("image/png", attachment.mime)
+        assertEquals(44L, attachment.size)
+        assertEquals("image", attachment.kind)
+        assertFalse(toolItem.tool!!.outputTruncated)
+        assertNull(toolItem.tool!!.outputSize)
+
+        // Host-truncated output keeps the host marker inside text/output and
+        // carries the additive flags; Android shows the notice from the flags.
+        val truncatedItem = ProtocolJson.decodeFromString(
+            TranscriptItem.serializer(),
+            """
+            {
+              "id": "tool_call_big", "role": "assistant", "kind": "tool",
+              "text": "a\n\n[Output truncated by AgentLAN: showing first 1 of 500 characters.]",
+              "createdAt": 2, "status": "complete",
+              "tool": {
+                "callId": "call_big", "name": "web_fetch", "status": "completed",
+                "output": "a\n\n[Output truncated by AgentLAN: showing first 1 of 500 characters.]",
+                "outputTruncated": true, "outputSize": 500
+              }
+            }
+            """.trimIndent(),
+        )
+        assertTrue(truncatedItem.tool!!.outputTruncated)
+        assertEquals(500L, truncatedItem.tool!!.outputSize)
+        assertTrue(truncatedItem.text.contains("Output truncated by AgentLAN"))
     }
 }

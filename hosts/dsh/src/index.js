@@ -13,6 +13,8 @@ export * from './autocomplete.js';
 export * from './sandbox.js';
 export * from './agent-updates.js';
 export * from './transcript.js';
+export * from './team-state.js';
+export * from './tool-results.js';
 export * from './adapter.js';
 export * from './pairing.js';
 export * from './cordis-services.js';

@@ -27,6 +27,9 @@ import dev.agentlan.mobile.proto.RunEvent
 import dev.agentlan.mobile.proto.SessionEvent
 import dev.agentlan.mobile.proto.SessionOpen
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamEvent
+import dev.agentlan.mobile.proto.TeamState
+import dev.agentlan.mobile.proto.TeamTask
 import dev.agentlan.mobile.proto.ThinkingOption
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.Transcript
@@ -1765,6 +1768,184 @@ class ChatControllerTest {
             """{"sessions":[${summaries.joinToString(",") { ProtocolJson.encodeToString(SessionSummary.serializer(), it) }}]}""",
         ),
     )
+
+    private fun teamTask(
+        id: String = "task-1",
+        subject: String = "Audit search API",
+        status: String = "pending",
+        owner: String? = "reviewer",
+        blockedBy: List<String> = emptyList(),
+        ready: Boolean? = null,
+    ) = TeamTask(
+        id = id,
+        revision = 1,
+        subject = subject,
+        description = "Complete details",
+        status = status,
+        owner = owner,
+        blockedBy = blockedBy,
+        ready = ready,
+    )
+
+    private fun teamState(
+        enabled: Boolean = true,
+        tasks: List<TeamTask> = emptyList(),
+        failure: String? = null,
+    ) = TeamState(
+        enabled = enabled,
+        teamId = "s1",
+        failure = failure,
+        tasks = tasks,
+    )
+
+    @Test
+    fun openLoadsOptionalTeamReplacesStateAndCachesItForOffline() = runBlocking {
+        val team = teamState(
+            enabled = true,
+            tasks = listOf(teamTask(status = "in_progress", ready = false)),
+        )
+        val open = SessionOpen(
+            session = session(title = "Team chat"),
+            transcript = Transcript(items = listOf(userItem())),
+            team = team,
+        )
+        respondWith("sessions.open" to { openOk(open) })
+        val controller = controller()
+        online(controller)
+        controller.open()
+
+        val state = controller.state.value
+        assertEquals(team, state.team)
+        assertTrue(state.showTeam)
+        assertEquals("Team 0/1", TeamBoard.chipText(state.team!!))
+        // The persisted snapshot carries the Team state for offline/read-only replays.
+        val cached = cache.loadTranscript("c1", "s1")!!
+        assertEquals(team, cached.team)
+
+        // Reopening from a host that no longer sends team clears stale state.
+        respondWith(
+            "sessions.open" to {
+                openOk(SessionOpen(session = session(title = "Team chat"), transcript = Transcript(items = listOf(userItem()))))
+            },
+        )
+        controller.open()
+        assertNull(controller.state.value.team)
+        assertFalse(controller.state.value.showTeam)
+        assertNull(cache.loadTranscript("c1", "s1")!!.team)
+    }
+
+    @Test
+    fun openWithMalformedTeamDropsTeamButKeepsTheSnapshot() = runBlocking {
+        val raw = jsonObjectOf(
+            """
+            {"session":{"id":"s1","title":"Team chat","createdAt":1,"updatedAt":2},
+             "transcript":{"items":[{"id":"u1","role":"user","kind":"message","text":"Hello","createdAt":10}]},
+             "pendingInteractions":[],"activeRun":null,"team":"not-an-object"}
+            """.trimIndent(),
+        )
+        respondWith("sessions.open" to { HostResult.Ok(raw) })
+        val controller = controller()
+        online(controller)
+        controller.open()
+
+        val state = controller.state.value
+        assertEquals("Team chat", state.session!!.title)
+        assertEquals(listOf("u1"), state.items.map { it.id })
+        assertNull(state.team)
+        assertNull(state.error)
+    }
+
+    @Test
+    fun teamEventReplacesStateForThisSessionOnlyAndClearsOnDeletionAndCatalogChange() = runBlocking {
+        val initial = teamState(enabled = true, tasks = listOf(teamTask(id = "task-1", status = "pending", ready = true)))
+        respondWith(
+            "sessions.open" to {
+                openOk(SessionOpen(session = session(), transcript = Transcript(items = listOf(userItem())), team = initial))
+            },
+        )
+        val controller = controller()
+        online(controller)
+        controller.open()
+        assertEquals(initial, controller.state.value.team)
+
+        // A live `team` event replaces the full state (including the off state with retained tasks).
+        val off = teamState(enabled = false, tasks = listOf(teamTask(id = "task-1", status = "completed", ready = false)))
+        controller.onHostEvent(TeamEvent("s1", off))
+        assertEquals(off, controller.state.value.team)
+        // Disabled with retained tasks stays visible as "Team off", matching DSH board retention.
+        assertTrue(controller.state.value.showTeam)
+        assertEquals("Team off", TeamBoard.chipText(controller.state.value.team!!))
+        assertEquals(off, cache.loadTranscript("c1", "s1")!!.team)
+
+        // Events for another session are ignored.
+        controller.onHostEvent(TeamEvent("s2", teamState(enabled = true, tasks = listOf(teamTask(id = "task-9")))))
+        assertEquals(off, controller.state.value.team)
+
+        // A failure snapshot stays visible and keeps the last valid tasks.
+        val failed = off.copy(enabled = true, failure = "persisted task record is invalid")
+        controller.onHostEvent(TeamEvent("s1", failed))
+        assertEquals(failed, controller.state.value.team)
+        assertTrue(controller.state.value.showTeam)
+        assertEquals("Team !", TeamBoard.chipText(controller.state.value.team!!))
+
+        // A catalog event that keeps the capability preserves Team state; one that drops it clears it.
+        controller.onHostEvent(
+            CatalogEvent(
+                capabilities = TestCapabilities.full.copy(agentTeams = true),
+                models = listOf(ModelOption("m1", "Model One")),
+                thinking = listOf(ThinkingOption("low", "Low")),
+                defaultModel = "m1",
+                defaultThinking = "low",
+            ),
+        )
+        assertEquals(failed, controller.state.value.team)
+        controller.onHostEvent(
+            CatalogEvent(
+                capabilities = TestCapabilities.full.copy(agentTeams = false),
+                models = listOf(ModelOption("m1", "Model One")),
+                thinking = listOf(ThinkingOption("low", "Low")),
+                defaultModel = "m1",
+                defaultThinking = "low",
+            ),
+        )
+        assertNull(controller.state.value.team)
+        assertFalse(controller.state.value.showTeam)
+        assertNull(cache.loadTranscript("c1", "s1")!!.team)
+
+        // Session deletion clears Team state too.
+        controller.onHostEvent(TeamEvent("s1", failed))
+        assertEquals(failed, controller.state.value.team)
+        controller.onHostEvent(SessionEvent(action = "deleted", sessionId = "s1"))
+        assertNull(controller.state.value.team)
+        assertFalse(controller.state.value.showTeam)
+    }
+
+    @Test
+    fun loadCachedOfflineRestoresTeamStateOnlyWhenTheHostAdvertisesAgentTeams() = runBlocking {
+        val team = teamState(enabled = true, tasks = listOf(teamTask(status = "pending", ready = true)))
+        cache.saveTranscript(
+            CachedTranscript(
+                connectionId = "c1",
+                sessionId = "s1",
+                session = session(title = "Offline team chat"),
+                items = listOf(userItem()),
+                team = team,
+                savedAt = 4,
+            ),
+        )
+        val controller = controller()
+        controller.updateRuntime(null, TestCapabilities.full)
+        controller.setConnection(ChatConnectionUi.Offline("Host unreachable."))
+        controller.loadCached()
+        assertEquals(team, controller.state.value.team)
+        assertTrue(controller.state.value.showTeam)
+        // Capability-gated: an old/Pi-like host hides cached Team state.
+        val pi = controller()
+        pi.updateRuntime(null, TestCapabilities.piLike)
+        pi.loadCached()
+        assertEquals(team, pi.state.value.team)
+        assertFalse(pi.state.value.showTeam)
+    }
 
     @Test
     fun catalogEventFullyReplacesModelsLevelsDefaultsAndCapabilities() = runBlocking {

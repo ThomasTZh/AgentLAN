@@ -1,0 +1,150 @@
+[
+  {
+    "id": "update_5001",
+    "role": "system",
+    "kind": "notice",
+    "text": "Agent reviewer sent a message: \n\nThe patch is ready for review.",
+    "createdAt": 1798809600000,
+    "updatedAt": 1798809600000,
+    "status": "complete",
+    "runId": "run_turn_150",
+    "agentUpdate": {
+      "family": "agentTeam",
+      "type": "agentMessage",
+      "title": "Task message received",
+      "label": "reviewer",
+      "summary": "The patch is ready for review.",
+      "actor": {
+        "name": "reviewer",
+        "sessionId": "child_reviewer"
+      },
+      "team": {
+        "id": "s_root"
+      },
+      "turn": 150,
+      "groupId": "team:s_root",
+      "order": 5001,
+      "startedAt": 1798809539058
+    }
+  },
+  {
+    "id": "think_150_1",
+    "role": "assistant",
+    "kind": "thinking",
+    "text": "Record the next shared task and claim it.",
+    "createdAt": 1798809600010,
+    "updatedAt": 1798809600010,
+    "status": "complete",
+    "runId": "run_turn_150"
+  },
+  {
+    "id": "tool_call_task_create",
+    "role": "assistant",
+    "kind": "tool",
+    "text": "{\"id\":\"task-1\",\"revision\":1,\"subject\":\"Audit search API\",\"description\":\"Complete details and acceptance criteria.\",\"status\":\"pending\",\"blockedBy\":[],\"writeScopes\":[\"hosts/dsh/src\"],\"ready\":true,\"writeScopeWarnings\":[]}",
+    "createdAt": 1798809600020,
+    "updatedAt": 1798809600020,
+    "status": "complete",
+    "runId": "run_turn_150",
+    "tool": {
+      "callId": "call_task_create",
+      "name": "team_task_create",
+      "input": {
+        "subject": "Audit search API",
+        "description": "Complete details and acceptance criteria.",
+        "write_scopes": ["hosts/dsh/src"]
+      },
+      "output": "{\"id\":\"task-1\",\"revision\":1,\"subject\":\"Audit search API\",\"description\":\"Complete details and acceptance criteria.\",\"status\":\"pending\",\"blockedBy\":[],\"writeScopes\":[\"hosts/dsh/src\"],\"ready\":true,\"writeScopeWarnings\":[]}",
+      "status": "completed"
+    }
+  },
+  {
+    "id": "tool_call_task_update",
+    "role": "assistant",
+    "kind": "tool",
+    "text": "{\"id\":\"task-1\",\"revision\":2,\"subject\":\"Audit search API\",\"description\":\"Complete details and acceptance criteria.\",\"status\":\"in_progress\",\"owner\":\"reviewer\",\"blockedBy\":[],\"writeScopes\":[\"hosts/dsh/src\"],\"ready\":false,\"writeScopeWarnings\":[]}",
+    "createdAt": 1798809600030,
+    "updatedAt": 1798809600030,
+    "status": "complete",
+    "runId": "run_turn_150",
+    "tool": {
+      "callId": "call_task_update",
+      "name": "team_task_update",
+      "input": {
+        "task_id": "task-1",
+        "expected_revision": 1,
+        "action": "claim"
+      },
+      "output": "{\"id\":\"task-1\",\"revision\":2,\"subject\":\"Audit search API\",\"description\":\"Complete details and acceptance criteria.\",\"status\":\"in_progress\",\"owner\":\"reviewer\",\"blockedBy\":[],\"writeScopes\":[\"hosts/dsh/src\"],\"ready\":false,\"writeScopeWarnings\":[]}",
+      "status": "completed"
+    }
+  },
+  {
+    "id": "update_5002",
+    "role": "system",
+    "kind": "notice",
+    "text": "Background subagent reviewer finished and will do no further work unless you send it more.\n\nIts closing message:\nReviewed the search API and found no blockers.",
+    "createdAt": 1798809610000,
+    "updatedAt": 1798809610000,
+    "status": "complete",
+    "runId": "run_turn_150",
+    "agentUpdate": {
+      "family": "agentTeam",
+      "type": "subagentSettled",
+      "title": "Subagent run completed",
+      "label": "reviewer",
+      "summary": "Background subagent reviewer finished and will do no further work unless you send it more.",
+      "status": "completed",
+      "statusLabel": "Completed",
+      "actor": {
+        "name": "reviewer",
+        "sessionId": "child_reviewer"
+      },
+      "team": {
+        "id": "s_root"
+      },
+      "turn": 150,
+      "groupId": "team:s_root",
+      "order": 5002,
+      "startedAt": 1798809539058
+    }
+  },
+  {
+    "id": "tool_call_read_image",
+    "role": "assistant",
+    "kind": "tool",
+    "text": "<path>/home/me/shot.png</path><type>image</type><content>A screenshot of the UI.</content>",
+    "createdAt": 1798809610020,
+    "updatedAt": 1798809610020,
+    "status": "complete",
+    "runId": "run_turn_150",
+    "tool": {
+      "callId": "call_read_image",
+      "name": "read_image",
+      "input": {
+        "path": "/home/me/shot.png"
+      },
+      "output": "<path>/home/me/shot.png</path><type>image</type><content>A screenshot of the UI.</content>",
+      "status": "completed",
+      "attachments": [
+        {
+          "id": "sha256:abc",
+          "name": "shot.png",
+          "mime": "image/png",
+          "size": 12345,
+          "kind": "image"
+        }
+      ]
+    }
+  },
+  {
+    "id": "asst_150_1",
+    "role": "assistant",
+    "kind": "message",
+    "text": "The task board is updated and the reviewer finished. No blockers were found.",
+    "createdAt": 1798809610030,
+    "updatedAt": 1798809610030,
+    "status": "complete",
+    "runId": "run_turn_150"
+  }
+]

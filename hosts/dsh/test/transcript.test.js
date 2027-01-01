@@ -782,3 +782,98 @@ test('agent updates are omitted when the capability is disabled or the update is
   assert.equal(card.agentUpdate.statusLabel, 'Running');
   assert.equal(card.agentUpdate.label, 'Auto Team');
 });
+
+test('tool results preserve attachment metadata, bound large output and fall back to error.reason', () => {
+  const attachmentContent = [
+    { type: 'text', text: '<path>/tmp/render.png</path>' },
+    { type: 'image', attachment: { attachmentId: 'sha256:img', mediaType: 'image/png', bytes: 44, name: 'render.png' } },
+    { type: 'file', attachment: { attachmentId: 'sha256:file', name: 'report.pdf', bytes: 100 } },
+  ];
+  const state = TranscriptState.fromEvents('s1', [
+    toolCall(1, { callId: 'call_att', name: 'document_render' }),
+    ev('tool/result', 2, {
+      turn: 1,
+      step: 1,
+      message: { id: 'tr_att', role: 'tool', toolCallId: 'call_att', content: attachmentContent },
+    }),
+    toolCall(3, { callId: 'call_err', name: 'read' }),
+    ev('tool/result', 4, {
+      turn: 1,
+      step: 1,
+      message: { id: 'tr_err', role: 'tool', toolCallId: 'call_err', isError: true, content: [] },
+      error: { name: 'FsError', code: 'ENOENT', reason: 'That file does not exist.' },
+    }),
+    toolCall(5, { callId: 'call_big', name: 'bash' }),
+    ev('tool/result', 6, {
+      turn: 1,
+      step: 1,
+      message: { id: 'tr_big', role: 'tool', toolCallId: 'call_big', content: [{ type: 'text', text: 'y'.repeat(262150) }] },
+    }),
+  ]);
+  const items = state.snapshot();
+  const render = items.find((item) => item.id === 'tool_call_att');
+  assert.equal(render.text, '<path>/tmp/render.png</path>');
+  assert.deepEqual(render.tool.attachments, [
+    { id: 'sha256:img', name: 'render.png', mime: 'image/png', size: 44, kind: 'image' },
+    { id: 'sha256:file', name: 'report.pdf', mime: 'application/octet-stream', size: 100, kind: 'file' },
+  ]);
+  assert.equal('outputTruncated' in render.tool, false);
+
+  const failed = items.find((item) => item.id === 'tool_call_err');
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.tool.status, 'error');
+  assert.equal(failed.text, 'That file does not exist.');
+  assert.equal(failed.tool.output, 'That file does not exist.');
+
+  const big = items.find((item) => item.id === 'tool_call_big');
+  assert.equal(big.tool.outputTruncated, true);
+  assert.equal(big.tool.outputSize, 262150);
+  assert.ok(big.text.length > 262144);
+  assert.match(big.text, /\[Output truncated by AgentLAN: showing first 262144 of 262150 characters\.\]$/);
+  assert.equal(big.tool.output, big.text);
+});
+
+test('DSH 0.4 team mode classifies agent updates from the root Session', () => {
+  const events = [
+    ev('subagent/catalog', 1, { version: 3, childId: 'child-a', label: 'Review the patch', name: 'reviewer', childCreatedAt: T0 + 50 }),
+    turnStart(2, 1),
+    agentMessageEvent(
+      3,
+      { kind: 'agent-message', form: 'relay', senderSessionId: 'child-a' },
+      'Agent reviewer sent a message: \n\nPlease check the diff.',
+    ),
+    agentMessageEvent(
+      4,
+      {
+        kind: 'subagent-settled',
+        form: 'notice',
+        summary: 'Background subagent reviewer finished and will do no further work unless you send it more.',
+        stopReason: 'completed',
+        senderSessionId: 'child-a',
+      },
+      'Background subagent reviewer finished and will do no further work unless you send it more.\nIt left no closing message.',
+    ),
+    turnEnd(5, 1),
+  ];
+  const teamOn = TranscriptState.fromEvents('root-1', events, {
+    teamEnabled: () => true,
+    rootSessionId: 'root-1',
+  }).snapshot();
+  const relay = teamOn.find((item) => item.agentUpdate?.type === 'agentMessage');
+  assert.equal(relay.agentUpdate.family, 'agentTeam');
+  assert.equal(relay.agentUpdate.groupId, 'team:root-1');
+  assert.equal(relay.agentUpdate.label, 'reviewer');
+  const settled = teamOn.find((item) => item.agentUpdate?.type === 'subagentSettled');
+  assert.equal(settled.agentUpdate.family, 'agentTeam');
+  assert.equal(settled.agentUpdate.groupId, 'team:root-1');
+  assert.equal(settled.agentUpdate.title, 'Subagent run completed');
+  assert.equal(settled.agentUpdate.status, 'completed');
+
+  const teamOff = TranscriptState.fromEvents('root-1', events, {
+    teamEnabled: () => false,
+    rootSessionId: 'root-1',
+  }).snapshot();
+  const offRelay = teamOff.find((item) => item.agentUpdate?.type === 'agentMessage');
+  assert.equal(offRelay.agentUpdate.family, 'subagent');
+  assert.equal(offRelay.agentUpdate.groupId, 'subagent:child-a');
+});

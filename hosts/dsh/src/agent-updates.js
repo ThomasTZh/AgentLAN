@@ -135,6 +135,40 @@ export function settlementStatus(summary, fallbackText) {
   return undefined;
 }
 
+/**
+ * DSH 0.4 structured subagent settlement mapping (`source.stopReason`).
+ * Titles and status pairs follow DSH web's subagent update vocabulary.
+ * An unrecognized non-empty reason is reported as an unexpected ending with
+ * no status pair; an absent reason returns undefined so historical notices
+ * keep the summary-text fallback.
+ */
+export const STOP_REASON_UPDATES = Object.freeze({
+  completed: Object.freeze({ title: 'Subagent run completed', status: 'completed', statusLabel: 'Completed' }),
+  aborted: Object.freeze({ title: 'Subagent run stopped', status: 'stopped', statusLabel: 'Stopped' }),
+  error: Object.freeze({ title: 'Subagent run failed', status: 'failed', statusLabel: 'Failed' }),
+  'max-tokens': Object.freeze({ title: 'Subagent reached the token limit', status: 'stopped', statusLabel: 'Out of room' }),
+  refusal: Object.freeze({ title: 'Subagent declined the task', status: 'stopped', statusLabel: 'Declined' }),
+});
+
+export function settlementForStopReason(stopReason) {
+  if (typeof stopReason !== 'string' || stopReason.length === 0) return undefined;
+  const known = STOP_REASON_UPDATES[stopReason];
+  if (known) return { ...known };
+  return { title: 'Subagent run ended unexpectedly' };
+}
+
+const AGENT_MESSAGE_PREFIX = /^Agent\s+([^\n:]+?)\s+sent a message:\s*/u;
+
+function parseAgentMessageSender(text) {
+  const match = AGENT_MESSAGE_PREFIX.exec(typeof text === 'string' ? text : '');
+  return match ? match[1].trim() : undefined;
+}
+
+function stripAgentMessagePrefix(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(AGENT_MESSAGE_PREFIX, '');
+}
+
 function replaceChildId(text, childId, label) {
   if (typeof text !== 'string' || typeof childId !== 'string' || childId.length === 0 || !label) return text;
   const escaped = childId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -215,8 +249,10 @@ export function parseAgentTeamsCreate(input, meta) {
  * member name to a readable label, team and start time.
  */
 export class AgentUpdates {
-  constructor({ enabled = true } = {}) {
+  constructor({ enabled = true, teamEnabled, rootSessionId } = {}) {
     this.enabled = enabled !== false;
+    this.teamEnabled = typeof teamEnabled === 'function' ? teamEnabled : () => false;
+    this.rootSessionId = typeof rootSessionId === 'string' && rootSessionId.length > 0 ? rootSessionId : undefined;
     /** @type {Map<string, {label?: string, teamId?: string, memberName?: string, createdAt?: number, mode?: string}>} */
     this.children = new Map();
     /** @type {{id: string, name: string} | null} */
@@ -231,11 +267,13 @@ export class AgentUpdates {
     const childId = validString(data.childId);
     if (!childId) return false;
     const label = validString(data.label);
+    const name = validString(data.name);
     const parsed = parseAgentTeamsLabel(label);
     this.children.set(
       childId,
       compact({
         label,
+        name,
         teamId: parsed?.teamId,
         memberName: parsed?.memberName,
         createdAt:
@@ -251,6 +289,21 @@ export class AgentUpdates {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
     const info = this.children.get(sessionId);
     return info ? { sessionId, ...info } : undefined;
+  }
+
+  /** True while the root Session's Team mode is enabled. */
+  teamActive() {
+    try {
+      return this.teamEnabled() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Display label for one catalog child: DSH 0.4 name, legacy member name, then label. */
+  childDisplayName(child) {
+    if (!child) return undefined;
+    return child.name ?? child.memberName ?? child.label;
   }
 
   /** The most recent child known for one Agent Teams member name. */
@@ -373,23 +426,38 @@ export class AgentUpdates {
       idFallback = 'subagent_settled';
       const senderSessionId = validString(source.senderSessionId);
       const child = this.childOf(senderSessionId);
-      const label = child?.memberName ?? child?.label;
+      const label = this.childDisplayName(child);
       const rawSummary =
         typeof source.summary === 'string' && source.summary.trim().length > 0 ? source.summary.trim() : firstLine(text);
       const summary = senderSessionId ? replaceChildId(rawSummary, senderSessionId, label) : rawSummary;
-      const state = settlementStatus(rawSummary, firstLine(text));
+      const fromStopReason = settlementForStopReason(validString(source.stopReason));
+      const state = fromStopReason
+        ? fromStopReason.status
+          ? { status: fromStopReason.status, statusLabel: fromStopReason.statusLabel }
+          : undefined
+        : settlementStatus(rawSummary, firstLine(text));
+      const title = fromStopReason?.title ?? 'Subtask status updated';
       const team = child?.teamId ? this.teamOf(child.teamId) : undefined;
+      const teamActive = this.teamActive();
+      const groupId =
+        teamActive && this.rootSessionId
+          ? `team:${this.rootSessionId}`
+          : team
+            ? `team:${team.id}`
+            : senderSessionId
+              ? `subagent:${senderSessionId}`
+              : undefined;
       update = {
-        family: 'subagent',
+        family: teamActive ? 'agentTeam' : 'subagent',
         type: 'subagentSettled',
-        title: 'Subtask status updated',
+        title,
         label,
         summary,
         ...(state ?? {}),
         actor: compact({ name: label, sessionId: senderSessionId }),
         ...(team ? { team } : {}),
         ...turnField,
-        groupId: team ? `team:${team.id}` : senderSessionId ? `subagent:${senderSessionId}` : undefined,
+        groupId,
         ...orderField,
         ...(child?.createdAt !== undefined ? { startedAt: child.createdAt } : {}),
       };
@@ -397,18 +465,28 @@ export class AgentUpdates {
       idFallback = 'agent_message';
       const senderSessionId = validString(source.senderSessionId);
       const child = this.childOf(senderSessionId);
-      const label = child?.memberName ?? child?.label;
+      const label = this.childDisplayName(child) ?? parseAgentMessageSender(text);
+      const messageSummary = firstLine(stripAgentMessagePrefix(text)) || undefined;
       const team = child?.teamId ? this.teamOf(child.teamId) : undefined;
+      const teamActive = this.teamActive();
+      const groupId =
+        teamActive && this.rootSessionId
+          ? `team:${this.rootSessionId}`
+          : team
+            ? `team:${team.id}`
+            : senderSessionId
+              ? `subagent:${senderSessionId}`
+              : undefined;
       update = {
-        family: 'subagent',
+        family: teamActive ? 'agentTeam' : 'subagent',
         type: 'agentMessage',
         title: 'Task message received',
         label,
-        summary: firstLine(text) || undefined,
+        summary: messageSummary,
         actor: compact({ name: label, sessionId: senderSessionId }),
         ...(team ? { team } : {}),
         ...turnField,
-        groupId: team ? `team:${team.id}` : senderSessionId ? `subagent:${senderSessionId}` : undefined,
+        groupId,
         ...orderField,
         ...(child?.createdAt !== undefined ? { startedAt: child.createdAt } : {}),
       };

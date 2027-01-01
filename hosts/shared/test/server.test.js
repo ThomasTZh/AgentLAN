@@ -10,6 +10,7 @@ import {
   createFakeAdapter,
   httpRequest,
   login,
+  rawHttpRequest,
   rawUpgrade,
   startTestServer,
   uploadFiles,
@@ -127,12 +128,14 @@ test('login sets an HttpOnly session cookie, logout revokes it, malformed bodies
   assert.equal(logout.body.ok, true);
   assert.match(logout.setCookies.join(';'), /Max-Age=0/);
 
-  const afterLogout = await uploadFiles(server.baseUrl, good.cookie, {
-    sessionId: 's1',
-    files: [{ name: 'note.txt', mime: 'text/plain', data: Buffer.from('hello') }],
+  // Signed-out uploads are rejected before the server reads or drains the body.
+  const afterLogout = await httpRequest(server.baseUrl, '/agentlan/v1/upload', {
+    method: 'POST',
+    headers: { Cookie: good.cookie, 'Content-Type': 'multipart/form-data; boundary=abc' },
   });
   assert.equal(afterLogout.status, 401);
   assert.equal(afterLogout.body.code, 'unauthorized');
+  assert.equal(server.adapter.calls.filter((call) => call.name === 'saveUpload').length, 1);
 
   const unauthenticatedLogout = await httpRequest(server.baseUrl, '/agentlan/v1/logout', { method: 'POST' });
   assert.equal(unauthenticatedLogout.status, 401);
@@ -195,12 +198,14 @@ test('general HTTP rate limiting returns 429 with Retry-After', async () => {
 test('upload endpoint authenticates, classifies files, and reports errors', async () => {
   const server = await startTestServer({ upload: { maxFileBytes: 16, maxFiles: 2, maxRequestBytes: 1024 } });
   try {
-    const anonymous = await uploadFiles(server.baseUrl, null, {
-      sessionId: 's1',
-      files: [{ name: 'a.txt', mime: 'text/plain', data: Buffer.from('x') }],
+    // Signed-out uploads are rejected before the server reads or drains the body.
+    const anonymous = await httpRequest(server.baseUrl, '/agentlan/v1/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=abc' },
     });
     assert.equal(anonymous.status, 401);
     assert.equal(anonymous.body.code, 'unauthorized');
+    assert.equal(server.adapter.calls.filter((call) => call.name === 'saveUpload').length, 0);
 
     const { cookie } = await login(server.baseUrl, server.pin);
     const ok = await uploadFiles(server.baseUrl, cookie, {
@@ -252,9 +257,12 @@ test('upload endpoint authenticates, classifies files, and reports errors', asyn
     assert.equal(tooMany.status, 413);
     assert.equal(tooMany.body.code, 'upload-failed');
 
+    // The server rejects this from the declared Content-Length before reading
+    // the body, so send it without Node 24 fetch's early-close EPIPE behavior.
     const hugeRequest = await uploadFiles(server.baseUrl, cookie, {
       sessionId: 's1',
       files: [{ name: 'huge.txt', mime: 'text/plain', data: Buffer.alloc(2000, 1) }],
+      raw: true,
     });
     assert.equal(hugeRequest.status, 413);
     assert.equal(hugeRequest.body.code, 'upload-failed');
@@ -267,7 +275,7 @@ test('upload endpoint authenticates, classifies files, and reports errors', asyn
     assert.equal(malformed.status, 400);
     assert.equal(malformed.body.code, 'bad-request');
 
-    const notMultipart = await httpRequest(server.baseUrl, '/agentlan/v1/upload', {
+    const notMultipart = await rawHttpRequest(server.baseUrl, '/agentlan/v1/upload', {
       method: 'POST',
       body: { hello: true },
       headers: { Cookie: cookie },
@@ -949,6 +957,33 @@ test('opened sessions receive live events; alert subscribers receive alert event
   assert.throws(() => server.host.publish('', { type: 'transcript', items: [] }), TypeError);
   assert.throws(() => server.host.publishError({ code: 'teapot', message: 'x' }), TypeError);
   assert.throws(() => server.host.publishError({ code: 'busy' }), TypeError);
+});
+
+test('team events replace state for opened sessions only and are never alert events', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.close());
+  const opened = await openClient(server, t);
+  const alerts = await openClient(server, t);
+  await opened.client.request('sessions.open', { sessionId: 's1' });
+  await alerts.client.request('alerts.watch', { enabled: true });
+
+  const team = {
+    enabled: true,
+    tasks: [{ id: 'task-1', subject: 'Ship it', status: 'pending', blockedBy: [], writeScopes: [], warnings: [] }],
+    members: [{ id: 'child-1', name: 'reviewer' }],
+    teamId: 's1',
+  };
+  server.host.publish('s1', { type: 'team', team });
+  const event = await opened.client.waitFor((message) => message.type === 'team');
+  assert.equal(event.sessionId, 's1');
+  assert.deepEqual(event.team, team);
+  await sleep(40);
+  assert.equal(alerts.client.allMessages().some((message) => message.type === 'team'), false);
+  assert.equal(alerts.client.pending(), 0);
+
+  // Malformed team payloads fail loud at the publish boundary.
+  assert.throws(() => server.host.publish('s1', { type: 'team' }), TypeError);
+  assert.throws(() => server.host.publish('s1', { type: 'team', team: { enabled: true } }), TypeError);
 });
 
 test('rename, pin and delete broadcast session events to every opened connection', async (t) => {

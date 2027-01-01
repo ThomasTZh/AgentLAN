@@ -649,11 +649,22 @@ The first message on every WebSocket connection:
   `session.prompt`. Results keep the group order: host commands first, then the
   v1.5.1 prompt-capable catalog. The capability changes no existing command or
   event; old clients ignore it.
+- `agentTeams` (optional, additive within protocol 1, v1.6): when true the host
+  publishes built-in Agent Teams state for root Sessions through the additive
+  `sessions.open.team` snapshot (section 9.4) and the non-alert `team` event
+  (section 10.10), using the `TeamState` object in section 8.11. DSH 0.4
+  advertises `true` when its built-in `agentTeams` service and Session query
+  are mounted (the `agentTeam` and `subagentCatalog` projections are
+  readable); older DSH hosts and Pi advertise `false` and omit `team`/`TeamState`.
+  Child/subagent Sessions never carry `team`. Clients ignore the capability
+  and fields when they do not know them; a client that advertises support for
+  v1.6 clears any cached Team state when a `sessions.open` result omits `team`
+  or a `catalog` event turns `agentTeams` false.
 
 | Capability | Meaning | v1 notes |
 | --- | --- | --- |
 | `rename` | `sessions.rename` supported | DSH and Pi advertise `true` |
-| `delete` | `sessions.delete` supported | Pi advertises `true`; DSH helper with DSH 0.2.1-rc.2 advertises `false` (DSH offers archiving, not permanent deletion). Clients MUST hide Delete unless the connection advertises `delete`. |
+| `delete` | `sessions.delete` supported | Pi advertises `true`; DSH helper with DSH 0.4.0-rc.2 advertises `false` (DSH offers archiving, not permanent deletion). Clients MUST hide Delete unless the connection advertises `delete`. |
 | `pin` | `sessions.pin` supported | DSH `true`, Pi `false` |
 | `archive` | `sessions.archive` supported | DSH `true`, Pi `false` |
 | `search` | `sessions.search` (titles and message text) | DSH and Pi `true` |
@@ -676,6 +687,7 @@ The first message on every WebSocket connection:
 | `questionCustomAnswers` | Option-based question interactions may advertise `allowCustom`/`multiSelect` and accept `custom` typed answers plus `selected` option ids | DSH `true`; Pi `false` (no ask-questions batch/custom option row); additive fields and answer shapes in section 8.6 |
 | `autocomplete` | `session.autocomplete` lists `/` skill/command candidates for the message composer | DSH `true` when the session skill catalog is mounted (user-invocable skills only, plus host commands with `include: ["commands"]`); Pi `true` (prompt templates, extension commands, skills; plus the `compact` built-in with `include: ["commands"]`); v1.5.1 additive; see sections 8.10 and 9.13 |
 | `hostCommands` | Host serves non-skill composer commands: `session.autocomplete` with `include: ["commands"]` and `session.command` | DSH `true` when its `commands` service and an agent-resolution path are mounted; Pi `true` (`/compact` only); v1.5.2 additive; see sections 8.10, 9.13 and 9.18 |
+| `agentTeams` | Host serves built-in Agent Teams state through `sessions.open.team` and the non-alert `team` event | DSH `true` when its built-in `agentTeams` service and Session query are mounted (root Sessions only; DSH 0.4 `agentTeam`/`subagentCatalog` projections); Pi `false`; v1.6 additive; see sections 8.11, 9.4 and 10.10 |
 
 Each connection offers only the actions its host advertises through
 capabilities: clients MUST hide an action whose capability is `false` and MUST
@@ -808,7 +820,22 @@ available when its handler exists):
   means complete). Streaming items appear in `sessions.open` transcripts with
   their current text.
 - `tool`: present when `kind` is `tool`: `name` required; `callId`, `input`,
-  `output` optional; `status` is `running`, `completed` or `error`.
+  `output` optional; `status` is `running`, `completed` or `error`. Additive
+  v1.6 fields: `attachments` (optional array, default `[]` or omitted, of
+  metadata-only tool-result attachments `{ "id", "name", "mime", "size",
+  "kind" }` with `kind: "image" | "file"` extracted from image/file content
+  blocks; never bytes, base64 or storage paths); `outputTruncated` (optional
+  boolean, true when the host capped the displayed output at 262144
+  characters, with the marker below appended inside `output` and the item
+  `text`); `outputSize` (optional original character count when
+  `outputTruncated` is true). Clients render an unknown/host-capped output
+  as ordinary text and may show a truncation notice; hosts MUST keep
+  `tool.output` and `item.text` bounded by the same cap and MUST append
+  `\n\n[Output truncated by AgentLAN: showing first 262144 of <M> characters.]`
+  when truncating. When a failed tool result has no text blocks and the
+  durable error reason is a non-empty string, hosts use that reason as
+  `text`/`tool.output`. Hosts MUST NOT put attachment bytes in the
+  transcript; `attach` URLs or file downloads remain explicit actions.
 - `tool.input` (informative, v1.5.2): the host's complete parsed arguments
   object when available. Hosts MUST NOT place partial or streaming arguments
   into `input` (DSH parses the durable `tool/call.arguments`; Pi attaches only
@@ -1181,6 +1208,31 @@ expand them inline without the side window.
     `teamMessage` (`Team message received`). Both keep the durable content as
     `text`, the sender in `actor`, and `team`/`groupId` where the source names
     a team.
+  - DSH 0.4 built-in Agent Teams and subagent data (v1.6 mapping): the
+    legacy `agent-teams` and `agent_teams_create` mappings above apply only
+    to historical Sessions written by the old plugin. 0.4 writes
+    `subagent/catalog` version 3 entries with a sibling-unique `name`; the
+    host uses `name ?? label` as the update label and keeps the creation
+    `label` as the member/task role. Native `agent-message` relays carry
+    `source.form: "relay"`, `senderSessionId` and a leading `Agent <name> sent
+    a message: ` block; the host uses the catalog name (or the prefix name)
+    and strips the prefix from `summary` while keeping the full content in
+    `text`. `subagent-settled` notices carry `source.stopReason`; the host
+    maps it to the DSH web title/status pairs: `completed` -> `Subagent run
+    completed` (`completed`/`Completed`), `aborted` -> `Subagent run stopped`
+    (`stopped`/`Stopped`), `error` -> `Subagent run failed`
+    (`failed`/`Failed`), `max-tokens` -> `Subagent reached the token limit`
+    (`stopped`/`Out of room`), `refusal` -> `Subagent declined the task`
+    (`stopped`/`Declined`); an unknown non-empty reason uses `Subagent run
+    ended unexpectedly` with no status pair; an absent reason keeps the
+    historical `Subtask status updated` title and summary-text fallback.
+    While the root Session's Team mode is on, agent/team update rows use
+    `family: "agentTeam"` and `groupId: "team:<rootSessionId>"`; otherwise
+    they use `family: "subagent"` and the child-scoped `groupId`. DSH 0.4
+    `team/mode` and `team/task` events are log-only and never become
+    transcript rows: they drive the TeamState object and the `team` event in
+    sections 8.11 and 10.10. `team_task_create`, `team_task_list`,
+    `team_task_get` and `team_task_update` are ordinary tool rows.
   - Other non-human `user/message` sources (`runtime-context`, skill catalogs
     and instructions, plan-mode notices, tool-jobs, compaction checkpoints,
     `agent-teams-command`, ...) are not agent updates and stay out of the
@@ -1292,6 +1344,70 @@ The result of `session.autocomplete`:
   adds only the `include` request field, the `label` candidate field and the
   `hostCommands` capability key.
 
+### 8.11 TeamState (v1.6, additive)
+
+Built-in Agent Teams state for one root Session. DSH 0.4 exposes it through
+the `agentTeam` and `subagentCatalog` projections; Pi has no analogous runtime
+and advertises `agentTeams: false`. A host that advertises `agentTeams: true`
+includes the object as the optional `team` field of `sessions.open` for root
+Sessions and publishes it in full-replacement `team` events (section 10.10).
+Child/subagent Sessions omit the field. Present state is always an object;
+when the host has no Team state for a Session (or the capability is false)
+the field is omitted, and clients clear any cached state on an open result
+without `team`.
+
+```json
+{
+  "enabled": true,
+  "tasks": [
+    {
+      "id": "task-1",
+      "revision": 2,
+      "subject": "Ship the host migration",
+      "description": "Read-only phone board",
+      "status": "in_progress",
+      "owner": "reviewer",
+      "ownerId": "child-1",
+      "blockedBy": ["task-0"],
+      "writeScopes": ["hosts/dsh"],
+      "ready": false,
+      "warnings": ["scope overlaps task-0"]
+    }
+  ],
+  "members": [
+    { "id": "child-1", "name": "reviewer", "role": "Review the patch", "status": "running" }
+  ],
+  "failure": "persisted Agent Teams record was invalid; retained the last valid board",
+  "teamId": "root-session-id",
+  "updatedAt": 1800000000000
+}
+```
+
+- `enabled` (required boolean): the root Session's saved Team mode selection.
+  A historical task board with retained tasks and no saved selection projects
+  as enabled.
+- `tasks` (required array, possibly empty): the shared task board in board
+  order, excluding deleted tombstones. Each task has required `id`, `subject`
+  and `status` (host string, rendered verbatim; DSH uses `pending`,
+  `in_progress`, `completed`), optional `revision` (non-negative integer),
+  `description`, `owner` (display name; DSH maps `ownerName ?? ownerId`),
+  `ownerId`, `ready` (boolean), and arrays `blockedBy`, `writeScopes` and
+  `warnings` (default `[]`; DSH maps `writeScopeWarnings`). These arrays and
+  unknown fields are additive; clients ignore unknown fields.
+- `members` (optional array): the Team roster snapshot from the root Session's
+  catalog: each entry has `name` required and optional `id`, `role` and
+  `status` (`running`, `completed`, `inactive`; omitted when the host cannot
+  determine activity).
+- `failure` (optional string): a board warning to show to the user (DSH
+  retains the last valid board when a persisted Team record is invalid).
+- `teamId` (optional string): host Team identity (DSH synthesizes the root
+  Session id because its projection carries no team id).
+- `updatedAt` (optional epoch milliseconds): when the host last observed a
+  Team mode/board change; clients may sort or display it.
+- Team state is read-only in v1.6: there is no command to create, claim, edit,
+  complete, reassign or delete tasks and no command to switch Team mode.
+  Clients MUST NOT send mode/task mutations over this protocol.
+
 ---
 
 ## 9. Commands
@@ -1306,7 +1422,7 @@ not exist. Unknown extra params are ignored.
 | `sessions.list` | `filter?`, `limit?`, `cursor?` | `{ sessions, nextCursor? }` |
 | `sessions.search` | `query`, `limit?` | `{ results }` |
 | `sessions.create` | `workspaceId`, `title?`, `model?`, `thinking?` | `{ session }` |
-| `sessions.open` | `sessionId` | `{ session, transcript, pendingInteractions, activeRun }` |
+| `sessions.open` | `sessionId` | `{ session, transcript, pendingInteractions, activeRun, team? }` |
 | `sessions.rename` | `sessionId`, `title` | `{ session }` |
 | `sessions.delete` | `sessionId` | `{ sessionId, deleted }` |
 | `sessions.archive` | `sessionId`, `archived` | `{ session }` |
@@ -1387,7 +1503,8 @@ not exist. Unknown extra params are ignored.
   "session": { "id": "s1", "title": "Fix login bug" },
   "transcript": { "items": [ { "id": "m1", "role": "user", "kind": "message", "text": "Hello", "createdAt": 1 } ] },
   "pendingInteractions": [],
-  "activeRun": null
+  "activeRun": null,
+  "team": { "enabled": false, "tasks": [] }
 }
 ```
 
@@ -1399,6 +1516,15 @@ not exist. Unknown extra params are ignored.
   (section 8.7); it does not invent delivery or timing state it does not know.
   `pendingInteractions` lists unanswered interactions for the session;
   `activeRun` is `{ runId, startedAt }` or `null`.
+- `team` (optional, additive v1.6): present only when the host advertises
+  `agentTeams: true`, the Session is a root Session, and the host has Team
+  state for it; it is a full `TeamState` object (section 8.11, always an
+  object, never `null`). The field is omitted when the capability is false,
+  for child/subagent Sessions, or when the host has no Team projection for
+  the Session; a client with v1.6 support clears its cached Team state when
+  the field is absent. Hosts recompute `team` after replaying events that
+  arrived while the open read was pending, so the snapshot matches the
+  subsequent event stream.
 - Reopening or first opening a session during an active streaming step keeps
   every in-flight `thinking`/`assistant` item the host has observed: the
   snapshot carries its current text, `status: "streaming"` and original
@@ -1430,7 +1556,7 @@ not exist. Unknown extra params are ignored.
   published events for the deleted session are not delivered.
 - Capability gating: clients send this command only when the connection's host
   advertises `delete: true`. Pi advertises `delete: true`; the DSH helper with
-  DSH 0.2.1-rc.2 advertises `delete: false` and returns `not-supported`:
+  DSH 0.4.0-rc.2 advertises `delete: false` and returns `not-supported`:
   `Not supported yet: deleting chats.` (DSH host services expose archiving,
   not permanent deletion; `sessions.archive` hides a chat instead).
 - Errors: `not-found`, `not-supported`.
@@ -1740,7 +1866,8 @@ server routes them:
   connection that both opened the session and watches alerts receives the
   event once.
 - **Non-alert events** (`assistant`, `thinking`, `tool`, `transcript`,
-  `delivery`, non-terminal `run`) are never sent to alert-only connections.
+  `delivery`, `team`, non-terminal `run`) are never sent to alert-only
+  connections.
 - **`session` events** are generated by the shared server after successful
   `sessions.rename`, `sessions.archive`, `sessions.pin` (updated) and
   `sessions.delete` (deleted) commands, and are sent only to connections that
@@ -1976,6 +2103,26 @@ reproduces the same rows from durable history.
   catalog/provider/settings/credential change or a session model selection
   (section 12).
 
+### 10.10 `team`
+
+```json
+{ "type": "team", "sessionId": "s1", "team": TeamState }
+```
+
+- Additive v1.6, capability-gated by `agentTeams`. A full replacement of the
+  root Session's Team state (section 8.11) for connections that opened that
+  Session. It is not an alert event: alert-only connections MUST NOT receive
+  it, and it does not carry an alert `session` summary.
+- Hosts publish it when the wire `TeamState` changes after a durable
+  `team/mode`, `team/task` or parent `subagent/catalog` change (and may
+  publish the initial state after open). Repeated events that produce the
+  same wire object MUST NOT republish. Child/subagent Sessions never publish a
+  `team` event.
+- Clients replace their cached Team state for `sessionId` with the event's
+  `team` object; ordering with `sessions.open` follows WebSocket order (an
+  open snapshot is authoritative when it arrives after earlier events).
+  Existing v1 clients that do not know this event type ignore it.
+
 ---
 
 ## 11. Reconnect and offline semantics
@@ -2146,6 +2293,27 @@ await host.start();
   commands advertises `hostCommands: false`; older hosts omit the key (read as
   false) and their shared server answers `Unknown command: session.command`.
   Clients gate the request and `include` on the advertised capability.
+- Built-in Agent Teams (v1.6, sections 8.11, 9.4 and 10.10): adapters whose
+  harness exposes root-Session team state advertise `agentTeams: true`,
+  include the optional `team` field in `sessionsOpen` results only for root
+  Sessions with state, and publish `{ type: "team", team }` via
+  `host.publish(sessionId, event)` on full-replacement changes. The shared
+  server validates the event (`normalizeTeamState`), routes it only to
+  connections that opened that Session (never to alert-only connections),
+  and adds `sessionId`; `sessions.open` accepts an optional object `team`.
+  Adapters MUST NOT mutate Team state through this protocol (read-only in
+  v1.6). Hosts without the runtime advertise `agentTeams: false`, omit
+  `team`, and never publish `team` events. `normalizeTeamState`,
+  `normalizeTeamTask` and `normalizeTeamMember` in `hosts/shared` validate
+  or normalize the object before sending.
+- Tool result enrichment (v1.6, section 8.4): adapters using
+  `normalizeTranscriptItem` or sending `tool` items directly may include
+  metadata-only `tool.attachments` (`{ id, name, mime, size, kind }`),
+  `tool.outputTruncated` and `tool.outputSize`; hosts cap displayed text at
+  262144 characters with the documented marker and use a failed tool's
+  `error.reason` when no text block exists. The shared server preserves the
+  additive fields and adds no state; clients that do not know them ignore
+  them.
 - DSH: keeps its web UI and adds a helper plugin/host; the loopback pairing
   page is served through `handleHttp` and restricted to loopback peers. It
   advertises `sandboxPolicy: true` when DSH's `sandboxPolicy` service is
@@ -2153,9 +2321,20 @@ await host.start();
   fallback root and `SessionSummary.sandbox` from each session's permission
   state (see section 8.8). It advertises `agentUpdates: true` and normalizes
   DSH subagent settlements and relayed messages, native Agent Teams messages,
-  and the Agent Teams plugin's member reports, control notices and
-  `agent_teams_create` team cards into collapsed rows (see section 8.9);
-  `capabilities.agentUpdates: false` disables the rows and the capability.
+  the legacy Agent Teams plugin's member reports, control notices and
+  `agent_teams_create` team cards, and DSH 0.4 built-in subagent/team data
+  (`subagent/catalog` v3 names, `agent-message` relays, `subagent-settled`
+  `stopReason` and team-aware family/grouping) into collapsed rows (see
+  section 8.9); `capabilities.agentUpdates: false` disables the rows and the
+  capability. It advertises `agentTeams: true` when DSH 0.4's built-in
+  `agentTeams` service and Session query are mounted, maps the root
+  `agentTeam`/`subagentCatalog` projections to `TeamState`, and publishes
+  full-replacement `team` events; `capabilities.agentTeams: false` omits
+  `team` and suppresses those events. DSH 0.4's model catalog is read from
+  `ctx.modelController.catalog()`, session content search from
+  `ctx.sessionSearch`, workspace directories from the workspace
+  environments' main directory, and session-local model/thinking selection
+  uses `agent.model.select` without saving the global default.
   It advertises `autocomplete: true` when DSH's `sessionSkillCatalog` service
   is mounted and maps its user-invocable skills (the `skills/list` catalog) to
   `session.autocomplete`; `capabilities.autocomplete: false` disables the
@@ -2268,6 +2447,19 @@ A host or client conforms to v1 when:
       render an `exit_plan_mode` item whose `input.plan` starts with a `#`
       heading as Markdown regardless of status and keep partial/heading-less
       payloads as ordinary tool rows.
+- [ ] Agent Teams (v1.6): hosts with built-in team state advertise
+      `agentTeams: true` and send the optional `sessions.open.team`
+      `TeamState` for root Sessions only (present state is always an object,
+      omitted otherwise), plus full-replacement `team` events for opened
+      Sessions on wire-state change; `team` events are non-alert, child
+      Sessions never emit team state, and hosts without the runtime
+      advertise `false`, omit `team` and publish no team events.
+- [ ] Tool result enrichment (v1.6): tool items may carry metadata-only
+      `attachments` (`id`, `name`, `mime`, `size`, `kind`, never bytes),
+      `outputTruncated` and `outputSize`; truncated text is capped at 262144
+      characters with the documented marker in both `tool.output` and item
+      `text`; failed results with no text block use a non-empty
+      `error.reason`; old clients ignore the additive fields.
 - [ ] `sessions.open` and `alerts.watch` snapshots are sufficient for reconnect
       resync without duplicate prompts or lost resolutions.
 - [ ] Workspace browsing and workspace selection stay inside allowed roots,
@@ -2287,8 +2479,8 @@ A host or client conforms to v1 when:
   capability/command/event set. Clients that do not know the harness show a
   clear "not supported yet" message; hosts of unknown harnesses still serve
   `/info`, mDNS and `hello` so the client can identify them.
-- The eight error codes, eighteen commands, twenty-four capability keys and
-  nine event types in this document are frozen for v1. v1.3 adds the additive
+- The eight error codes, eighteen commands, twenty-five capability keys and
+  ten event types in this document are frozen for v1. v1.3 adds the additive
   `sandboxPolicy` and `agentUpdates` capability keys, the `SandboxPolicy`
   object on `hello`, `catalog` and `SessionSummary`, the `agentUpdate` payload
   on `notice` transcript items (section 8.9), and no new command, item kind or
@@ -2316,4 +2508,13 @@ A host or client conforms to v1 when:
   `0.1.0`; the Android app version is `1.5.2` (versionCode 9), published as
   GitHub release `v1.5.2` with the signed `AgentLAN-v1.5.2.apk` and
   `AgentLAN-v1.5.2.apk.sha256`. The contract above is unchanged by
-  publication.
+  publication. v1.6 adds the additive `agentTeams` capability key, the
+  optional `TeamState` object (`sessions.open.team`, section 8.11), the
+  non-alert `team` event (section 10.10), and the additive tool-result fields
+  `attachments`, `outputTruncated` and `outputSize` (section 8.4). Old
+  clients ignore the capability, fields and event type and never send any
+  Team mutation (there is no new command); old hosts omit `team`, send no
+  `team` events and omit the tool fields, so clients MUST gate them on the
+  capability/fields and treat absent values as unsupported. v1.6 adds no
+  error code, command or transcript item kind. Host package and
+  `hello.version` values stay `0.1.0` until the release task updates them.

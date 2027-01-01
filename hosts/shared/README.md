@@ -9,7 +9,7 @@ Zero-dependency Node 22 ESM toolkit that implements AgentLAN host protocol v1 fo
 | Module | Exports |
 | --- | --- |
 | `src/protocol.js` | Protocol constants, `PATHS`, `ERROR_CODES`, `CAPABILITY_KEYS`, `COMMAND_NAMES`, `HostError`, validation |
-| `src/models.js` | Normalizers for sessions, transcript, attachments, workspaces, interactions and models; `createHello`; `modelThinkingIds`/`resolveModelThinking`; `normalizeSandboxPolicy`; `normalizeAgentUpdate`; `validateInteractionAnswer`; event validation |
+| `src/models.js` | Normalizers for sessions, transcript, attachments, workspaces, interactions, models and Team state (`normalizeTeamState`/`normalizeTeamTask`/`normalizeTeamMember`); `createHello`; `modelThinkingIds`/`resolveModelThinking`; `normalizeSandboxPolicy`; `normalizeAgentUpdate`; `validateInteractionAnswer`; tool attachment/truncation normalizers; event validation |
 | `src/interactions.js` | `InteractionStore` (pending/settled lifecycle, first-answer-wins, timeouts, cancellation) |
 | `src/auth.js` | `loadOrCreatePin`, `defaultPinPath`, `AuthStore` (constant-time PIN check, per-IP lockout, session tokens), cookie helpers, `RateLimiter` |
 | `src/network.js`, `src/pairing.js` | `normalizeIp`, `isPrivateIp`, `createPeerGuard`; `formatPairingUri`, `parsePairingUri` |
@@ -32,6 +32,7 @@ const host = createHostServer({
     editMessage: true, retryMessage: false, stop: true, interactions: true, alerts: true,
     deliveryTicks: false, liveFollow: true, sandboxPolicy: true, agentUpdates: true,
     fileDownload: true, questionCustomAnswers: true, autocomplete: true, hostCommands: true,
+    agentTeams: true,
   },
   sandbox: { mode: 'workspace-write', workspaceRoot: '/home/me/project', approval: 'ask', editable: false },
   logger: createLogger({ name: 'agentlan:dsh' }),
@@ -81,12 +82,13 @@ host.publish(sessionId, { type: 'run', runId, status: 'finished', endedAt });
 host.publish(sessionId, { type: 'delivery', itemId, runId, phase: 'sent', at });
 host.publish(sessionId, { type: 'interaction', action: 'requested', interaction }); // resolved likewise
 host.publish(sessionId, { type: 'transcript', items });
+host.publish(sessionId, { type: 'team', team }); // full TeamState replacement; opened sessions only, never alert-only
 host.publishError({ code: 'bad-request', message: 'Provider failed.', sessionId });
 host.applyCatalog({ models, thinking, defaultModel, defaultThinking, capabilities, sandbox });
 host.broadcastSession(sessionId, 'updated', summary);
 ```
 
-`publish()` validates the event and sends it to connections that opened the session; interaction/terminal run events and `publishError` also go to `alerts.watch` with the summary attached. `catalog` is not published via `publish()`: `applyCatalog()` validates the replacement, updates `/info` and future `hello`, and broadcasts the additive `catalog` event when something changed. In a catalog update, omit `sandbox` to keep the policy, pass `null` to clear it, or pass a `SandboxPolicy` to replace it. `broadcastSession` covers rename/pin/archive/delete and adapter updates such as selected-model or sandbox-policy changes.
+`publish()` validates the event and sends it to connections that opened the session; interaction/terminal run events and `publishError` also go to `alerts.watch` with the summary attached. `team` events are validated as `TeamState`, routed only to opened sessions and are non-alert. `catalog` is not published via `publish()`: `applyCatalog()` validates the replacement, updates `/info` and future `hello`, and broadcasts the additive `catalog` event when something changed. In a catalog update, omit `sandbox` to keep the policy, pass `null` to clear it, or pass a `SandboxPolicy` to replace it. `broadcastSession` covers rename/pin/archive/delete and adapter updates such as selected-model or sandbox-policy changes.
 
 ## Uploads, downloads and workspaces
 
@@ -124,6 +126,8 @@ With `questionCustomAnswers`, `choice` interactions and nested `choice` question
 | Composer autocomplete | `autocomplete` capability and the capability-gated `session.autocomplete` command (`sessionAutocomplete`). `validateSessionAutocompleteParams` requires `sessionId` and accepts an optional 0-256 character `query` (raw text after `/`, not trimmed) plus the v1.5.2 optional `include` array (at most 8 strings of 64 characters; `"commands"` is the only recognized value, unknown values pass through and are ignored); the server result check requires a string `trigger` and a `candidates` array. Each adapter owns its harness's candidate shape, display order and query matching: candidates are `{ kind, name, label?, description?, insertText }` with `insertText` the complete `/name ` replacement and `label` the optional visible title (old clients show `name`); no shared candidate builder, no new event type or item kind. Wire shape, trigger rule and limits: [protocol](../../docs/host-protocol.md) sections 8.10 and 9.13. |
 | Host commands | `hostCommands` capability and the capability-gated `session.command` command (`sessionCommand`). `validateSessionCommandParams` requires `sessionId` and a 1-200000 character `line`, plus optional `attachments` (same upload shape as `session.prompt`); the server result check requires a boolean `matched`, no `command` when false, and `{ name, kind: "success" | "error", text? }` when true. The shared server only validates and routes: adapters decide whether the trimmed line is an executable host command and own the harness mapping; `matched: false` has no side effects so clients fall through to `session.prompt`. `notSupportedError('hostCommands')` is `Not supported yet: host commands.`. Wire shape and host rules: [protocol](../../docs/host-protocol.md) sections 8.10 and 9.18. |
 | Plan markdown data | Additive interaction `detailFormat` (`normalizeInteraction` passes it through; only `"markdown"` is defined, absent/unknown means plain text) and the complete `tool.input` rule (section 8.4). The DSH adapter marks the plan-review `detail` as `detailFormat: "markdown"`; whole-plan detection (`exit_plan_mode` with a `#` heading in `input.plan`) is a client-side rule, so the shared package adds no plan field or event. |
+| Agent Teams (v1.6) | `agentTeams` capability key (25th), `team` publishable event type, `TeamState` (`enabled`, `tasks[]`, optional `members[]`/`failure`/`teamId`/`updatedAt`), `normalizeTeamState`/`normalizeTeamTask`/`normalizeTeamMember`, optional `sessions.open.team` object validation and `team` event validation/routing. Full replacement only; non-alert; no new command and no Team mutation. Wire shape: [protocol](../../docs/host-protocol.md) sections 8.11, 9.4 and 10.10. |
+| Tool result enrichment (v1.6) | Optional `tool.attachments` metadata array (`{ id, name, mime, size, kind }`), `tool.outputTruncated` and `tool.outputSize` normalized by `normalizeToolAttachment`/`normalizeTool`; metadata only (no bytes), 262144-character host cap with an in-text marker, and `error.reason` output fallback. Wire shape: [protocol](../../docs/host-protocol.md) section 8.4. |
 | Deliveries and alerts | Interaction and terminal run events route to `alerts.watch` subscribers; `publishError` carries a session-scoped error; `catalog` events go to every connection that received `hello`. |
 
 ## mDNS advertisement and LAN interface selection

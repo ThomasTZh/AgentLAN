@@ -128,6 +128,7 @@ export async function createDshFixture({ keep = false } = {}) {
   const interactionHandlers = new Set();
   const webPending = [];
   const webState = { mode: 'pending' };
+  const teamStates = new Map();
 
   // DSH's permission model in miniature (see hosts/dsh/src/sandbox.js): the
   // sandbox-policy service owns the file-effect mode + workspace root, the
@@ -359,6 +360,12 @@ export async function createDshFixture({ keep = false } = {}) {
       sandbox: true,
       autocomplete: true,
       hostCommands: true,
+      agentTeams: true,
+    },
+
+    async readTeamState(sessionId) {
+      const state = teamStates.get(sessionId);
+      return state === undefined ? null : JSON.parse(JSON.stringify(state));
     },
 
     async listSkills(sessionId) {
@@ -818,7 +825,7 @@ export async function createDshFixture({ keep = false } = {}) {
     appendToolCall(sessionId, { turn, step, callId, name, args = '{}' } = {}) {
       return emit(sessionId, 'tool/call', { turn, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
     },
-    appendToolResult(sessionId, { turn, step, callId, output = '', isError = false, meta } = {}) {
+    appendToolResult(sessionId, { turn, step, callId, output = '', isError = false, meta, content } = {}) {
       return emit(sessionId, 'tool/result', {
         turn,
         step,
@@ -828,10 +835,19 @@ export async function createDshFixture({ keep = false } = {}) {
           source: { kind: 'tool', callId },
           toolCallId: callId,
           ...(isError ? { isError: true } : {}),
-          content: [{ type: 'text', text: output }],
+          content: content ?? [{ type: 'text', text: output }],
         },
         ...(meta !== undefined ? { meta } : {}),
       });
+    },
+    /** Set or clear the fixture's built-in Agent Teams state for one Session. */
+    setTeamState(sessionId, state) {
+      if (state === null || state === undefined) teamStates.delete(sessionId);
+      else teamStates.set(sessionId, JSON.parse(JSON.stringify(state)));
+    },
+    getTeamState(sessionId) {
+      const state = teamStates.get(sessionId);
+      return state === undefined ? null : JSON.parse(JSON.stringify(state));
     },
     appendAttempt(sessionId, { turn, step, stream = [] } = {}) {
       return emit(sessionId, 'assistant/attempt', { turn, step, stream });

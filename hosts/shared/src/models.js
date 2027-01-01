@@ -339,17 +339,128 @@ export function normalizeAttachment(raw) {
   });
 }
 
+/** Normalize one tool-result attachment metadata descriptor (protocol 1, additive v1.6). */
+export function normalizeToolAttachment(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('item.tool.attachments entry must be an object');
+  const mime = typeof raw.mime === 'string' && raw.mime.length > 0 ? raw.mime : 'application/octet-stream';
+  const kind = UPLOAD_KINDS.includes(raw.kind) ? raw.kind : mime.startsWith('image/') ? 'image' : 'file';
+  const size = requireNumber(raw.size, 'item.tool.attachments.size');
+  if (size < 0) throw new TypeError('item.tool.attachments.size must be non-negative');
+  return compact({
+    id: requireString(raw.id, 'item.tool.attachments.id'),
+    name: requireString(raw.name, 'item.tool.attachments.name'),
+    mime,
+    size,
+    kind,
+  });
+}
+
 /** Normalize a tool payload inside a transcript item. */
 export function normalizeTool(raw) {
   if (!isPlainObject(raw)) throw new TypeError('item.tool must be an object');
   const status = raw.status === undefined ? 'running' : raw.status;
   if (!TOOL_STATUSES.includes(status)) throw new TypeError(`item.tool.status must be one of: ${TOOL_STATUSES.join(', ')}`);
+  let attachments;
+  if (raw.attachments !== undefined && raw.attachments !== null) {
+    if (!Array.isArray(raw.attachments)) throw new TypeError('item.tool.attachments must be an array');
+    attachments = raw.attachments.map(normalizeToolAttachment);
+  }
+  let outputTruncated;
+  if (raw.outputTruncated !== undefined && raw.outputTruncated !== null) {
+    if (typeof raw.outputTruncated !== 'boolean') throw new TypeError('item.tool.outputTruncated must be true or false');
+    outputTruncated = raw.outputTruncated;
+  }
+  let outputSize;
+  if (raw.outputSize !== undefined && raw.outputSize !== null) {
+    outputSize = requireNumber(raw.outputSize, 'item.tool.outputSize');
+    if (outputSize < 0) throw new TypeError('item.tool.outputSize must be non-negative');
+  }
   return compact({
     callId: optionalStringValue(raw.callId, 'item.tool.callId'),
     name: requireString(raw.name, 'item.tool.name'),
     input: raw.input,
     output: optionalStringValue(raw.output, 'item.tool.output'),
+    attachments,
+    outputTruncated,
+    outputSize,
     status,
+  });
+}
+
+const TEAM_MEMBER_STATUSES = Object.freeze(['running', 'completed', 'inactive']);
+
+/** Normalize one Team roster member (protocol 1, additive v1.6). */
+export function normalizeTeamMember(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('team.members entry must be an object');
+  const id = optionalStringValue(raw.id, 'team.members.id');
+  const name = requireString(raw.name, 'team.members.name');
+  const role = optionalStringValue(raw.role, 'team.members.role');
+  const status = optionalStringValue(raw.status, 'team.members.status');
+  if (status !== undefined && !TEAM_MEMBER_STATUSES.includes(status)) {
+    throw new TypeError(`team.members.status must be one of: ${TEAM_MEMBER_STATUSES.join(', ')}`);
+  }
+  return compact({ id, name, role, status });
+}
+
+/** Normalize one shared Team task view (protocol 1, additive v1.6). */
+export function normalizeTeamTask(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('team.tasks entry must be an object');
+  const blockedByRaw = raw.blockedBy === undefined || raw.blockedBy === null ? [] : raw.blockedBy;
+  if (!Array.isArray(blockedByRaw) || blockedByRaw.some((entry) => typeof entry !== 'string')) {
+    throw new TypeError('team.tasks.blockedBy must be an array of strings');
+  }
+  const writeScopesRaw = raw.writeScopes === undefined || raw.writeScopes === null ? [] : raw.writeScopes;
+  if (!Array.isArray(writeScopesRaw) || writeScopesRaw.some((entry) => typeof entry !== 'string')) {
+    throw new TypeError('team.tasks.writeScopes must be an array of strings');
+  }
+  const warningsRaw = raw.warnings === undefined || raw.warnings === null ? [] : raw.warnings;
+  if (!Array.isArray(warningsRaw) || warningsRaw.some((entry) => typeof entry !== 'string')) {
+    throw new TypeError('team.tasks.warnings must be an array of strings');
+  }
+  if (raw.ready !== undefined && raw.ready !== null && typeof raw.ready !== 'boolean') {
+    throw new TypeError('team.tasks.ready must be true or false');
+  }
+  let revision;
+  if (raw.revision !== undefined && raw.revision !== null) {
+    revision = requireNumber(raw.revision, 'team.tasks.revision');
+    if (!Number.isInteger(revision) || revision < 0) throw new TypeError('team.tasks.revision must be a non-negative integer');
+  }
+  return compact({
+    id: requireString(raw.id, 'team.tasks.id'),
+    revision,
+    subject: requireString(raw.subject, 'team.tasks.subject', { allowEmpty: true }),
+    description: optionalStringValue(raw.description, 'team.tasks.description'),
+    status: requireString(raw.status, 'team.tasks.status'),
+    owner: optionalStringValue(raw.owner, 'team.tasks.owner'),
+    ownerId: optionalStringValue(raw.ownerId, 'team.tasks.ownerId'),
+    blockedBy: [...blockedByRaw],
+    writeScopes: [...writeScopesRaw],
+    ready: raw.ready === undefined || raw.ready === null ? undefined : raw.ready,
+    warnings: [...warningsRaw],
+  });
+}
+
+/** Normalize the additive TeamState carried by sessions.open and team events (v1.6). */
+export function normalizeTeamState(raw) {
+  if (!isPlainObject(raw)) throw new TypeError('team must be an object');
+  if (typeof raw.enabled !== 'boolean') throw new TypeError('team.enabled must be true or false');
+  if (!Array.isArray(raw.tasks)) throw new TypeError('team.tasks must be an array');
+  let members;
+  if (raw.members !== undefined && raw.members !== null) {
+    if (!Array.isArray(raw.members)) throw new TypeError('team.members must be an array');
+    members = raw.members.map(normalizeTeamMember);
+  }
+  let updatedAt;
+  if (raw.updatedAt !== undefined && raw.updatedAt !== null) {
+    updatedAt = requireNumber(raw.updatedAt, 'team.updatedAt');
+  }
+  return compact({
+    enabled: raw.enabled,
+    tasks: raw.tasks.map(normalizeTeamTask),
+    members,
+    failure: optionalStringValue(raw.failure, 'team.failure'),
+    teamId: optionalStringValue(raw.teamId, 'team.teamId'),
+    updatedAt,
   });
 }
 
@@ -790,6 +901,10 @@ export function validatePublishableEvent(event) {
       if (!isPlainObject(event.interaction) || typeof event.interaction.id !== 'string') {
         throw new TypeError('interaction event needs an interaction object with an id');
       }
+      break;
+    case 'team':
+      if (!isPlainObject(event.team)) throw new TypeError('team event needs a team object');
+      normalizeTeamState(event.team);
       break;
     default:
       break;

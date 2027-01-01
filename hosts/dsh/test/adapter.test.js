@@ -116,6 +116,7 @@ test('hello advertises DSH, the model catalog and the core capability set', asyn
     questionCustomAnswers: true,
     autocomplete: true,
     hostCommands: true,
+    agentTeams: true,
   });
   // The host default policy for new sessions travels on the authenticated hello.
   assert.deepEqual(hello.sandbox, {

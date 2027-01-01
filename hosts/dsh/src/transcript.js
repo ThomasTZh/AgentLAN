@@ -1,4 +1,5 @@
 import { AgentUpdates } from './agent-updates.js';
+import { normalizeToolResult } from './tool-results.js';
 
 /**
  * Normalized AgentLAN transcript built from DSH session events.
@@ -177,9 +178,15 @@ export function itemStatusForTurnEnd(reason) {
 export class TranscriptState {
   /**
    * @param {string} sessionId
-   * @param {{ now?: () => number, runIdForTurn?: (turn: number) => string, agentUpdates?: boolean }} [options]
+   * @param {{
+   *   now?: () => number,
+   *   runIdForTurn?: (turn: number) => string,
+   *   agentUpdates?: boolean,
+   *   teamEnabled?: () => boolean,
+   *   rootSessionId?: string,
+   * }} [options]
    */
-  constructor(sessionId, { now = Date.now, runIdForTurn, agentUpdates } = {}) {
+  constructor(sessionId, { now = Date.now, runIdForTurn, agentUpdates, teamEnabled, rootSessionId } = {}) {
     if (typeof sessionId !== 'string' || sessionId.length === 0) throw new TypeError('sessionId is required');
     this.sessionId = sessionId;
     this.now = now;
@@ -192,7 +199,8 @@ export class TranscriptState {
     this.lastSeq = -1;
     this.currentTurn = null;
     // Subagent/Agent Teams main-chat normalization (protocol 1 additive, v1.3).
-    this.agentUpdates = agentUpdates === false ? null : new AgentUpdates();
+    this.agentUpdates =
+      agentUpdates === false ? null : new AgentUpdates({ teamEnabled, rootSessionId: rootSessionId ?? sessionId });
   }
 
   /** Build a transcript from a complete durable event log (cold or live). */
@@ -638,13 +646,16 @@ export class TranscriptState {
     const existing = this.items.get(id);
     const knownTurn = this.turnOfItem.get(id);
     const turn = Number.isFinite(data.turn) ? data.turn : knownTurn ?? this.currentTurn;
-    const output = joinTextBlocks(message?.content);
+    const result = normalizeToolResult({ message, error: data.error });
+    const output = result.text;
     const isError = message?.isError === true || data.error !== undefined;
     const tool = compact({
       callId,
       name: existing?.tool?.name ?? 'tool',
       input: existing?.tool?.input,
       output,
+      ...(result.attachments.length > 0 ? { attachments: result.attachments } : {}),
+      ...(result.outputTruncated ? { outputTruncated: true, outputSize: result.outputSize } : {}),
       status: isError ? 'error' : 'completed',
     });
     const item = compact({

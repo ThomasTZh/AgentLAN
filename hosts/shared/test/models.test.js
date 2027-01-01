@@ -12,6 +12,8 @@ import {
   normalizeModelOption,
   normalizeSandboxPolicy,
   normalizeSessionSummary,
+  normalizeTeamState,
+  normalizeToolAttachment,
   normalizeTranscriptItem,
   normalizeTurnTiming,
   normalizeWorkspace,
@@ -494,6 +496,8 @@ test('publishable events and alert classification', () => {
   assert.throws(() => validatePublishableEvent({ type: 'run', runId: 'r1', status: 'exploded' }), TypeError);
   assert.throws(() => validatePublishableEvent({ type: 'delivery', itemId: 'u1', phase: 'thinking' }), TypeError);
   assert.throws(() => validatePublishableEvent({ type: 'interaction', action: 'pending', interaction: { id: 'i1' } }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'team' }), TypeError);
+  assert.throws(() => validatePublishableEvent({ type: 'team', team: { enabled: true } }), TypeError);
   assert.throws(() => validatePublishableEvent('assistant'), TypeError);
 
   const alertKinds = [
@@ -508,6 +512,7 @@ test('publishable events and alert classification', () => {
     [{ type: 'transcript' }, false],
   ];
   for (const [event, expected] of alertKinds) assert.equal(isAlertEvent(event), expected, `${event.type}/${event.status ?? event.action}`);
+  assert.equal(isAlertEvent({ type: 'team', team: { enabled: true, tasks: [] } }), false);
 });
 
 test('normalizeCatalogUpdate preserves arbitrary model thinking ids, labels and order', () => {
@@ -817,4 +822,124 @@ test('normalizeTurnTiming validates and preserves turn timing on user items', ()
   assert.deepEqual(user.turn, { startedAt: 1000, endedAt: 2600, status: 'finished' });
   const withoutTurn = normalizeTranscriptItem({ id: 'u2', role: 'user', kind: 'message', text: 'Hi', createdAt: 1 });
   assert.equal(withoutTurn.turn, undefined);
+});
+
+test('normalizeTeamState validates TeamState, task and member fields with documented defaults', () => {
+  const team = normalizeTeamState({
+    enabled: true,
+    tasks: [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: '',
+        description: 'Do the work',
+        status: 'in_progress',
+        owner: 'reviewer',
+        ownerId: 'child-1',
+        blockedBy: ['task-0'],
+        writeScopes: ['hosts/dsh'],
+        ready: false,
+        warnings: ['scope overlap'],
+        unknown: 'ignored',
+      },
+      { id: 'task-2', subject: 'Defaults', status: 'pending' },
+    ],
+    members: [{ id: 'child-1', name: 'reviewer', role: 'Review the patch', status: 'running', extra: 1 }],
+    failure: 'board warning',
+    teamId: 'root-1',
+    updatedAt: 1234,
+    unknown: 'ignored',
+  });
+  assert.deepEqual(team, {
+    enabled: true,
+    tasks: [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: '',
+        description: 'Do the work',
+        status: 'in_progress',
+        owner: 'reviewer',
+        ownerId: 'child-1',
+        blockedBy: ['task-0'],
+        writeScopes: ['hosts/dsh'],
+        ready: false,
+        warnings: ['scope overlap'],
+      },
+      {
+        id: 'task-2',
+        subject: 'Defaults',
+        status: 'pending',
+        blockedBy: [],
+        writeScopes: [],
+        warnings: [],
+      },
+    ],
+    members: [{ id: 'child-1', name: 'reviewer', role: 'Review the patch', status: 'running' }],
+    failure: 'board warning',
+    teamId: 'root-1',
+    updatedAt: 1234,
+  });
+  assert.deepEqual(normalizeTeamState({ enabled: false, tasks: [] }), { enabled: false, tasks: [] });
+  assert.throws(() => normalizeTeamState(null), TypeError);
+  assert.throws(() => normalizeTeamState({ tasks: [] }), TypeError);
+  assert.throws(() => normalizeTeamState({ enabled: true }), TypeError);
+  assert.throws(() => normalizeTeamState({ enabled: true, tasks: [{ subject: 'no id', status: 'pending' }] }), TypeError);
+  assert.throws(() => normalizeTeamState({ enabled: true, tasks: [{ id: 't', subject: 's', status: 'pending', blockedBy: [1] }] }), TypeError);
+  assert.throws(() => normalizeTeamState({ enabled: true, tasks: [{ id: 't', subject: 's', status: 'pending', revision: 1.5 }] }), TypeError);
+  assert.throws(() => normalizeTeamState({ enabled: true, tasks: [], members: [{ name: 'ok', status: 'unknown' }] }), TypeError);
+});
+
+test('normalizeTranscriptItem preserves additive tool attachments, truncation and outputSize', () => {
+  const item = normalizeTranscriptItem({
+    id: 'tool_call_1',
+    role: 'system',
+    kind: 'tool',
+    createdAt: 10,
+    text: 'rendered',
+    status: 'complete',
+    tool: {
+      callId: 'call_1',
+      name: 'document_render',
+      output: 'rendered',
+      attachments: [
+        { id: 'sha256:img', name: 'page.png', mime: 'image/png', size: 44, kind: 'image' },
+        { id: 'sha256:file', name: 'report.pdf', size: 100, kind: 'file' },
+      ],
+      outputTruncated: true,
+      outputSize: 300000,
+      status: 'completed',
+    },
+  });
+  assert.deepEqual(item.tool.attachments, [
+    { id: 'sha256:img', name: 'page.png', mime: 'image/png', size: 44, kind: 'image' },
+    { id: 'sha256:file', name: 'report.pdf', mime: 'application/octet-stream', size: 100, kind: 'file' },
+  ]);
+  assert.equal(item.tool.outputTruncated, true);
+  assert.equal(item.tool.outputSize, 300000);
+
+  const plain = normalizeTranscriptItem({
+    id: 'tool_call_2',
+    role: 'system',
+    kind: 'tool',
+    createdAt: 11,
+    text: 'x',
+    status: 'complete',
+    tool: { callId: 'call_2', name: 'bash', status: 'completed' },
+  });
+  assert.equal('attachments' in plain.tool, false);
+  assert.equal('outputTruncated' in plain.tool, false);
+  assert.equal('outputSize' in plain.tool, false);
+  assert.deepEqual(normalizeToolAttachment({ id: 'a', name: 'b', mime: 'image/png', size: 1, kind: 'image' }), {
+    id: 'a',
+    name: 'b',
+    mime: 'image/png',
+    size: 1,
+    kind: 'image',
+  });
+  assert.throws(() => normalizeToolAttachment({ id: '', name: 'b', size: 1 }), TypeError);
+  assert.throws(() => normalizeTranscriptItem({
+    id: 'tool_call_3', role: 'system', kind: 'tool', createdAt: 12, text: 'x', status: 'complete',
+    tool: { callId: 'c', name: 'n', status: 'completed', outputTruncated: 'yes' },
+  }), TypeError);
 });

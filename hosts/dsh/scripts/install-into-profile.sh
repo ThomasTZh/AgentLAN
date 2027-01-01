@@ -15,6 +15,14 @@
 # refreshes a marker comment in the profile patch so a running DSH reconciles
 # the profile and reloads the helper.
 #
+# DSH 0.4 notes: profile structure and `--dump-config` validation are
+# unchanged; DSH 0.4 HMR watches the profile patch/manifest and linked module
+# targets automatically (`patchReload` is a legacy field). DSH 0.4 requires
+# Node ^24.22.3 || >=26.13.1 and evaluates the plugin's engines.dsh range in
+# its compatibility preflight. DSH 0.4 upgrades workspace storage to v3 and
+# sessions to v4; do not downgrade DSH after the first 0.4 start without
+# restoring pre-0.4 backups.
+#
 # Installing must never leave DSH unable to start. The profile files are
 # validated (YAML when a parser is available, and DSH's own boot-free
 # `--dump-config`) and written atomically with backups; if validation fails,
@@ -89,6 +97,8 @@ echo "The DSH Plugins page switch for @agentlan/dsh-host now controls port 3083.
 echo "If it does not activate, the helper activates the next time 'dsh --profile web' starts."
 echo "If DSH does not start, run the launch diagnostic:"
 echo "  node $SOURCE/scripts/dsh-launch-diag.mjs"
+echo "DSH 0.4: Node ^24.22.3 || >=26.13.1 and engines.dsh >=0.4.0-rc.2 <0.5.0 are required;"
+echo "if DSH denies the plugin as incompatible, inspect 'dsh plugin --profile web version-exemptions'."
 echo "Verify the helper from this computer:"
 echo "  curl -s http://127.0.0.1:3083/agentlan/v1/info"
 echo "  open http://127.0.0.1:3083/pair   # loopback pairing page (shows the PIN)"

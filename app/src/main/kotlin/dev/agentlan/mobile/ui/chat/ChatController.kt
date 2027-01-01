@@ -25,6 +25,7 @@ import dev.agentlan.mobile.proto.ItemEvent
 import dev.agentlan.mobile.proto.RunEvent
 import dev.agentlan.mobile.proto.SessionEvent
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamEvent
 import dev.agentlan.mobile.proto.TranscriptEvent
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.UploadLimits
@@ -118,6 +119,10 @@ class ChatController(
                     thinking = hello.thinking,
                     defaultModel = hello.defaultModel,
                     defaultThinking = hello.defaultThinking,
+                    // A host that stops advertising built-in Agent Teams has no
+                    // Team state to keep; an advertised capability keeps the
+                    // current state until sessions.open/team events replace it.
+                    team = if (capabilities.agentTeams) current.team else null,
                     // A refreshed catalog can now hold a valid level; reconcile.
                     thinkingSelectionSuppressed = false,
                 )
@@ -133,7 +138,8 @@ class ChatController(
      * for open sessions whose valid model/thinking pair changed; until then the
      * UI resolves the current session within the new model's own level list.
      */
-    private fun onCatalogEvent(event: CatalogEvent) {
+    private suspend fun onCatalogEvent(event: CatalogEvent) {
+        val clearsTeam = _state.value.team != null && !event.capabilities.agentTeams
         _state.update { current ->
             current.copy(
                 capabilities = event.capabilities,
@@ -141,9 +147,11 @@ class ChatController(
                 thinking = event.thinking,
                 defaultModel = event.defaultModel,
                 defaultThinking = event.defaultThinking,
+                team = if (event.capabilities.agentTeams) current.team else null,
                 thinkingSelectionSuppressed = false,
             )
         }
+        if (clearsTeam) persistSnapshot()
     }
 
     fun updateUploadLimits(limits: UploadLimits) {
@@ -187,6 +195,7 @@ class ChatController(
                         deliveries = deliveries,
                         pendingInteractions = orderPending(cached.pendingInteractions),
                         activeRun = cached.activeRun,
+                        team = cached.team,
                         loading = false,
                     )
                 }
@@ -222,6 +231,9 @@ class ChatController(
                         deliveries = deliveries,
                         pendingInteractions = orderPending(open.pendingInteractions),
                         activeRun = open.activeRun,
+                        // A present team replaces local state; an omitted team
+                        // (older host, Pi, child chat) clears any stale state.
+                        team = open.team,
                         loading = false,
                         error = null,
                         runError = null,
@@ -253,6 +265,7 @@ class ChatController(
                 items = items,
                 pendingInteractions = snapshot.pendingInteractions,
                 activeRun = snapshot.activeRun,
+                team = snapshot.team,
                 savedAt = now(),
             ),
         )
@@ -271,6 +284,7 @@ class ChatController(
             is dev.agentlan.mobile.proto.DeliveryEvent -> onDeliveryEvent(event)
             is CatalogEvent -> onCatalogEvent(event)
             is InteractionEvent -> onInteractionEvent(event)
+            is TeamEvent -> onTeamEvent(event)
             is ErrorEvent -> {
                 if (event.scope == "alerts") return
                 _state.update { it.copy(notice = event.message) }
@@ -300,6 +314,7 @@ class ChatController(
                         sessionDeleted = true,
                         pendingInteractions = emptyList(),
                         activeRun = null,
+                        team = null,
                         stopping = false,
                         interactionError = null,
                         composer = it.composer.copy(sending = false),
@@ -323,6 +338,16 @@ class ChatController(
                 deliveries = deliveries,
             )
         }
+        persistSnapshot()
+    }
+
+    /**
+     * Live `team` replacement (protocol 1 additive v1.6): a full replacement of
+     * the chat's read-only built-in Agent Teams state. Events for other
+     * sessions were already filtered by [onHostEvent].
+     */
+    private suspend fun onTeamEvent(event: TeamEvent) {
+        _state.update { it.copy(team = event.team) }
         persistSnapshot()
     }
 

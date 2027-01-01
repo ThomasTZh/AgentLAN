@@ -252,7 +252,7 @@ test('protocol document and shared schema cover the additive read-only sandbox p
   }
   assert.ok(protocolDoc.includes('### 8.8 SandboxPolicy'), 'protocol doc has the SandboxPolicy section');
   assert.ok(protocolDoc.includes('Always `false` in v1.3'), 'protocol doc states the policy is read-only');
-  assert.ok(protocolDoc.includes('twenty-four capability keys'), 'protocol doc records the additive capability count');
+  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the additive capability count');
   assert.ok(/never in `\/info`|Never in `\/info`/.test(protocolDoc), 'protocol doc keeps sandbox paths out of /info');
 });
 
@@ -373,8 +373,32 @@ test('protocol document and shared schema cover host commands and plan markdown 
   assert.ok(protocolDoc.includes('`Goal`'), 'protocol doc records DSH host command labels');
   assert.ok(protocolDoc.includes('`compact`'), 'protocol doc records the Pi compact built-in');
   assert.ok(protocolDoc.includes('v1.5.2'), 'protocol doc marks the additive v1.5.2 fields');
-  assert.ok(protocolDoc.includes('twenty-four capability keys'), 'protocol doc records the capability count');
+  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the capability count');
   assert.ok(protocolDoc.includes('eighteen commands'), 'protocol doc records the command count');
+});
+
+test('protocol document and shared schema cover Agent Teams and tool result enrichment (v1.6)', async () => {
+  const { protocolDoc, readme } = await loadDocs();
+  for (const token of ['agentTeams', 'team', 'TeamState', 'attachments', 'outputTruncated', 'outputSize']) {
+    includesToken(protocolDoc, token);
+    assert.ok(readme.includes(token), `shared README must document ${token}`);
+  }
+  assert.ok(protocolDoc.includes('### 8.11 TeamState'), 'protocol doc has the TeamState section');
+  assert.ok(protocolDoc.includes('### 10.10 `team`'), 'protocol doc has the team event section');
+  assert.ok(protocolDoc.includes('sessions.open.team'), 'protocol doc documents the open team field');
+  assert.ok(protocolDoc.includes('non-alert'), 'protocol doc records team events are non-alert');
+  assert.ok(protocolDoc.includes('262144'), 'protocol doc records the tool output cap');
+  assert.ok(protocolDoc.includes('error.reason'), 'protocol doc records the failed-tool reason fallback');
+  assert.ok(protocolDoc.includes('twenty-five capability keys'), 'protocol doc records the v1.6 capability count');
+  assert.ok(protocolDoc.includes('ten event types'), 'protocol doc records the event type count with team');
+  assert.ok(protocolDoc.includes('v1.6'), 'protocol doc marks v1.6 additions');
+  assert.equal(CAPABILITY_KEYS.length, 25);
+  assert.equal(CAPABILITY_KEYS.at(-1), 'agentTeams');
+  assert.ok(EVENT_TYPES.includes('team'));
+  assert.ok(PUBLISHABLE_EVENT_TYPES.includes('team'));
+  for (const token of ['normalizeTeamState', 'agentTeams', 'outputTruncated', 'outputSize']) {
+    assert.ok(readme.includes(token), `shared README must document ${token}`);
+  }
 });
 
 test('shared package is dependency-free Node 22 ESM and its README documents the adapter API', async () => {

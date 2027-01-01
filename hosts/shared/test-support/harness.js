@@ -283,6 +283,66 @@ export async function httpRequest(baseUrl, path, { method = 'GET', body, headers
   return { status: response.status, headers: response.headers, body: json, text, setCookies };
 }
 
+/**
+ * Raw node:http request for cases where the server intentionally responds
+ * before reading the request body. Node 24 fetch rejects with EPIPE when the
+ * server closes the socket after an early response; node:http can still read
+ * the response and late socket errors are ignored once it has started.
+ */
+export function rawHttpRequest(baseUrl, path, { method = 'GET', body, headers = {} } = {}) {
+  const url = new URL(path, baseUrl);
+  const headerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const requestHeaders = { ...headers };
+  let payload;
+  if (body !== undefined) {
+    if (typeof body === 'string' || Buffer.isBuffer(body)) {
+      payload = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+      if (!headerNames.has('content-type') && typeof body === 'string') {
+        requestHeaders['Content-Type'] = 'application/json';
+      }
+    } else {
+      payload = Buffer.from(JSON.stringify(body), 'utf8');
+      requestHeaders['Content-Type'] = 'application/json';
+    }
+    if (!headerNames.has('content-length')) requestHeaders['Content-Length'] = String(payload.length);
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let responseStarted = false;
+    const request = http.request(url, { method, headers: requestHeaders, agent: false });
+    request.on('response', (response) => {
+      responseStarted = true;
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('error', (error) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      });
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try {
+          json = text.length > 0 ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+        const setCookie = response.headers['set-cookie'];
+        const setCookies = Array.isArray(setCookie) ? setCookie : [];
+        resolve({ status: response.statusCode, headers: response.headers, body: json, text, setCookies });
+      });
+    });
+    request.on('error', (error) => {
+      if (settled || responseStarted) return;
+      settled = true;
+      reject(error);
+    });
+    request.end(payload);
+  });
+}
+
 export async function login(baseUrl, pin = TEST_PIN) {
   const response = await httpRequest(baseUrl, '/agentlan/v1/login', { method: 'POST', body: { pin } });
   let cookie = null;
@@ -293,26 +353,43 @@ export async function login(baseUrl, pin = TEST_PIN) {
   return { ...response, cookie };
 }
 
-export async function uploadFiles(baseUrl, cookie, { sessionId, files, extraFields = {}, boundary }) {
+function buildMultipartBody({ sessionId, files, extraFields, boundary }) {
+  const parts = [];
+  if (sessionId !== undefined) {
+    parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="sessionId"\r\n\r\n${sessionId}\r\n`);
+  }
+  for (const field of Object.entries(extraFields)) {
+    parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${field[0]}"\r\n\r\n${field[1]}\r\n`);
+  }
+  for (const file of files) {
+    parts.push(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${file.field ?? 'file'}"; filename="${file.name}"\r\nContent-Type: ${file.mime}\r\n\r\n`,
+    );
+    parts.push(file.data);
+    parts.push('\r\n');
+  }
+  parts.push(`--${boundary}--\r\n`);
+  const chunks = parts.map((part) => (Buffer.isBuffer(part) ? part : Buffer.from(part, 'utf8')));
+  return Buffer.concat(chunks);
+}
+
+export async function uploadFiles(baseUrl, cookie, { sessionId, files, extraFields = {}, boundary, raw = false }) {
+  if (raw) {
+    const selectedBoundary = boundary ?? `----agentlanTestBoundary${Math.random().toString(16).slice(2)}`;
+    const body = buildMultipartBody({ sessionId, files, extraFields, boundary: selectedBoundary });
+    return rawHttpRequest(baseUrl, '/agentlan/v1/upload', {
+      method: 'POST',
+      body,
+      headers: {
+        Cookie: cookie ?? '',
+        'Content-Type': `multipart/form-data; boundary=${selectedBoundary}`,
+        'Content-Length': String(body.length),
+      },
+    });
+  }
   if (boundary) {
     // Manual multipart body for edge cases.
-    const parts = [];
-    if (sessionId !== undefined) {
-      parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="sessionId"\r\n\r\n${sessionId}\r\n`);
-    }
-    for (const field of Object.entries(extraFields)) {
-      parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${field[0]}"\r\n\r\n${field[1]}\r\n`);
-    }
-    for (const file of files) {
-      parts.push(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${file.field ?? 'file'}"; filename="${file.name}"\r\nContent-Type: ${file.mime}\r\n\r\n`,
-      );
-      parts.push(file.data);
-      parts.push('\r\n');
-    }
-    parts.push(`--${boundary}--\r\n`);
-    const chunks = parts.map((part) => (Buffer.isBuffer(part) ? part : Buffer.from(part, 'utf8')));
-    const body = Buffer.concat(chunks);
+    const body = buildMultipartBody({ sessionId, files, extraFields, boundary });
     return httpRequest(baseUrl, '/agentlan/v1/upload', {
       method: 'POST',
       body,

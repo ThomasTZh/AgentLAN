@@ -40,7 +40,7 @@ object Protocol {
         "modelPicker", "thinkingPicker", "images", "files", "editMessage",
         "retryMessage", "stop", "interactions", "alerts", "deliveryTicks", "liveFollow",
         "sandboxPolicy", "agentUpdates", "fileDownload", "questionCustomAnswers",
-        "autocomplete", "hostCommands",
+        "autocomplete", "hostCommands", "agentTeams",
     )
 
     val COMMANDS: List<String> = listOf(

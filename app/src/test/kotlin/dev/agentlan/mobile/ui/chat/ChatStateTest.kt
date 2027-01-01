@@ -10,6 +10,8 @@ import dev.agentlan.mobile.proto.InteractionQuestion
 import dev.agentlan.mobile.proto.ModelOption
 import dev.agentlan.mobile.proto.QuestionAnswer
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamState
+import dev.agentlan.mobile.proto.TeamTask
 import dev.agentlan.mobile.proto.ThinkingOption
 import dev.agentlan.mobile.proto.ToolState
 import dev.agentlan.mobile.proto.TranscriptItem
@@ -31,6 +33,7 @@ class ChatStateTest {
         sessionDeleted: Boolean = false,
         stopping: Boolean = false,
         session: SessionSummary? = null,
+        team: TeamState? = null,
         models: List<ModelOption> = emptyList(),
         thinking: List<ThinkingOption> = emptyList(),
         defaultModel: String? = null,
@@ -39,6 +42,7 @@ class ChatStateTest {
         sessionId = "s1",
         connectionName = "Desk Host",
         session = session,
+        team = team,
         capabilities = capabilities,
         models = models,
         thinking = thinking,
@@ -332,6 +336,38 @@ class ChatStateTest {
             copyableText(item("m2", text = "  ", kind = "tool", tool = ToolState(name = "bash", output = "output"))),
         )
         assertEquals("", copyableText(item("m3", text = "")))
+        // Tool output copies strip terminal control sequences; message text is verbatim.
+        assertEquals(
+            "ok\ndone",
+            copyableText(
+                item(
+                    "m4",
+                    text = "\u001B[32mok\u001B[0m\ndone",
+                    kind = "tool",
+                    tool = ToolState(name = "terminal_send", output = "\u001B[32mok\u001B[0m\ndone"),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun showTeamGatesOnCapabilityAndHostStateAndKeepsOffWithRetainedTasksVisible() {
+        val enabled = TeamState(enabled = true)
+        assertTrue(state(team = enabled).showTeam)
+        // Capability false hides Team UI even when state is cached.
+        assertFalse(state(capabilities = TestCapabilities.full.copy(agentTeams = false), team = enabled).showTeam)
+        assertFalse(state(capabilities = TestCapabilities.piLike, team = enabled).showTeam)
+        // Team off with no tasks/failure stays uncluttered.
+        assertFalse(state(team = TeamState(enabled = false)).showTeam)
+        // Team off with retained tasks or failure remains visible.
+        assertTrue(
+            state(
+                team = TeamState(enabled = false, tasks = listOf(TeamTask(id = "t1", subject = "Done", status = "completed"))),
+            ).showTeam,
+        )
+        assertTrue(state(team = TeamState(enabled = false, failure = "bad record")).showTeam)
+        // No host Team state -> hidden.
+        assertFalse(state(team = null).showTeam)
     }
 
     @Test

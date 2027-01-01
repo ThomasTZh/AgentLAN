@@ -18,10 +18,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -275,7 +278,7 @@ private fun ToolMemberBody(item: TranscriptItem, mode: WorkDetailsMode, actions:
     val bodyColor = MaterialTheme.colorScheme.onSurface
     val palette = rememberCodePalette()
     val rawStatus = toolStatus(item)
-    val output = ToolText.output(item)
+    val output = ToolText.displayOutput(item)
     val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
     val arguments = if (mode == WorkDetailsMode.DETAILED || mode == WorkDetailsMode.VERBOSE) {
         ToolText.arguments(item)
@@ -291,11 +294,33 @@ private fun ToolMemberBody(item: TranscriptItem, mode: WorkDetailsMode, actions:
     val diffOutput = remember(output, outputIsDiff, palette) {
         if (outputIsDiff) CodeHighlighter.highlightDiff(output, palette) else null
     }
+    var showAllArguments by remember(item.id) { mutableStateOf(false) }
+    var showAllOutput by remember(item.id) { mutableStateOf(false) }
+    val attachments = item.tool?.attachments.orEmpty()
 
     if (arguments != null) {
         ToolSectionLabel("Arguments", subtle)
+        val argumentsClipped = arguments.length > ToolText.ARGUMENT_PREVIEW_CHARS
+        val shownArguments = if (showAllArguments || !argumentsClipped) {
+            arguments
+        } else {
+            ToolText.preview(arguments, ToolText.ARGUMENT_PREVIEW_CHARS)
+        }
         SelectionContainer {
-            Text(text = arguments, style = codeStyle, color = bodyColor)
+            Text(
+                text = shownArguments,
+                style = codeStyle,
+                color = bodyColor,
+                modifier = Modifier.testTag("tool-arguments-${item.id}"),
+            )
+        }
+        if (argumentsClipped) {
+            TextButton(
+                onClick = { showAllArguments = !showAllArguments },
+                modifier = Modifier.testTag("tool-arguments-more-${item.id}"),
+            ) {
+                Text(if (showAllArguments) "Show less" else "Show all")
+            }
         }
     }
     if (brief.isNotBlank()) {
@@ -305,24 +330,57 @@ private fun ToolMemberBody(item: TranscriptItem, mode: WorkDetailsMode, actions:
     }
 
     val hasOutput = output.isNotBlank()
+    val truncationNotice = ToolText.truncationNotice(item.tool, output)
     when {
         hasOutput -> {
             if (arguments != null || brief.isNotBlank()) Spacer(Modifier.height(6.dp))
             ToolSectionLabel("Output", subtle)
+            if (truncationNotice != null) {
+                Text(
+                    text = truncationNotice,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .testTag("tool-truncated-${item.id}"),
+                )
+            }
+            val outputClipped = output.length > ToolText.OUTPUT_PREVIEW_CHARS
+            val shownOutput = if (showAllOutput || !outputClipped) {
+                output
+            } else {
+                ToolText.preview(output, ToolText.OUTPUT_PREVIEW_CHARS)
+            }
             SelectionContainer {
-                if (diffOutput != null && rawStatus != "error") {
-                    Text(text = diffOutput, style = codeStyle, color = palette.punctuation)
+                if (diffOutput != null && rawStatus != "error" && (showAllOutput || !outputClipped)) {
+                    // Diff highlighting stays intact for the normal full-output
+                    // path; a clipped preview falls back to bounded plain text.
+                    Text(
+                        text = diffOutput,
+                        style = codeStyle,
+                        color = palette.punctuation,
+                        modifier = Modifier.testTag("tool-output-${item.id}"),
+                    )
                 } else {
                     Text(
-                        text = output,
+                        text = shownOutput,
                         style = codeStyle,
                         color = if (rawStatus == "error") MaterialTheme.colorScheme.error else bodyColor,
+                        modifier = Modifier.testTag("tool-output-${item.id}"),
                     )
+                }
+            }
+            if (outputClipped) {
+                TextButton(
+                    onClick = { showAllOutput = !showAllOutput },
+                    modifier = Modifier.testTag("tool-output-more-${item.id}"),
+                ) {
+                    Text(if (showAllOutput) "Show less" else "Show all")
                 }
             }
         }
 
-        rawStatus == "completed" -> {
+        rawStatus == "completed" && attachments.isEmpty() -> {
             if (arguments != null || brief.isNotBlank()) Spacer(Modifier.height(6.dp))
             ToolSectionLabel("Output", subtle)
             Text("No output", style = MaterialTheme.typography.bodySmall, color = subtle)
@@ -341,6 +399,19 @@ private fun ToolMemberBody(item: TranscriptItem, mode: WorkDetailsMode, actions:
         }
 
         else -> Unit
+    }
+
+    if (attachments.isNotEmpty()) {
+        if (hasOutput || arguments != null || brief.isNotBlank()) Spacer(Modifier.height(6.dp))
+        ToolSectionLabel("Attachments", subtle)
+        attachments.forEachIndexed { index, attachment ->
+            Text(
+                text = ToolText.attachmentLabel(attachment),
+                style = MaterialTheme.typography.bodySmall,
+                color = bodyColor,
+                modifier = Modifier.testTag("tool-attachment-${item.id}-$index"),
+            )
+        }
     }
 
     if (rawStatus in SETTLED_TOOL_STATUSES && hasOutput) {
@@ -419,5 +490,3 @@ private fun toolStatusColor(item: TranscriptItem) = when (toolStatus(item)) {
     "error" -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
-
-

@@ -358,6 +358,34 @@ test('installer migrates a legacy manual helper row into normal bundle selection
   assert.equal(dshCalls(dshLog).length, 2);
 });
 
+test('installer re-enables the helper bundle on a DSH 0.4 profile that already links the packages', (t) => {
+  const fixture = makeFixture(t);
+  const { dshHome, profileDir, patchFile } = fixture;
+  // Mimic the upgraded live profile: dependencies exist, the bundle is
+  // disabled pending the DSH 0.4 patch, and the patch carries a disabled note.
+  const manifestPath = join(profileDir, 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.dependencies = {
+    '@agentlan/dsh-host': `link:${join(dshHome, 'local-plugins', 'agentlan-dsh-host')}`,
+    '@agentlan/host-shared': `link:${fixture.sourceShared}`,
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  writeFileSync(
+    patchFile,
+    FIXTURE_PATCH + '\n# AgentLAN DSH host is intentionally disabled until it is patched for DSH 0.4.0.\n',
+  );
+
+  const result = fixture.run();
+  assert.equal(result.status, 0, `installer failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /selected @agentlan\/dsh-host in dsh\.profile\.bundles/);
+  const after = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.ok(after.dsh.profile.bundles.includes('@agentlan/dsh-host'), 'the approved patch re-enables the bundle');
+  const patch = readFileSync(patchFile, 'utf8');
+  assert.match(patch, /intentionally disabled/, 'the informational disabled note is preserved');
+  assert.equal(countMatches(patch, /^# AgentLAN DSH host links:.*$/gm), 1);
+  assert.equal(countMatches(patch, /^\s+- id: agentlan-dsh-host$/gm), 0, 'no manual row is added');
+});
+
 test('installer still installs safely when no DSH CLI is available and notes the skipped parse check', (t) => {
   const fixture = makeFixture(t);
   const { profileDir, patchFile, dshLog } = fixture;

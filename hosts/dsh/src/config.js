@@ -57,6 +57,10 @@ export const DSH_SESSION_CREATE_TIMEOUT_MS = 18_000;
  *   executes a complete slash-command line through `session.command`.
  *   `available.hostCommands === false` disables it when the `commands` service
  *   or an agent-resolution path is not mounted.
+ * - `agentTeams` is true (v1.6, additive): the helper publishes built-in DSH
+ *   0.4 Agent Teams state (`sessions.open.team` and the `team` event) from the
+ *   `agentTeam`/`subagentCatalog` projections. `available.agentTeams === false`
+ *   disables it when DSH's agent-team service or session query is not mounted.
  */
 export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   rename: true,
@@ -83,6 +87,7 @@ export const DSH_DEFAULT_CAPABILITIES = Object.freeze({
   questionCustomAnswers: true,
   autocomplete: true,
   hostCommands: true,
+  agentTeams: true,
 });
 
 /** Default data directory and PIN file paths under the user's home. */
@@ -205,6 +210,10 @@ export function computeDshCapabilities({ available, capabilities, models, thinki
   // Host commands need DSH's command registry and an agent-resolution path to
   // list for a session and execute a line.
   if (avail.hostCommands === false) base.hostCommands = false;
+  // Built-in Agent Teams state comes from DSH 0.4's agent-team service and
+  // session query; older DSH hosts or a composition without the service
+  // advertise the capability off.
+  if (avail.agentTeams === false) base.agentTeams = false;
   const merged = { ...base, ...(isPlainObject(capabilities) ? capabilities : {}) };
   if (!Array.isArray(models) || models.length === 0) merged.modelPicker = false;
   if (!Array.isArray(thinking) || thinking.length === 0) merged.thinkingPicker = false;

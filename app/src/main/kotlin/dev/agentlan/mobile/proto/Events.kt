@@ -115,6 +115,19 @@ fun HelloMessage.withCatalog(catalog: CatalogEvent): HelloMessage = copy(
     sandbox = catalog.sandbox,
 )
 
+/**
+ * Full replacement of one chat's read-only built-in Agent Teams state
+ * (protocol 1 additive v1.6, docs/host-protocol.md 10.10). Hosts publish it to
+ * connections that opened the session when Team mode, the shared task board,
+ * the roster or the projection failure changes. It is not an alert event.
+ */
+data class TeamEvent(
+    override val sessionId: String,
+    val team: TeamState,
+) : HostEvent {
+    override val session: SessionSummary? get() = null
+}
+
 data class ErrorEvent(
     val code: String,
     val message: String,
@@ -198,6 +211,7 @@ object ProtocolMessages {
             "delivery" -> parseDeliveryEvent(obj)
             "catalog" -> parseCatalogEvent(obj)
             "interaction" -> parseInteractionEvent(obj)
+            "team" -> parseTeamEvent(obj)
             "error" -> parseErrorEvent(obj)
             else -> null
         }
@@ -305,6 +319,20 @@ object ProtocolMessages {
             interaction = interaction,
             session = decodeSession(obj["session"]),
         )
+    }
+
+    /**
+     * Parses a `team` replacement event. A missing sessionId or team object, or
+     * an undecodable team payload, ignores the additive event rather than
+     * failing the connection; older clients ignore this type entirely.
+     */
+    private fun parseTeamEvent(obj: JsonObject): HostEvent? {
+        val sessionId = obj.str("sessionId") ?: return null
+        val element = obj["team"] ?: return null
+        val team = runCatching {
+            ProtocolJson.decodeFromJsonElement(TeamState.serializer(), element)
+        }.getOrNull() ?: return null
+        return TeamEvent(sessionId = sessionId, team = team)
     }
 
     private fun parseErrorEvent(obj: JsonObject): ErrorEvent? {

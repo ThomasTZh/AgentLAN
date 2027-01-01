@@ -171,4 +171,139 @@ class ToolTextTest {
         assertEquals("{\"command\":\"ls -la\",\"flag\":true}", ToolText.compactJson(input))
         assertFalse(ToolText.compactJson(input).contains('\n'))
     }
+
+    @Test
+    fun newDshBriefKeysAreCollapsedAndBounded() {
+        assertEquals(
+            "Audit search API",
+            ToolText.brief(item(input = input("subject" to "  Audit\n  search   API  "))),
+        )
+        assertEquals(
+            "task-12",
+            ToolText.brief(item(input = input("task_id" to "task-12"))),
+        )
+        assertEquals(
+            "reviewer",
+            ToolText.brief(item(input = input("agent" to "reviewer"))),
+        )
+        assertEquals(
+            "s_child",
+            ToolText.brief(item(input = input("session_id" to "s_child"))),
+        )
+        assertEquals(
+            "s_other",
+            ToolText.brief(item(input = input("sessionId" to "s_other"))),
+        )
+        assertEquals(
+            "brainstorm",
+            ToolText.brief(item(input = input("name" to "brainstorm"))),
+        )
+        // A huge description is collapsed and bounded like every other brief.
+        val longDescription = "This task description\n" + "word ".repeat(80)
+        val brief = ToolText.brief(item(input = input("description" to longDescription)))
+        assertTrue(brief.length <= ToolText.MAX_JSON_BRIEF)
+        assertTrue(brief.endsWith("…"))
+        assertFalse(brief.contains('\n'))
+        // The command field still keeps only its first line, whitespace-collapsed.
+        assertEquals(
+            "ls -la",
+            ToolText.brief(item(input = input("command" to "ls   -la\nsecond"))),
+        )
+    }
+
+    @Test
+    fun extraSandboxArgumentsAreVisibleInArgumentsButDoNotBreakBriefs() {
+        val input = buildJsonObject {
+            put("description", "List files")
+            put("command", "ls -la")
+            put("sandbox_permissions", "danger-full-access")
+            put("justification", "Need to read the whole workspace")
+        }
+        val toolItem = item(input = input)
+        assertEquals("List files", ToolText.brief(toolItem))
+        val arguments = ToolText.arguments(toolItem)!!
+        assertTrue(arguments.contains("\"sandbox_permissions\": \"danger-full-access\""))
+        assertTrue(arguments.contains("\"justification\": \"Need to read the whole workspace\""))
+        // Unknown-only inputs still fall back to the bounded compact JSON brief.
+        val unknownOnly = buildJsonObject { put("some_future_key", "value") }
+        val compact = ToolText.brief(item(input = unknownOnly, toolOutput = ""))
+        assertTrue(compact.contains("some_future_key"))
+        assertFalse(compact.contains('\n'))
+    }
+
+    @Test
+    fun terminalControlSequencesAreSanitizedForDisplayAndBriefs() {
+        val raw = "\u001B[31mred\u001B[0m and \u001B]0;title\u0007plain\u001B(B text\r\nnext\rprogress\tcol\u0001\u007F"
+        assertEquals("red and plain text\nnext\nprogress\tcol", ToolText.sanitizeTerminalText(raw))
+        // Clean text is unchanged.
+        assertEquals("plain text\nsecond", ToolText.sanitizeTerminalText("plain text\nsecond"))
+        assertEquals("", ToolText.sanitizeTerminalText(""))
+        // Display output is sanitized; raw output() keeps the host text.
+        val rawItem = item(text = "\u001B[32mok\u001B[0m", toolOutput = "\u001B[32mok\u001B[0m")
+        assertEquals("ok", ToolText.displayOutput(rawItem))
+        assertEquals("\u001B[32mok\u001B[0m", ToolText.output(rawItem))
+        // Brief fallback uses the sanitized first output line.
+        val noInput = item(text = "\u001B[31mfirst\u001B[0m line\nsecond", toolOutput = null)
+        assertEquals("first line", ToolText.brief(noInput))
+    }
+
+    @Test
+    fun previewBoundsLongTextAndKeepsShortText() {
+        assertEquals("short", ToolText.preview("short", 10))
+        val preview = ToolText.preview("0123456789abcdef", 10)
+        assertEquals(10, preview.length)
+        assertTrue(preview.endsWith("…"))
+        assertTrue(preview.startsWith("01234567"))
+        assertEquals("…", ToolText.preview("abcdef", 1))
+        assertEquals("", ToolText.preview("abcdef", 0))
+    }
+
+    @Test
+    fun attachmentLabelsDescribeImageAndFileMetadataOnly() {
+        val image = dev.agentlan.mobile.proto.ToolAttachment(
+            id = "sha256:abc",
+            name = "shot.png",
+            mime = "image/png",
+            size = 12345L,
+            kind = "image",
+        )
+        assertEquals("shot.png · Image · 12.1 KB", ToolText.attachmentLabel(image))
+        assertEquals(
+            "report.pdf · File · 1.0 MB",
+            ToolText.attachmentLabel(
+                dev.agentlan.mobile.proto.ToolAttachment(name = "report.pdf", size = 1024L * 1024L, kind = "file"),
+            ),
+        )
+        assertEquals(
+            "Image · Image",
+            ToolText.attachmentLabel(dev.agentlan.mobile.proto.ToolAttachment(name = " ", size = 0L, kind = "image")),
+        )
+        assertEquals(
+            "data · custom · 3 B",
+            ToolText.attachmentLabel(
+                dev.agentlan.mobile.proto.ToolAttachment(name = "data", size = 3L, kind = "custom"),
+            ),
+        )
+    }
+
+    @Test
+    fun truncationNoticeOnlyAppearsForHostTruncatedOutput() {
+        assertNull(ToolText.truncationNotice(ToolState(name = "bash", outputTruncated = false), "text"))
+        assertNull(ToolText.truncationNotice(null, "text"))
+        val truncated = ToolState(name = "bash", outputTruncated = true, outputSize = 262_144L)
+        assertEquals(
+            "Output truncated by the host. Showing 10 of 262144 characters.",
+            ToolText.truncationNotice(truncated, "0123456789"),
+        )
+        // When the appended marker makes the sent text longer than the reported
+        // original size, the generic notice is still accurate.
+        assertEquals(
+            "Output truncated by the host.",
+            ToolText.truncationNotice(ToolState(name = "bash", outputTruncated = true, outputSize = 5L), "0123456789"),
+        )
+        assertEquals(
+            "Output truncated by the host.",
+            ToolText.truncationNotice(ToolState(name = "bash", outputTruncated = true, outputSize = null), "text"),
+        )
+    }
 }

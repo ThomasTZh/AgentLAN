@@ -11,6 +11,7 @@ import dev.agentlan.mobile.proto.InteractionOption
 import dev.agentlan.mobile.proto.InteractionQuestion
 import dev.agentlan.mobile.proto.ModelOption
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamState
 import dev.agentlan.mobile.proto.ThinkingOption
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.ui.chats.ChatConnectionUi
@@ -66,6 +67,13 @@ data class ChatUiState(
     val sessionId: String,
     val connectionName: String,
     val session: SessionSummary? = null,
+    /**
+     * Read-only built-in Agent Teams state for this chat (protocol 1 additive
+     * v1.6). Replaced by `sessions.open.team` and live `team` events; cleared
+     * when the host omits it, deletes the chat or stops advertising
+     * `capabilities.agentTeams`.
+     */
+    val team: TeamState? = null,
     val capabilities: Capabilities = Capabilities(),
     val models: List<ModelOption> = emptyList(),
     val thinking: List<ThinkingOption> = emptyList(),
@@ -171,6 +179,17 @@ data class ChatUiState(
     val canAttach: Boolean get() = canWrite && composer.attachments.size < MAX_CHAT_ATTACHMENTS && !composer.sending
 
     val showModelPicker: Boolean get() = capabilities.modelPicker && models.isNotEmpty()
+
+    /**
+     * Whether the Team chip/sheet is available: the host advertises built-in
+     * Agent Teams and supplied state that is on, has retained tasks, or reports
+     * a projection failure. Older hosts and Pi never show it.
+     */
+    val showTeam: Boolean
+        get() {
+            val current = team ?: return false
+            return capabilities.agentTeams && TeamBoard.chipVisible(current)
+        }
 
     /**
      * Thinking chip visibility: capability true, a non-empty resolved level
@@ -322,7 +341,12 @@ private fun insertSortedTranscriptItem(
 }
 
 /** Text a message action copies (tool items fall back to their output). */
-fun copyableText(item: TranscriptItem): String = item.text.ifBlank { item.tool?.output.orEmpty() }
+fun copyableText(item: TranscriptItem): String {
+    val raw = item.text.ifBlank { item.tool?.output.orEmpty() }
+    // Tool output can contain terminal/ANSI control bytes; copies keep the
+    // visible text only. Message text is copied verbatim.
+    return if (item.kind == "tool") ToolText.sanitizeTerminalText(raw) else raw
+}
 
 fun interactionOptions(interaction: Interaction): List<InteractionOption> =
     interaction.options?.takeIf { it.isNotEmpty() }

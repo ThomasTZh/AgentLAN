@@ -201,6 +201,27 @@ export function normalizeQuestionRequest(request, { id, now = Date.now(), allowC
         mapping: { mode: 'batch', questions: [{ id: question.id, mode: 'choice', options: labels, allowCustom: false }] },
       };
     }
+    // DSH 0.4 computer-use approvals arrive as a blocking question carrying
+    // `intent.kind = 'approval'` with fixed action labels. Present the fixed
+    // choices without a custom "Other" row; option labels stay answer values.
+    if (question.intent?.kind === 'approval' && labels.length > 0) {
+      return {
+        event: 'user-questions/request',
+        interaction: {
+          id,
+          kind: 'choice',
+          title: header ?? 'Approval needed',
+          prompt,
+          ...(detail === undefined ? {} : { detail }),
+          options,
+          createdAt: now,
+        },
+        mapping: {
+          mode: 'single',
+          single: { mode: 'choice', questionId: question.id, options: labels, allowCustom: false },
+        },
+      };
+    }
     if (labels.length > 0 && question.multiSelect !== true) {
       return {
         event: 'user-questions/request',
@@ -296,7 +317,10 @@ export function normalizeQuestionRequest(request, { id, now = Date.now(), allowC
     const labels = optionLabels(question);
     const promptBase = typeof question.question === 'string' && question.question.length > 0 ? question.question : 'Question from DSH';
     const detailSuffix = typeof question.detail === 'string' && question.detail.length > 0 ? `\n\n${question.detail}` : '';
-    const customAllowed = allowCustom === true && question.intent?.kind !== 'plan-review';
+    const customAllowed =
+      allowCustom === true &&
+      question.intent?.kind !== 'plan-review' &&
+      question.intent?.kind !== 'approval';
     if (labels.length > 0 && question.multiSelect !== true) {
       nested.push({
         id: question.id,
@@ -544,7 +568,7 @@ export function parseQuestionReply(message) {
 
 /** Deterministic interaction id for one DSH user-question request. */
 export function questionInteractionId(request, randomSuffix) {
-  const callId = request?.wait?.callId;
+  const callId = request?.wait?.callId ?? request?.questions?.[0]?.intent?.callId;
   if (typeof callId === 'string' && callId.length > 0) return `dsh_question_${callId}`;
   return `dsh_question_${randomSuffix}`;
 }

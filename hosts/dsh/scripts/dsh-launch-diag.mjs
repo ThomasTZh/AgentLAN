@@ -13,6 +13,12 @@
  * writes the profile's generated `cordis.yml` (never boots DSH, never restarts
  * it and never loads a plugin). It never prints the DSH auth token.
  *
+ * DSH 0.4 notes: `--dump-config` remains boot-free; DSH 0.4's plugin
+ * compatibility preflight (engines.dsh / compatibility.json) runs at boot and
+ * is not changed by this diagnostic. The helper manifest's engines metadata is
+ * reported when readable, and the current launch banner's Address line is
+ * recognized as a helper start.
+ *
  * Usage:
  *   node hosts/dsh/scripts/dsh-launch-diag.mjs
  *   node hosts/dsh/scripts/dsh-launch-diag.mjs --json
@@ -52,7 +58,7 @@ const ROUTER_CONFLICT = /Port (\d+) is occupied by an unmanaged server/g;
 const STARTUP_FAILURE = /exited during startup with code (\d+)/g;
 const STARTUP_SUCCESS = /dsh web: (https?:\/\/\S+)/g;
 const HELPER_FAILURE = /agentlan-dsh: host failed to start: (.+)$/gm;
-const HELPER_STARTED = /AgentLAN DSH host: .* \(harness /gm;
+const HELPER_STARTED = /AgentLAN DSH host: .* \(harness |^\s*Address: \S+:\d+\s*$/gm;
 
 function parseArgs(argv) {
   const options = {
@@ -323,6 +329,26 @@ async function main(argv) {
         );
       } else if (helperConfigured) {
         add('ok', 'helper-links', 'AgentLAN helper package links present', `${dshLink}, ${sharedLink}`);
+      }
+
+      const helperManifestFile = path.join(dshLink, 'package.json');
+      if (existsSync(helperManifestFile)) {
+        try {
+          const helperManifest = JSON.parse(readFileSync(helperManifestFile, 'utf8'));
+          const engines = helperManifest?.engines ?? {};
+          if (typeof engines.dsh === 'string' || typeof engines.node === 'string') {
+            add(
+              'info',
+              'helper-compat',
+              'AgentLAN helper compatibility metadata',
+              `engines.dsh: ${typeof engines.dsh === 'string' ? engines.dsh : 'unspecified'}; ` +
+                `engines.node: ${typeof engines.node === 'string' ? engines.node : 'unspecified'}. ` +
+                'DSH 0.4 evaluates engines.dsh in its plugin compatibility preflight at boot; exact-version exemptions live in the profile compatibility.json.',
+            );
+          }
+        } catch (error) {
+          add('warn', 'helper-compat', 'AgentLAN helper manifest is not readable', `${helperManifestFile}: ${error?.message ?? String(error)}`);
+        }
       }
     }
 

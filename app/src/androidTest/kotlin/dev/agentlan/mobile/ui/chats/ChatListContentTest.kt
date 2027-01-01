@@ -228,6 +228,41 @@ class ChatListContentTest {
     }
 
     @Test
+    fun searchResultsLabelDshFieldTokensAndFallBackToRawUnknownValues() {
+        val results = listOf(
+            SearchResultItem(
+                session = UiFixtures.session("f1", "Thinking hit", updatedAt = 50),
+                match = "thinking",
+                snippet = "…reasoned about the branch…",
+            ),
+            SearchResultItem(
+                session = UiFixtures.session("f2", "Tool hit", updatedAt = 40),
+                match = "tool-result",
+                snippet = "…error from the tool…",
+            ),
+            SearchResultItem(
+                session = UiFixtures.session("f3", "Prompt hit", updatedAt = 30),
+                match = "prompt",
+                snippet = "…asked about login…",
+            ),
+            SearchResultItem(
+                session = UiFixtures.session("f4", "Future hit", updatedAt = 20),
+                match = "future-field",
+                snippet = "…future match…",
+            ),
+        )
+        setContent(state(query = "x", search = SearchState(results = results, performed = true)))
+        rule.onNodeWithTag("search-results").performScrollToNode(hasTestTag("search-result-f1"))
+        rule.onNodeWithText("Thinking match").assertExists()
+        rule.onNodeWithTag("search-results").performScrollToNode(hasTestTag("search-result-f2"))
+        rule.onNodeWithText("Tool result match").assertExists()
+        rule.onNodeWithTag("search-results").performScrollToNode(hasTestTag("search-result-f3"))
+        rule.onNodeWithText("Message match").assertExists()
+        rule.onNodeWithTag("search-results").performScrollToNode(hasTestTag("search-result-f4"))
+        rule.onNodeWithText("future-field").assertExists()
+    }
+
+    @Test
     fun searchStatesRenderProgressErrorAndEmptyWithRetry() {
         val holder = mutableStateOf(state(query = "bug", search = SearchState(searching = true)))
         var retries = 0

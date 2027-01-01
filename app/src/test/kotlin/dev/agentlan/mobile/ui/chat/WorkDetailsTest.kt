@@ -333,7 +333,10 @@ class WorkDetailsTest {
 
     @Test
     fun dshHeaderMapsToolNamesToActivityCategories() {
-        for (name in listOf("bash", "pwsh", "exec_command", "write_stdin", "terminal_exec", "BASH")) {
+        for (name in listOf(
+            "bash", "pwsh", "exec_command", "write_stdin", "terminal_exec", "BASH",
+            "job_kill", "job_list", "job_output", "user_terminal_list", "user_terminal_read",
+        )) {
             assertEquals("Running commands", WorkDetailsHeader.toolActivityTitle(name))
         }
         assertEquals("Reading files", WorkDetailsHeader.toolActivityTitle("read"))
@@ -350,7 +353,12 @@ class WorkDetailsTest {
         assertEquals("Running code", WorkDetailsHeader.toolActivityTitle("run_code"))
         assertEquals("Searching the web", WorkDetailsHeader.toolActivityTitle("web_search"))
         assertEquals("Visiting web pages", WorkDetailsHeader.toolActivityTitle("web_fetch"))
-        for (name in listOf("subagent", "subagent_explore")) {
+        for (name in listOf(
+            "subagent", "subagent_explore", "subagent_fork", "subagent_oar",
+            "list_subagent_models", "list_agents", "send_message", "wait_agent",
+            "interrupt_agent", "session_send_message",
+            "team_task_create", "team_task_get", "team_task_list", "team_task_update",
+        )) {
             assertEquals("Coordinating subagents", WorkDetailsHeader.toolActivityTitle(name))
         }
         for (name in listOf("todo_write", "create_goal", "update_goal", "get_goal")) {

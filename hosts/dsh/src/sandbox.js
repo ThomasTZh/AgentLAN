@@ -106,7 +106,12 @@ export function sandboxPresetOptions(presetsService) {
     const options = [];
     for (const option of catalog.options) {
       if (!option || typeof option.value !== 'string' || option.value.length === 0) continue;
-      const entry = { id: option.value, label: sandboxPresetLabel(option.value, presetsService) };
+      const optionName = typeof option.name === 'string' && option.name.length > 0 ? option.name : undefined;
+      const label =
+        optionName !== undefined && optionName !== option.value
+          ? optionName
+          : sandboxPresetLabel(option.value, presetsService);
+      const entry = { id: option.value, label };
       if (typeof option.description === 'string' && option.description.length > 0) entry.description = option.description;
       options.push(entry);
     }

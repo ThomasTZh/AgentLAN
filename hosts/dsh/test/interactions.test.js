@@ -422,3 +422,67 @@ test('user-question-reply messages parse into call id and answers', () => {
   );
   assert.deepEqual(parseQuestionReply({ source: { kind: 'user-question-reply' }, content: [] }), null);
 });
+
+test('DSH 0.4 approval-intent questions map to fixed choices without custom answers', () => {
+  const descriptor = normalizeQuestionRequest(
+    {
+      agent: { id: 's1' },
+      questions: [
+        {
+          id: 'q_approval',
+          header: 'Screen control',
+          question: 'Allow the app to control the screen?',
+          options: [{ label: 'Allow' }, { label: 'Reject' }],
+          intent: { kind: 'approval', approve: 'Allow', reject: 'Reject', callId: 'call_approval' },
+        },
+      ],
+    },
+    { id: 'dsh_question_approval', now: NOW },
+  );
+  assert.equal(descriptor.event, 'user-questions/request');
+  assert.equal(descriptor.interaction.kind, 'choice');
+  assert.equal(descriptor.interaction.title, 'Screen control');
+  assert.equal(descriptor.interaction.prompt, 'Allow the app to control the screen?');
+  assert.equal('allowCustom' in descriptor.interaction, false);
+  assert.equal('allowEmpty' in descriptor.interaction, false);
+  assert.deepEqual(descriptor.interaction.options, [
+    { id: 'Allow', label: 'Allow' },
+    { id: 'Reject', label: 'Reject' },
+  ]);
+  assert.deepEqual(descriptor.mapping, {
+    mode: 'single',
+    single: { mode: 'choice', questionId: 'q_approval', options: ['Allow', 'Reject'], allowCustom: false },
+  });
+  assert.deepEqual(questionAnswerToDsh(descriptor.mapping, { optionId: 'Allow' }), {
+    answers: [{ id: 'q_approval', selected: ['Allow'] }],
+  });
+  // Custom text is not a valid answer for a fixed approval choice.
+  assert.throws(() => validateInteractionAnswer(descriptor.interaction, { text: 'maybe' }), (error) => error.code === 'bad-request');
+
+  // A blocking approval intent without `wait` has a deterministic id from intent.callId.
+  assert.equal(
+    questionInteractionId({ questions: [{ intent: { kind: 'approval', callId: 'call_approval' } }] }, 'rand'),
+    'dsh_question_call_approval',
+  );
+
+  // Multi-question batches never allow custom answers on an approval question.
+  const batch = normalizeQuestionRequest(
+    {
+      agent: { id: 's1' },
+      questions: [
+        {
+          id: 'q1',
+          question: 'Allow screen control?',
+          options: [{ label: 'Allow' }, { label: 'Reject' }],
+          intent: { kind: 'approval', approve: 'Allow', reject: 'Reject' },
+        },
+        { id: 'q2', question: 'Note?', options: [{ label: 'A' }, { label: 'B' }] },
+      ],
+    },
+    { id: 'dsh_question_batch', now: NOW },
+  );
+  assert.equal(batch.interaction.kind, 'questions');
+  const approvalQuestion = batch.interaction.questions.find((question) => question.id === 'q1');
+  assert.equal('allowCustom' in approvalQuestion, false);
+  assert.equal('allowEmpty' in approvalQuestion, false);
+});

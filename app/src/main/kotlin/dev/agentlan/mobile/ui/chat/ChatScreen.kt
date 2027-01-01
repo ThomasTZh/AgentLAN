@@ -128,6 +128,7 @@ fun ChatScreen(
     var showCamera by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
     var thinkingPickerOpen by remember { mutableStateOf(false) }
+    var teamOpen by remember { mutableStateOf(false) }
     var approvalOpen by remember { mutableStateOf(true) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
 
@@ -171,6 +172,9 @@ fun ChatScreen(
     }
     LaunchedEffect(state.showThinkingPicker) {
         if (!state.showThinkingPicker) thinkingPickerOpen = false
+    }
+    LaunchedEffect(state.showTeam) {
+        if (!state.showTeam) teamOpen = false
     }
     // Drafts persist per chat; the composer never auto-sends.
     LaunchedEffect(state.composer.text, state.composer.editing, state.composer.draftLoaded) {
@@ -285,6 +289,7 @@ fun ChatScreen(
         onCancelEdit = { controller.cancelEdit() },
         onModelClick = { if (state.showModelPicker) modelPickerOpen = true },
         onThinkingClick = { if (state.showThinkingPicker) thinkingPickerOpen = true },
+        onTeamClick = { if (state.showTeam) teamOpen = true },
         onDismissNotice = { controller.dismissNotice() },
         onDismissRunError = { controller.dismissRunError() },
         onOpenApproval = { approvalOpen = true },
@@ -402,6 +407,18 @@ fun ChatScreen(
             },
             onDismiss = { thinkingPickerOpen = false },
         )
+    }
+
+    if (teamOpen && state.showTeam) {
+        val team = state.team
+        if (team != null) {
+            ModalBottomSheet(
+                onDismissRequest = { teamOpen = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                TeamSheetContent(team = team, sessionId = state.sessionId)
+            }
+        }
     }
 }
 

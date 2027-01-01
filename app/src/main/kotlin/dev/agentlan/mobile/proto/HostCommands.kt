@@ -70,7 +70,7 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
 
     suspend fun sessionsOpen(sessionId: String): HostResult<SessionOpen> =
         decode("sessions.open", buildJsonObject { put("sessionId", sessionId) }) { data ->
-            ProtocolJson.decodeFromJsonElement(SessionOpen.serializer(), data)
+            decodeSessionOpen(data)
         }
 
     suspend fun sessionsRename(sessionId: String, title: String): HostResult<SessionSummary> =
@@ -234,4 +234,21 @@ class HostCommands(private val transport: CommandTransport) : CommandTransport {
             }
         }
     }
+}
+
+/**
+ * Decodes a `sessions.open` result with a defensive optional `team` field
+ * (protocol 1 additive v1.6): the base snapshot decodes as before and an
+ * invalid, partial or malformed `team` object degrades to null instead of
+ * failing the whole open. A present valid `team` replaces local Team state.
+ */
+internal fun decodeSessionOpen(data: JsonObject): SessionOpen {
+    val team = data["team"]?.let { element ->
+        runCatching { ProtocolJson.decodeFromJsonElement(TeamState.serializer(), element) }.getOrNull()
+    }
+    val base = ProtocolJson.decodeFromJsonElement(
+        SessionOpen.serializer(),
+        JsonObject(data.filterKeys { it != "team" }),
+    )
+    return base.copy(team = team)
 }

@@ -64,6 +64,7 @@ test('listSessions maps DSH session summaries, workspace flags, titles and selec
     sandbox: true,
     autocomplete: true,
     hostCommands: true,
+    agentTeams: true,
   });
 
   fixture.archivedSessions.push('dsh_s1');
@@ -240,12 +241,15 @@ test('session search, creation, history, prompts, stop and model commands map DS
   const created = await services.createSession({ workspaceId: workspace.workspaceId, selection: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' } });
   assert.match(created.sessionId, /^dsh_s_\d+$/);
   assert.equal(fixture.calls.create.at(-1).workspaceId, 'ws_1');
-  assert.deepEqual(fixture.calls.selectModel.at(-1), {
+  assert.deepEqual(fixture.calls.sessionLocalSelections.at(-1), {
     sessionId: created.sessionId,
-    provider: 'deepseek-official',
-    model: 'deepseek-pro',
-    reasoningEffort: 'high',
+    selection: {
+      provider: 'deepseek-official',
+      model: 'deepseek-pro',
+      reasoningEffort: 'high',
+    },
   });
+  assert.equal(fixture.calls.selectModel.length, 0, 'DSH 0.4 selection must not write the global default');
   const createdRow = (await services.listSessions()).find((row) => row.sessionId === created.sessionId);
   assert.equal(createdRow.title, '');
   assert.equal(createdRow.workspacePath, fixture.projectA);
@@ -530,7 +534,8 @@ test('session search falls back to provider-independent event scans when DSH ful
   const hits = await services.searchSessions('hi from dsh');
   assert.deepEqual(hits.map((hit) => hit.sessionId), ['dsh_s1']);
   assert.match(hits[0].snippet, /Hi from DSH/i);
-  assert.equal(fixture.calls.search, 1);
+  assert.equal(fixture.calls.searchProvider, 0, 'a disabled provider is not called');
+  assert.equal(fixture.calls.search, 0, 'the legacy controller.search path is not used');
 
   // Literal matching (regex characters inert), whitespace flexibility, bounded snippets.
   fixture.appendEvent('dsh_s1', 'user/message', {
@@ -545,7 +550,8 @@ test('session search falls back to provider-independent event scans when DSH ful
   assert.ok(literal[0].snippet.length <= 240);
   const spaced = await services.searchSessions('cost:    $5');
   assert.deepEqual(spaced.map((hit) => hit.sessionId), ['dsh_s1']);
-  assert.equal(fixture.calls.search, 1, 'disabled primary search is not retried after SESSION_QUERY_SEARCH_DISABLED');
+  assert.equal(fixture.calls.searchProvider, 0, 'the disabled provider is never called');
+  assert.equal(fixture.calls.search, 0);
 
   // Subagent sessions never surface as chat search hits.
   fixture.appendEvent('dsh_sub', 'user/message', {
@@ -557,12 +563,13 @@ test('session search falls back to provider-independent event scans when DSH ful
   assert.deepEqual(await services.searchSessions('zz_unique_sub'), []);
   assert.deepEqual(await services.searchSessions('needle-that-does-not-exist'), []);
 
-  // With FTS enabled the controller path is still preferred.
+  // With the DSH 0.4 search provider enabled, ctx.sessionSearch is preferred.
   fixture.setSearchMode('enabled');
   const enabled = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
   const enabledHits = await enabled.searchSessions('Hi from DSH');
   assert.deepEqual(enabledHits.map((hit) => hit.sessionId), ['dsh_s1']);
-  assert.equal(fixture.calls.search, 2);
+  assert.equal(fixture.calls.searchProvider, 1, 'ctx.sessionSearch served the enabled search');
+  assert.equal(fixture.calls.search, 0, 'the legacy controller.search is not used when the provider answers');
 });
 
 test('browse falls back to the bounds-safe host browser when the composed DSH picker serves native', async (t) => {
@@ -860,4 +867,160 @@ test('executeCommand resolves the live or cold agent and maps DSH command result
     () => noCommands.executeCommand({ sessionId: 'dsh_s1', line: '/plan' }),
     (error) => error instanceof HostError && error.code === 'not-supported',
   );
+});
+
+test('DSH 0.4 model catalog prefers modelController and falls back to legacy sessionController.modelCatalog', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  const catalog = await services.modelCatalog();
+  assert.equal(catalog.default.model, 'deepseek-flash');
+  assert.equal(catalog.groups[0].id, 'deepseek-official');
+
+  const legacy = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'modelController' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-legacy-catalog') },
+  );
+  const legacyCatalog = await legacy.modelCatalog();
+  assert.equal(legacyCatalog.default.model, 'deepseek-flash');
+  assert.equal(legacyCatalog.groups[0].id, 'deepseek-official');
+});
+
+test('DSH 0.4 workspace membership follows resolveBySession and the default environment main directory', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  // The session is accounted by ws_1, but its cwd is changed to another
+  // workspace's directory: DSH 0.4 membership is by workspace account, not cwd.
+  fixture.sessions.get('dsh_s1').header.cwd = fixture.projectB;
+  const rows = await services.listSessions();
+  const row = rows.find((entry) => entry.sessionId === 'dsh_s1');
+  assert.equal(row.workspaceId, 'ws_1');
+  assert.equal(row.workspacePath, fixture.projectA);
+  assert.equal(row.workspaceTitle, 'proj-a');
+
+  // Workspace list and resolution expose the environment main directory.
+  const workspaces = await services.listWorkspaces();
+  assert.deepEqual(workspaces.map((workspace) => [workspace.id, workspace.path, workspace.title]), [
+    ['ws_1', fixture.projectA, 'proj-a'],
+    ['ws_2', fixture.projectB, 'proj-b'],
+  ]);
+  const resolved = await services.resolveWorkspace(fixture.projectA);
+  assert.equal(resolved.path, fixture.projectA);
+});
+
+test('DSH 0.4 search uses ctx.sessionSearch and falls back to searchStream when the provider is absent', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  const hits = await services.searchSessions('hi from dsh');
+  assert.deepEqual(hits.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.equal(fixture.calls.searchProvider, 1);
+  assert.equal(fixture.calls.search, 0);
+  assert.equal(fixture.calls.searchStream, 0);
+
+  // Without ctx.sessionSearch, the DSH 0.4 streamed controller search answers.
+  const streamOnly = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'sessionSearch' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-stream') },
+  );
+  const streamHits = await streamOnly.searchSessions('hi from dsh');
+  assert.deepEqual(streamHits.map((hit) => hit.sessionId), ['dsh_s1']);
+  assert.equal(fixture.calls.searchStream, 1);
+  assert.equal(fixture.calls.search, 0);
+
+  // With neither provider nor streamed controller search, the bounded literal
+  // scan still answers (custom/legacy compositions).
+  const scanOnly = createCordisServices(
+    {
+      ...fixture.ctx,
+      get: (name) => {
+        if (name === 'sessionSearch') return undefined;
+        if (name === 'sessionController') {
+          const ctrl = { ...fixture.ctx.get('sessionController') };
+          delete ctrl.search;
+          delete ctrl.searchStream;
+          return ctrl;
+        }
+        return fixture.ctx.get(name);
+      },
+    },
+    { uploadsDir: path.join(fixture.home, 'uploads-scan') },
+  );
+  const scanHits = await scanOnly.searchSessions('hi from dsh');
+  assert.deepEqual(scanHits.map((hit) => hit.sessionId), ['dsh_s1']);
+});
+
+test('DSH 0.4 Agent Teams state reads root projections and excludes child sessions', async (t) => {
+  const fixture = await createFakeDshCordis();
+  t.after(() => fixture.cleanup());
+  const services = createCordisServices(fixture.ctx, { uploadsDir: path.join(fixture.home, 'uploads') });
+  assert.equal(services.available.agentTeams, true);
+  // A root Session with the default DSH 0.4 projection reads as a disabled,
+  // empty TeamState (never absent when the projection exists).
+  assert.deepEqual(await services.readTeamState('dsh_s1'), { enabled: false, tasks: [], teamId: 'dsh_s1' });
+  fixture.sessions.get('dsh_s1').agentTeam = undefined;
+  assert.equal(await services.readTeamState('dsh_s1'), null, 'missing projection reads as null');
+
+  fixture.setTeamProjection('dsh_s1', {
+    agentTeam: {
+      enabled: true,
+      tasks: [
+        {
+          id: 'task-1',
+          revision: 2,
+          subject: 'Ship 0.4 host',
+          description: 'Migrate services',
+          status: 'in_progress',
+          ownerId: 'child-1',
+          ownerName: 'reviewer',
+          blockedBy: [],
+          writeScopes: ['hosts/dsh'],
+          ready: true,
+          writeScopeWarnings: ['advisory overlap'],
+        },
+        { id: 'task-2', revision: 1, subject: 'Gone', description: '', status: 'deleted', blockedBy: [], writeScopes: [] },
+      ],
+      failure: undefined,
+    },
+    subagentCatalog: [{ id: 'child-1', created: 1, mode: 'continuable', label: 'Review the patch', name: 'reviewer' }],
+  });
+  const modeEvent = fixture.appendEvent('dsh_s1', 'team/mode', { enabled: true });
+  const team = await services.readTeamState('dsh_s1');
+  assert.deepEqual(team, {
+    enabled: true,
+    tasks: [
+      {
+        id: 'task-1',
+        revision: 2,
+        subject: 'Ship 0.4 host',
+        description: 'Migrate services',
+        status: 'in_progress',
+        owner: 'reviewer',
+        ownerId: 'child-1',
+        blockedBy: [],
+        writeScopes: ['hosts/dsh'],
+        ready: true,
+        warnings: ['advisory overlap'],
+      },
+    ],
+    members: [{ id: 'child-1', name: 'reviewer', role: 'Review the patch' }],
+    teamId: 'dsh_s1',
+    updatedAt: modeEvent.time,
+  });
+
+  // Child/subagent Sessions never publish team state.
+  fixture.setTeamProjection('dsh_sub', {
+    agentTeam: { enabled: true, tasks: [] },
+    subagentCatalog: [],
+  });
+  assert.equal(await services.readTeamState('dsh_sub'), null);
+  assert.equal(await services.readTeamState('missing'), null);
+
+  const noTeams = createCordisServices(
+    { ...fixture.ctx, get: (name) => (name === 'agentTeams' ? undefined : fixture.ctx.get(name)) },
+    { uploadsDir: path.join(fixture.home, 'uploads-noteams') },
+  );
+  assert.equal(noTeams.available.agentTeams, false);
+  assert.equal(await noTeams.readTeamState('dsh_s1'), null);
 });

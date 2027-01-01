@@ -166,6 +166,8 @@ data class ChatActions(
     val onCancelEdit: () -> Unit = {},
     val onModelClick: () -> Unit = {},
     val onThinkingClick: () -> Unit = {},
+    /** Opens the read-only built-in Agent Teams sheet (capability/state gated). */
+    val onTeamClick: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
     val onDismissRunError: () -> Unit = {},
     val onOpenApproval: () -> Unit = {},
@@ -670,6 +672,11 @@ private fun ChatTopBar(state: ChatUiState, actions: ChatActions) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("chat-subtitle"),
             )
+        }
+        if (state.showTeam) {
+            state.team?.let { team ->
+                TeamStatusChip(team = team, onClick = actions.onTeamClick)
+            }
         }
         if (state.pendingCount > 0) {
             Text(

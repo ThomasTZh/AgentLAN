@@ -41,6 +41,12 @@ data class Capabilities(
      * `session.command`). Absent on older hosts.
      */
     val hostCommands: Boolean = false,
+    /**
+     * Additive v1.6: host publishes read-only built-in Agent Teams state
+     * (`sessions.open.team` and `team` events). DSH 0.4 advertises true when
+     * its built-in team state is readable; older hosts and Pi advertise false.
+     */
+    val agentTeams: Boolean = false,
 )
 
 /**
@@ -240,6 +246,32 @@ data class ToolState(
     val input: JsonElement? = null,
     val output: String? = null,
     val status: String? = null,
+    /**
+     * Additive v1.6: non-text tool-result content blocks (images/files) as
+     * metadata only. Old hosts omit the list; no bytes or host paths are sent.
+     */
+    val attachments: List<ToolAttachment> = emptyList(),
+    /**
+     * Additive v1.6: true when the host bounded the output text to a transport
+     * limit; [outputSize] is the original character count when reported.
+     */
+    val outputTruncated: Boolean = false,
+    val outputSize: Long? = null,
+)
+
+/**
+ * Metadata for one image or file block in a tool result (protocol 1 additive
+ * v1.6, docs/host-protocol.md 8.4/8.12). Every field defaults so a partial or
+ * malformed entry cannot fail decoding of the transcript item that carries it.
+ */
+@Serializable
+data class ToolAttachment(
+    val id: String = "",
+    val name: String = "",
+    val mime: String = "application/octet-stream",
+    val size: Long = 0L,
+    /** `image` or `file`; unknown values are preserved as host tokens. */
+    val kind: String = "file",
 )
 
 @Serializable
@@ -470,6 +502,64 @@ data class SessionOpen(
     val transcript: Transcript = Transcript(),
     val pendingInteractions: List<Interaction> = emptyList(),
     val activeRun: ActiveRun? = null,
+    /**
+     * Additive v1.6: read-only built-in Agent Teams state for a root chat.
+     * Absent for older hosts, Pi, child/subagent chats and hosts without Team
+     * state; a present value replaces local Team state and an absent one clears
+     * it (docs/host-protocol.md 8.11).
+     */
+    val team: TeamState? = null,
+)
+
+/**
+ * Read-only built-in Agent Teams snapshot (protocol 1 additive v1.6,
+ * docs/host-protocol.md 8.11). [enabled] is the root chat's saved Team mode
+ * selection; [tasks] holds the non-deleted shared task board in host order;
+ * [members] is a display roster snapshot; [failure] names an invalid persisted
+ * task record while the last valid board stays shown. All fields default so
+ * older/partial payloads decode safely.
+ */
+@Serializable
+data class TeamState(
+    val enabled: Boolean = false,
+    val teamId: String? = null,
+    val failure: String? = null,
+    val updatedAt: Long? = null,
+    val members: List<TeamMember> = emptyList(),
+    val tasks: List<TeamTask> = emptyList(),
+)
+
+/** One shared Team task from the read-only board (protocol 1 additive v1.6). */
+@Serializable
+data class TeamTask(
+    val id: String = "",
+    val revision: Int? = null,
+    val subject: String = "",
+    val description: String? = null,
+    /** Host status id; DSH uses pending, in_progress, completed. */
+    val status: String = "",
+    /** Display owner (DSH ownerName ?? ownerId); absent means unassigned. */
+    val owner: String? = null,
+    val ownerId: String? = null,
+    val blockedBy: List<String> = emptyList(),
+    val writeScopes: List<String> = emptyList(),
+    /** Host-derived readiness; absent lets the client derive it from blockers. */
+    val ready: Boolean? = null,
+    /** Advisory host text, shown verbatim (DSH writeScopeWarnings). */
+    val warnings: List<String> = emptyList(),
+)
+
+/**
+ * Display roster snapshot for a root chat's agents. Same shape as an
+ * `agentUpdate.members` entry; not authoritative over Team task owners.
+ */
+@Serializable
+data class TeamMember(
+    val id: String? = null,
+    val name: String = "",
+    val role: String? = null,
+    /** Host activity token such as running, completed or inactive. */
+    val status: String? = null,
 )
 
 @Serializable

@@ -6,6 +6,7 @@ import dev.agentlan.mobile.proto.Interaction
 import dev.agentlan.mobile.proto.ProtocolJson
 import dev.agentlan.mobile.proto.SessionOpen
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamState
 import dev.agentlan.mobile.proto.TranscriptItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,8 @@ data class CachedTranscript(
     val items: List<TranscriptItem> = emptyList(),
     val pendingInteractions: List<Interaction> = emptyList(),
     val activeRun: ActiveRun? = null,
+    /** Read-only built-in Agent Teams state; null for older caches/hosts. */
+    val team: TeamState? = null,
     val savedAt: Long = 0L,
 ) {
     val title: String get() = session?.title?.takeIf { it.isNotBlank() } ?: "Chat"
@@ -262,6 +265,7 @@ class OfflineCache(private val root: File) {
                 items = open.transcript.items,
                 pendingInteractions = open.pendingInteractions,
                 activeRun = open.activeRun,
+                team = open.team,
                 savedAt = now,
             )
 

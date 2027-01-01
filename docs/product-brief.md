@@ -4,7 +4,8 @@ Status: **settled**. This brief records the product decisions that AgentLAN v1
 implements, followed by the settled **v1.1 additions** in section 18, the
 **v1.2 additions** in section 19, the **v1.3 additions** in section 20, the
 **v1.4 additions** in section 21, the **v1.5 additions** in section 22, the
-**v1.5.1 additions** in section 23 and the **v1.5.2 additions** in section 24. The wire
+**v1.5.1 additions** in section 23, the **v1.5.2 additions** in section 24, and the
+**v1.6 DSH 0.4 additions** in section 25. The wire
 mechanics are defined by [`docs/host-protocol.md`](host-protocol.md); this brief
 describes what the product is and how it must behave for the user. If a detail
 here and the protocol document ever disagree on transport or message mechanics,
@@ -165,7 +166,7 @@ Pi.
   host advertises the matching `rename`, `pin`, `archive` or `delete`
   capability. In v1, **Rename** works on both DSH and Pi; **Pin** and
   **archive** appear only where supported (DSH yes, Pi no); **Delete** is
-  hidden for DSH connections because the current DSH helper (DSH 0.2.1-rc.2)
+  hidden for DSH connections because the current DSH helper (DSH 0.4.0-rc.2)
   offers archiving, not permanent deletion, while Pi keeps permanent Delete.
   More generally, for future harnesses or future DSH versions, each connection
   offers whatever actions its host advertises through capabilities.
@@ -647,7 +648,8 @@ the protocol:
 - **Android app** (`app/`): package `dev.agentlan.mobile`, minSdk 29, targetSdk
   37 (Android 17; v1.5), compileSdk 37, JDK 17, Jetpack Compose, OkHttp,
   kotlinx.serialization.
-- **Hosts** (`hosts/`): Node 22 ESM, zero third-party dependencies.
+- **Hosts** (`hosts/`): zero-dependency Node ESM; Node 22 for the shared toolkit
+  and Pi host, Node 24.22.3+ for the DSH 0.4 host.
   - `hosts/shared`: protocol validation/models, auth and session helpers, LAN
     peer guard, mDNS advertiser, WebSocket server, upload helpers, workspace
     browser, pairing URIs, logging redaction, tests (`node --test`).
@@ -1593,3 +1595,80 @@ because every new field/command is additive and capability-gated.
   fixture-host host-command and plan-Markdown checks), the v1.5.1-release →
   v1.5.2-release in-place update and the release build; `v1.5.2` is the
   published tag and GitHub release with `AgentLAN-v1.5.2.apk`/`.sha256`.
+
+## 25. v1.6 DSH 0.4 additions
+
+v1.6 adapts the DSH helper and Android client to **DSH 0.4.0-rc.2** and adds
+read-only support for DSH's **built-in Agent Teams**. The app is `1.6.0`
+(versionCode 10); host package and `hello` versions stay `0.1.0`. v1.6.0 is
+published as tag `v1.6.0` and a GitHub release with `AgentLAN-v1.6.0.apk` and
+`AgentLAN-v1.6.0.apk.sha256` (see [RELEASE-NOTES.md](../RELEASE-NOTES.md)).
+The Pi host is unchanged and keeps its v1.5.2 behavior. The additive v1.6 wire
+fields are in
+[host-protocol.md](host-protocol.md) sections 8.4, 8.11, 9.4, 10.10, 12, 13
+and 14; the complete DSH 0.4 tool review is in
+[dsh-0.4-tools.md](dsh-0.4-tools.md).
+
+- **DSH 0.4 service migration.** The helper uses DSH 0.4's
+  `modelController.catalog()` (with legacy fallbacks), `ctx.sessionSearch`
+  search (with `searchStream` and bounded literal fallbacks), the workspace
+  environment model (`environments.mainDirectory` and
+  `workspaceRegistry.resolveBySession`), and DSH's current session, command,
+  approval and query services. Session-local model and thinking changes use
+  `resolveAgent` + `agent.model.select` without rewriting the profile or the
+  global default. The helper requires DSH
+  `>=0.4.0-rc.2 <0.5.0` and Node `^24.22.3 || >=26.13.1`; DSH 0.2.x host
+  support is retired. DSH 0.4's workspace/session storage is not
+  downgrade-safe without pre-0.4 backups.
+- **Read-only built-in Agent Teams.** DSH 0.4's built-in Team mode and shared
+  task board replace the removed third-party Agent Teams plugin. A host
+  advertising the additive `agentTeams` capability supplies an optional
+  `TeamState` on root `sessions.open` and replaces it with non-alert full
+  `team` events. The Android app shows a `Team` chip only when the root chat
+  has Team state and opens a bottom sheet with Team mode On/Off status (no
+  switch), a failure banner, members, counts and the shared task board
+  (status, subject, owner/unassigned, Ready/Blocked, blockers, readiness,
+  write scopes, warnings, descriptions and metadata). Task descriptions and
+  expanded text are bounded; the sheet updates live, restores from
+  `sessions.open`, caches offline and clears when the capability is false or
+  the chat is deleted. There are **no** claim, edit, complete, assign, delete
+  or Team-mode toggle controls in the phone. Child/subagent sessions omit Team
+  state; member activity is omitted unless DSH reports it.
+- **Agent update and interaction mapping.** DSH 0.4 `subagent/catalog` v3
+  names become the update labels, native agent messages become `Task message
+  received`, and `subagent-settled` stop reasons map to the DSH web titles and
+  statuses (including Out of room and Declined); historical third-party Agent
+  Teams records remain readable. `intent.kind: "approval"` questions map to
+  fixed-choice questions with no custom or Skip row. Plan review keeps
+  `detailFormat: "markdown"` and the v1.5.2 whole-plan rule. Timed questions
+  remain pending/answerable after expiry when the host uses that mode.
+- **Safe generic rendering for every DSH 0.4 tool.** Unknown and new tools
+  appear as ordinary collapsible tool rows with bounded briefs, Arguments and
+  Output previews with Show all, host truncation notice, extra runtime
+  arguments (including `sandbox_permissions`/`justification`) and metadata-only
+  image/file attachment references. The host caps tool output at 262,144
+  characters with an in-text marker and `outputTruncated`/`outputSize`, and
+  falls back to the error reason when a failed result has no text. The app
+  strips ANSI/control noise for display/copy and never auto-opens or
+  auto-downloads tool output. Plan Markdown, plan-review Markdown, Team state
+  and existing tool cards keep dedicated presentation.
+- **Tool audit.** All 37 DSH 0.4 tool packages and 86 tool entries were
+  reviewed. First-class phone scope remains read-only Agent Teams plus the
+  existing plan, question/approval and session flows. Terminal, goal,
+  schedule, document, present, PTC nested calls, worktree, exec-host, IM,
+  browser/computer-use, plugin manager/market and LSP are generic rows or
+  future candidates; no dedicated phone UI is added in v1.6. `todo_write` is
+  configured but not exposed by the DSH 0.4 runtime observed here and stays on
+  the generic path. Automated goal/schedule wake-up turns remain outside the
+  AgentLAN agent-update mapping and can appear without a visible automated
+  prompt; this is a recorded limitation for a later goal/schedule surface.
+  Terminal output and other untrusted tool content remain untrusted text.
+- **Verification.** See [testing.md](testing.md) section 5.12 and
+  [dsh-0.4-tools.md](dsh-0.4-tools.md). The DSH 0.4 helper and protocol changes
+  are verified with isolated real-DSH tests; Android version 1.6.0/10 has
+  JVM/lint/build checks and device QA recorded there. The signed release APK
+  (clean export, byte-identical across two clean builds, v2-signed,
+  `zipalign`-verified, checksum recorded in the release notes) and the
+  official v1.5.2 → v1.6.0 in-place update were verified as part of the
+  release; public-safe device screenshots are in
+  [verification/README.md](verification/README.md).

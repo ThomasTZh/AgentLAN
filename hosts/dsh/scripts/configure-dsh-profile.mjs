@@ -12,6 +12,11 @@
  *   - validates the DSH profile before and after the edit, backing up both
  *     files and restoring them if the post-edit check fails.
  *
+ * Verified against DSH 0.4.0-rc.2: `--profile <name> --dump-config` remains
+ * boot-free, DSH 0.4 HMR reconciles profile patch/manifest changes without the
+ * legacy `patchReload: live` field, and DSH 0.4's plugin compatibility
+ * preflight reads the helper package's `engines.dsh` declaration.
+ *
  * The plugin's own package carries the bundle patch that inserts the host row
  * (including its default port 3083). The profile manifest still has to list
  * the package as a dependency; the install-into-profile.sh shell wrapper adds
@@ -153,10 +158,15 @@ function runDshDump(label) {
   }
   if (result.status !== 0) {
     const detail = String(result.stderr ?? '').trim().split('\n').slice(-12).join('\n');
+    const compatibilityHint = /incompatible with dsh|allow-version|Plugin .* is incompatible/i.test(detail)
+      ? '\nDSH 0.4 plugin compatibility denied an entry; grant the exact-version exemption only after reviewing the risk: ' +
+        `dsh plugin --profile ${profile} allow-version @agentlan/dsh-host@<version> --dsh-version <runtime> --accept-risk`
+      : '';
     throw new Error(
       `DSH cannot parse the ${profile} profile (${label}): ` +
         `'${dshBin} --profile ${profile} --dump-config' exited with status ${result.status}` +
-        (detail ? `\n${detail}` : ''),
+        (detail ? `\n${detail}` : '') +
+        compatibilityHint,
     );
   }
   console.log(`validated the DSH profile composition (${label}) with: ${dshBin} --profile ${profile} --dump-config`);

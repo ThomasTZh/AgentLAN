@@ -9,8 +9,10 @@ import dev.agentlan.mobile.proto.DeliveryState
 import dev.agentlan.mobile.proto.Interaction
 import dev.agentlan.mobile.proto.ModelOption
 import dev.agentlan.mobile.proto.SessionSummary
+import dev.agentlan.mobile.proto.TeamState
 import dev.agentlan.mobile.proto.ThinkingOption
 import dev.agentlan.mobile.proto.ToolState
+import dev.agentlan.mobile.proto.ToolAttachment
 import dev.agentlan.mobile.proto.TranscriptItem
 import dev.agentlan.mobile.proto.TurnTiming
 import dev.agentlan.mobile.ui.UiFixtures
@@ -67,6 +69,9 @@ object ChatFixtures {
         runId: String? = null,
         itemStatus: String? = status,
         toolStatus: String? = status,
+        attachments: List<ToolAttachment> = emptyList(),
+        outputTruncated: Boolean = false,
+        outputSize: Long? = null,
     ) = TranscriptItem(
         id = id,
         role = "assistant",
@@ -75,7 +80,16 @@ object ChatFixtures {
         createdAt = createdAt,
         status = itemStatus,
         runId = runId,
-        tool = ToolState(callId = "call_1", name = name, input = input, output = output, status = toolStatus),
+        tool = ToolState(
+            callId = "call_1",
+            name = name,
+            input = input,
+            output = output,
+            status = toolStatus,
+            attachments = attachments,
+            outputTruncated = outputTruncated,
+            outputSize = outputSize,
+        ),
     )
 
     fun notice(id: String = "n1", text: String = "Session started", createdAt: Long = 5) =
@@ -164,6 +178,7 @@ object ChatFixtures {
     fun state(
         capabilities: Capabilities = UiFixtures.full,
         connection: ChatConnectionUi = ChatConnectionUi.Online,
+        team: TeamState? = null,
         items: List<TranscriptItem> = emptyList(),
         deliveries: Map<String, DeliveryState> = emptyMap(),
         pending: List<Interaction> = emptyList(),
@@ -189,6 +204,7 @@ object ChatFixtures {
         sessionId = "s1",
         connectionName = "Desk Host",
         session = SessionSummary(id = "s1", title = "Fix login", model = "m1", thinking = "low", createdAt = 1, updatedAt = 2),
+        team = team,
         capabilities = capabilities,
         models = models,
         thinking = thinking,
